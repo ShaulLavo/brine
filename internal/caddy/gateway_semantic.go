@@ -135,7 +135,7 @@ func (c gatewayConfigChecker) server(server map[string]any) error {
 		}
 		matched, last = matched+1, index
 	}
-	if matched > 0 && (matched != 2 || !reflect.DeepEqual(server["listen"], []any{":443"}) || !c.accessLoggingOff(server["logs"])) {
+	if matched > 0 && (matched != 2 || !reflect.DeepEqual(server["listen"], []any{":443"}) || !c.accessLoggingOff(server["logs"]) || !c.automationEnabled(server["automatic_https"])) {
 		return errGatewayConfig
 	}
 	if !c.routesDisjoint(gatewayObject(server["errors"])["routes"]) {
@@ -147,6 +147,30 @@ func (c gatewayConfigChecker) server(server map[string]any) error {
 		}
 	}
 	return nil
+}
+
+func (c gatewayConfigChecker) automationEnabled(value any) bool {
+	if value == nil {
+		return true
+	}
+	automation, ok := value.(map[string]any)
+	if !ok || automation["disable"] == true || automation["disable_certificates"] == true {
+		return false
+	}
+	for _, key := range []string{"skip", "skip_certificates"} {
+		if !c.automationExclusions(automation[key]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c gatewayConfigChecker) automationExclusions(value any) bool {
+	if value == nil {
+		return true
+	}
+	subjects, ok := value.([]any)
+	return ok && (len(subjects) == 0 || c.subjectsDisjoint(subjects))
 }
 
 // The pinned server checks logger_names before skip_hosts, then falls back to

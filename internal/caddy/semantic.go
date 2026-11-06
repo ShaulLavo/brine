@@ -83,15 +83,18 @@ type adaptedRoute struct {
 var errAdaptedRoutes = errors.New("caddy: adapted routes differ from expected Brine sites")
 
 type routeChecker struct {
-	protected map[string]bool
-	owners    map[string]string
-	expected  map[string][]map[string]any
-	seen      map[string]map[int]bool
+	protected      map[string]bool
+	owners         map[string]string
+	expected       map[string][]map[string]any
+	seen           map[string]map[int]bool
+	gatewayDomains map[string]bool
+	gatewayZones   []string
 }
 
 func newRouteChecker(next, previous map[string]Site) (*routeChecker, error) {
 	c := &routeChecker{protected: map[string]bool{}, owners: map[string]string{}, expected: map[string][]map[string]any{}, seen: map[string]map[int]bool{}}
 	for _, site := range previous {
+		c.addGateway(site)
 		for _, domain := range site.domains {
 			c.protected[string(domain)] = true
 		}
@@ -108,6 +111,7 @@ func (c *routeChecker) addSite(file string, site Site) error {
 	if site.name == "" {
 		return errAdaptedRoutes
 	}
+	c.addGateway(site)
 	c.expected[file] = expectedRoute(site)
 	c.seen[file] = map[int]bool{}
 	for _, domain := range site.domains {
@@ -118,6 +122,39 @@ func (c *routeChecker) addSite(file string, site Site) error {
 		c.owners[host], c.protected[host] = file, true
 	}
 	return nil
+}
+
+func (c *routeChecker) addGateway(site Site) {
+	if site.gateway == nil {
+		return
+	}
+	c.gatewayZones = append(c.gatewayZones, site.gateway.namespace.Zone())
+	if c.gatewayDomains == nil {
+		c.gatewayDomains = map[string]bool{}
+	}
+	for _, domain := range site.domains {
+		c.gatewayDomains[string(domain)] = true
+	}
+}
+
+// The gateway checker has already proved this subtree cannot receive gateway
+// requests. Keep ordinary app checks while carrying that ancestor proof down.
+func (c *routeChecker) gatewayScope(raw json.RawMessage) *routeChecker {
+	if len(c.gatewayDomains) == 0 {
+		return c
+	}
+	var value any
+	checker := gatewayConfigChecker{zones: c.gatewayZones}
+	if json.Unmarshal(raw, &value) != nil || !checker.disjoint(value) {
+		return c
+	}
+	scoped := *c
+	scoped.protected = maps.Clone(c.protected)
+	for domain := range c.gatewayDomains {
+		delete(scoped.protected, domain)
+	}
+	scoped.gatewayDomains, scoped.gatewayZones = nil, nil
+	return &scoped
 }
 
 // Checks complete pinned-adapter routes, not host strings in arbitrary payloads.
@@ -169,6 +206,7 @@ func (c *routeChecker) route(raw json.RawMessage, top bool) error {
 	if json.Unmarshal(raw, &route) != nil {
 		return errAdaptedRoutes
 	}
+	c = c.gatewayScope(raw)
 	file := ""
 	for _, matcher := range route.Match {
 		if err := c.matcher(matcher, top, &file); err != nil {

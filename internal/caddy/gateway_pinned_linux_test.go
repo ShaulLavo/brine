@@ -219,3 +219,46 @@ func gatewayPinnedRefusal(t *testing.T, m *Manager, v *gatewaySandboxValidator, 
 		t.Fatal("unsafe real candidate reached provision", control, err)
 	}
 }
+
+func TestGatewayPinnedAutomationAndScope(t *testing.T) {
+	binary := os.Getenv("BRINE_TEST_GATEWAY_CADDY")
+	if binary == "" {
+		t.Skip("explicit pinned Caddy plus Cloudflare verifier not provided")
+	}
+	cases := []struct {
+		name, prefix string
+		allow        bool
+	}{
+		{"automatic HTTPS off", "{\n auto_https off\n}\n", false},
+		{"certificates off", "{\n auto_https disable_certs\n}\n", false},
+		{"redirects only", "{\n auto_https disable_redirects\n}\n", true},
+		{"disjoint nested negation", "unrelated.example.org {\n route {\n  @other not host brine.drops.example.net\n  respond @other 404\n }\n}\n", true},
+	}
+	for _, test := range cases {
+		gatewayPinnedAutomationControl(t, binary, test.name, test.prefix, test.allow)
+	}
+}
+
+func gatewayPinnedAutomationControl(t *testing.T, binary, name, prefix string, allow bool) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "generation"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := Render(gatewayFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeGatewayProbe(t, filepath.Join(root, "generation", GatewayFile), rendered)
+	path := filepath.Join(root, "Caddyfile")
+	writeGatewayProbe(t, path, []byte(prefix+"import "+root+"/generation/*.caddy\n"))
+	v := &gatewaySandboxValidator{t: t, binary: binary, root: root}
+	if _, err := v.Adapt(t.Context(), path); err != nil {
+		t.Fatal("invalid adapter control", name, err)
+	}
+	m := &Manager{validator: v}
+	err = m.validateCandidate(t.Context(), path, map[string]Site{GatewayFile: gatewayFixture(t)}, nil, commandTimeout, nil)
+	if (err == nil) != allow || !allow && v.validations != 0 {
+		t.Errorf("%s allowed=%v, validations=%d, error=%v", name, allow, v.validations, err)
+	}
+}
