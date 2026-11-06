@@ -311,7 +311,7 @@ func validateDropCompletion(ctx context.Context, tx *sql.Tx, op ops.Operation, o
 	if expires.Valid != (r.ExpiresAt != nil) || expires.Valid && !time.Unix(0, expires.Int64).Equal(*r.ExpiresAt) {
 		return ErrConflict
 	}
-	h, err := readDropGatewayHead(ctx, tx)
+	h, err := readDropGatewayEffectHead(ctx, tx, r.ManifestGeneration)
 	if err != nil {
 		return err
 	}

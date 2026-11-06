@@ -253,3 +253,27 @@ func TestDropVisitBookkeepingCannotChangeResourceFields(t *testing.T) {
 		}
 	}
 }
+
+// An exact acknowledged head is historical effect evidence. A later unrelated
+// head must not replace that receipt's generation or invalidate its result.
+func TestDropCompletionReadsItsExactRetainedGatewayHead(t *testing.T) {
+	f, _, op, receipt := completionMutationFixture(t, drop.Keep)
+	var gateway string
+	if err := f.s.db.QueryRowContext(t.Context(), "SELECT operation_id FROM drop_gateway_heads ORDER BY generation LIMIT 1").Scan(&gateway); err != nil {
+		t.Fatal(err)
+	}
+	h, err := f.s.RecordDropGatewayHead(t.Context(), gateway, dropHash("9"), "enabled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.s.AcknowledgeDropGatewayHead(t.Context(), h.Generation, h.Digest, "unrelated-publication"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.s.CompleteTask(t.Context(), op.ID, ops.Succeeded, ops.TaskOutcome{Receipt: raw}); err != nil {
+		t.Fatal("unrelated head invalidated immutable effect", err)
+	}
+}
