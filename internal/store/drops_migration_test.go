@@ -4,7 +4,6 @@ package store
 
 import (
 	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 
@@ -54,33 +53,6 @@ func TestDropMigrationPreservesGenuineV35Rows(t *testing.T) {
 	var broken int
 	if err = s.db.QueryRowContext(t.Context(), "SELECT count(*) FROM pragma_foreign_key_check").Scan(&broken); err != nil || broken != 0 {
 		t.Fatal(broken, err)
-	}
-}
-
-func makeExactV35DropFixture(t *testing.T, s *Store) {
-	t.Helper()
-	// Rebuild the operations CHECK from the frozen migration itself, not by
-	// relabeling the candidate schema. Every U5 object is removed from this fixture.
-	source, err := os.ReadFile("migration_v35.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, rest, ok := strings.Cut(string(source), "`")
-	if !ok {
-		t.Fatal("missing v35 SQL")
-	}
-	ddl, _, ok := strings.Cut(rest, "CREATE TABLE data_sqlite_task_inputs")
-	if !ok {
-		t.Fatal("missing v35 table boundary")
-	}
-	_, err = s.db.ExecContext(t.Context(), `PRAGMA foreign_keys=OFF;
- DROP TABLE drop_gateway_heads; DROP TABLE drop_grants; DROP TABLE drop_reservations;
- DROP TABLE drop_names; DROP TABLE drop_incarnations; DROP TABLE drop_uploads;
- DROP TABLE drop_attempts; DROP TABLE drop_plans;
- PRAGMA legacy_alter_table=ON;`+ddl+`PRAGMA legacy_alter_table=OFF;
- UPDATE schema_version SET version=35; PRAGMA foreign_keys=ON;`)
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 
