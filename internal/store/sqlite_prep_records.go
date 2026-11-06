@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -186,10 +185,4 @@ func (p sqlitePreparation) uncertainSnapshot() *sqliteprep.SnapshotPlan {
 		return nil
 	}
 	return intent.Snapshot
-}
-
-func sameSQLiteRecord(a, b sqliteprep.Event) bool {
-	x, errA := sqliteprep.Encode(a)
-	y, errB := sqliteprep.Encode(b)
-	return errA == nil && errB == nil && bytes.Equal(x, y)
 }

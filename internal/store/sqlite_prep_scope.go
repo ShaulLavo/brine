@@ -130,10 +130,10 @@ func (c *sqliteCurrent) readDeclarations(ctx context.Context, tx *sql.Tx, now ti
 }
 
 type sqliteDeclaration struct {
-	Database      data.SQLiteDatabase              `json:"database"`
-	Compatibility data.SQLiteSchemaCompatibility   `json:"compatibility"`
-	Definitions   []data.SQLiteSchemaDefinition    `json:"definitions"`
-	Checks        []data.RestoreInvariant          `json:"checks"`
+	Database      data.SQLiteDatabase            `json:"database"`
+	Compatibility data.SQLiteSchemaCompatibility `json:"compatibility"`
+	Definitions   []data.SQLiteSchemaDefinition  `json:"definitions"`
+	Checks        []data.RestoreInvariant        `json:"checks"`
 }
 
 func (c *sqliteCurrent) declaration(ctx context.Context, tx *sql.Tx, desired policy.Desired) (sqliteDeclaration, error) {

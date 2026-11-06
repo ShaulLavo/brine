@@ -13,7 +13,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 )
 
-const sqlitePrepTables = "data_sqlite_task_settlements,data_sqlite_consumer_completions,data_sqlite_point_consumers,data_sqlite_prepared_points,data_sqlite_preparation_events,data_sqlite_preparations,data_sqlite_task_inputs"
 
 // v34Store returns a populated control store rewound to the exact version 34
 // shape: every unrelated table, trigger and row stays as the real migrations
@@ -41,18 +40,15 @@ func v34Store(t *testing.T, conflict string) (string, string) {
 		"INSERT INTO cdn_plans VALUES('" + plan + "','reserved','reserved.example','attachment',X'7B7D')",
 		"INSERT INTO cdn_sessions VALUES('cdn-op','" + plan + "',NULL,NULL)",
 		"INSERT INTO cdn_reservations VALUES('reserved','reserved.example','attachment','cdn-op')",
-		"PRAGMA foreign_keys=OFF",
-		"DROP TRIGGER data_fences_sqlite_preparation_release",
-	}
-	for _, table := range strings.Split(sqlitePrepTables, ",") {
-		statements = append(statements, "DROP TABLE "+table)
-	}
-	statements = append(statements, "UPDATE schema_version SET version=34", "PRAGMA foreign_keys=ON")
-	if conflict != "" {
-		statements = append(statements, conflict)
 	}
 	for _, statement := range statements {
 		if _, err = s.db.ExecContext(ctx, statement); err != nil {
+			t.Fatal(statement, err)
+		}
+	}
+	dropSQLitePreparationMigrationFixture(t, ctx, s)
+	for _, statement := range []string{"UPDATE schema_version SET version=34", conflict} {
+		if _, err = s.db.ExecContext(ctx, statement); statement != "" && err != nil {
 			t.Fatal(statement, err)
 		}
 	}

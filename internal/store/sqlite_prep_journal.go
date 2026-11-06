@@ -7,12 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/ops"
-	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
 )
 
@@ -280,17 +278,6 @@ func claimObservation(ctx context.Context, observation sqliteprep.HostObservatio
 func sqliteSelectionAdmits(i sqliteprep.Intent, scope sqliteprep.Scope, lineage *sqliteprep.Lineage, observed sqliteObserved) bool {
 	sel, err := sqliteprep.Select(scope, lineage, observed.host, observed.bundle, sqliteNow())
 	return err == nil && sel.Mode == i.Mode && sel.Arm == i.Arm && sel.StopWritersRequired == i.StopWritersRequired && sel.CoverageOrigin == i.CoverageOrigin && sel.BaselineFrom == i.BaselineFrom
-}
-
-func (g *SQLiteMutationGuard) requireRunningReplica(ctx context.Context) error {
-	lock, err := replication.AcquireLifetimeLock(ctx, filepath.Join(g.store.dir, "replica-locks", string(g.binding)+".lock"))
-	if errors.Is(err, replication.ErrLocked) {
-		return nil
-	}
-	if err == nil {
-		err = lock.Release()
-	}
-	return errors.Join(sqliteRefuse(sqliteprep.LocalUncertain), err)
 }
 
 func (j *SQLitePreparationJournal) claimTx(ctx context.Context, tx *sql.Tx, i sqliteprep.Intent, observed sqliteObserved) error {
