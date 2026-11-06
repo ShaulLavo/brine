@@ -138,7 +138,10 @@ func verifyInput(ctx context.Context, src io.ReaderAt, size int64) error {
 	}
 	var extra [1]byte
 	nread, err := src.ReadAt(extra[:], size)
-	if nread != 0 || !errors.Is(err, io.EOF) {
+	if !errors.Is(err, io.EOF) {
+		return inputError(err)
+	}
+	if nread != 0 {
 		return refuse("artifact.input")
 	}
 	return nil

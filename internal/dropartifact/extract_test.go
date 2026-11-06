@@ -423,3 +423,24 @@ func TestTarEmbeddedNULNameRefused(t *testing.T) {
 	_, _, err := runExtract(t, data, Tar, "", Limits{})
 	expectRefusal(t, err, "artifact.path")
 }
+
+type interruptedProbe struct{ *bytes.Reader }
+
+func (r interruptedProbe) ReadAt(p []byte, offset int64) (int, error) {
+	if offset == r.Size() {
+		return 0, context.Canceled
+	}
+	return r.Reader.ReadAt(p, offset)
+}
+func TestInputProbePreservesCancellation(t *testing.T) {
+	root, p := staging(t)
+	_, err := Extract(t.Context(), interruptedProbe{bytes.NewReader([]byte("x"))}, 1, SingleFile, "a", root, Limits{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("lost probe cancellation: %v", err)
+	}
+	entries, err := os.ReadDir(p)
+	must(t, err)
+	if len(entries) != 0 {
+		t.Fatal("probe interruption wrote output")
+	}
+}
