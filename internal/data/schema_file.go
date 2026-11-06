@@ -36,6 +36,7 @@ type schemaToken struct {
 	start int
 }
 type schemaEntry struct {
+	tokens    []schemaToken
 	statement string
 	original  string
 	line      int
@@ -105,6 +106,34 @@ func (e *SchemaError) Error() string {
 func schemaLineError(line int) error { return &SchemaError{Line: line} }
 
 func schemaEntries(raw string, terminated bool) ([]schemaEntry, error) {
+	return scanSchemaEntries(raw, terminated, validateInitializerEntry)
+}
+
+func validateInitializerEntry(entry schemaEntry) error {
+	upper := strings.ToUpper(entry.statement)
+	if !(strings.HasPrefix(upper, "CREATE TABLE ") || strings.HasPrefix(upper, "CREATE INDEX ") || strings.HasPrefix(upper, "CREATE UNIQUE INDEX ") || strings.HasPrefix(upper, "CREATE VIEW ")) {
+		return schemaLineError(entry.line)
+	}
+	return initializerTableTokens(entry)
+}
+
+func initializerTableTokens(entry schemaEntry) error {
+	if !strings.HasPrefix(strings.ToUpper(entry.statement), "CREATE TABLE ") {
+		return nil
+	}
+	for _, token := range entry.tokens {
+		if strings.EqualFold(token.text, "SELECT") {
+			return schemaLineError(entry.line)
+		}
+	}
+	return nil
+}
+
+func schemaDDLEntries(raw string, terminated bool) ([]schemaEntry, error) {
+	return scanSchemaEntries(raw, terminated, nil)
+}
+
+func scanSchemaEntries(raw string, terminated bool, validate func(schemaEntry) error) ([]schemaEntry, error) {
 	if len(raw) > maxCatalogBytes || strings.ContainsRune(raw, 0) || !utf8.ValidString(raw) {
 		return nil, schemaLineError(1)
 	}
@@ -116,21 +145,6 @@ func schemaEntries(raw string, terminated bool) ([]schemaEntry, error) {
 		if len(tokens) == 0 {
 			return schemaLineError(line)
 		}
-		words := make([]string, len(tokens))
-		for i, t := range tokens {
-			words[i] = t.text
-		}
-		upper := strings.ToUpper(strings.Join(words, " "))
-		if !(strings.HasPrefix(upper, "CREATE TABLE ") || strings.HasPrefix(upper, "CREATE INDEX ") || strings.HasPrefix(upper, "CREATE UNIQUE INDEX ") || strings.HasPrefix(upper, "CREATE VIEW ")) {
-			return schemaLineError(tokens[0].line)
-		}
-		if strings.HasPrefix(upper, "CREATE TABLE ") {
-			for _, word := range words {
-				if strings.EqualFold(word, "SELECT") {
-					return schemaLineError(tokens[0].line)
-				}
-			}
-		}
 		var b strings.Builder
 		for i, t := range tokens {
 			if i > 0 && t.text != ")" && t.text != "," && t.text != "." && t.text != "(" && tokens[i-1].text != "(" && tokens[i-1].text != "." {
@@ -138,7 +152,13 @@ func schemaEntries(raw string, terminated bool) ([]schemaEntry, error) {
 			}
 			b.WriteString(t.text)
 		}
-		entries = append(entries, schemaEntry{statement: b.String(), original: raw[tokens[0].start:i], line: tokens[0].line})
+		entry := schemaEntry{tokens: tokens, statement: b.String(), original: raw[tokens[0].start:i], line: tokens[0].line}
+		if validate != nil {
+			if err := validate(entry); err != nil {
+				return err
+			}
+		}
+		entries = append(entries, entry)
 		tokens = nil
 		if len(entries) > 128 {
 			return schemaLineError(line)

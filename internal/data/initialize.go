@@ -200,44 +200,38 @@ func InitializerCatalog(ctx context.Context, a SchemaInitializer) ([]CatalogRow,
 }
 
 func initializerCatalogRows(ctx context.Context, tx *sql.Tx) ([]CatalogRow, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type COLLATE BINARY,name COLLATE BINARY")
+	catalog := []CatalogRow{}
+	err := scanSQLiteCatalog(ctx, tx, false, func(row CatalogRow) error {
+		var err error
+		catalog, err = appendInitializerCatalogRow(catalog, row)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	catalog := []CatalogRow{}
-	for rows.Next() {
-		var row CatalogRow
-		var statement sql.NullString
-		if err = rows.Scan(&row.Type, &row.Name, &row.TableName, &statement); err != nil {
-			return nil, err
-		}
-		if statement.Valid {
-			row.SQL = &statement.String
-		}
-		if strings.HasPrefix(row.Name, "sqlite_") {
-			continue
-		}
-		if row.Name == "_litestream_seq" || row.Name == "_litestream_lock" {
-			expected := "CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)"
-			if row.Name == "_litestream_lock" {
-				expected = "CREATE TABLE _litestream_lock (id INTEGER)"
-			}
-			if row.Type != "table" || row.Name != row.TableName || row.SQL == nil || *row.SQL != expected {
-				return nil, ErrInvalid
-			}
-			continue
-		}
-		if row.Name == "brine_schema_marker" || row.TableName == "brine_schema_marker" || strings.HasPrefix(row.TableName, "_litestream_") {
-			return nil, ErrInvalid
-		}
-		catalog = append(catalog, row)
-		if len(catalog) > maxCatalogRows {
-			return nil, ErrInvalid
-		}
+	return catalog, nil
+}
+
+func appendInitializerCatalogRow(catalog []CatalogRow, row CatalogRow) ([]CatalogRow, error) {
+	if strings.HasPrefix(row.Name, "sqlite_") {
+		return catalog, nil
 	}
-	if err = rows.Err(); err != nil {
-		return nil, err
+	if row.Name == "_litestream_seq" || row.Name == "_litestream_lock" {
+		expected := "CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)"
+		if row.Name == "_litestream_lock" {
+			expected = "CREATE TABLE _litestream_lock (id INTEGER)"
+		}
+		if row.Type != "table" || row.Name != row.TableName || row.SQL == nil || *row.SQL != expected {
+			return nil, ErrInvalid
+		}
+		return catalog, nil
+	}
+	if row.Name == "brine_schema_marker" || row.TableName == "brine_schema_marker" || strings.HasPrefix(row.TableName, "_litestream_") {
+		return nil, ErrInvalid
+	}
+	catalog = append(catalog, row)
+	if len(catalog) > maxCatalogRows {
+		return nil, ErrInvalid
 	}
 	return catalog, nil
 }
