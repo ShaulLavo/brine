@@ -128,20 +128,22 @@ func boundInt(v *int, max int) error {
 	return nil
 }
 func verifyInput(ctx context.Context, src io.ReaderAt, size int64) error {
-	r := contextReader{ctx: ctx, r: io.NewSectionReader(src, 0, size)}
-	n, err := io.Copy(io.Discard, r)
-	if err != nil {
-		return inputError(err)
+	src = contextReaderAt{ctx: ctx, r: src}
+	var probe [1]byte
+	if size > 0 {
+		n, err := src.ReadAt(probe[:], size-1)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return inputError(err)
+		}
+		if n != 1 {
+			return refuse("artifact.input")
+		}
 	}
-	if n != size {
-		return refuse("artifact.input")
-	}
-	var extra [1]byte
-	nread, err := src.ReadAt(extra[:], size)
+	n, err := src.ReadAt(probe[:], size)
 	if !errors.Is(err, io.EOF) {
 		return inputError(err)
 	}
-	if nread != 0 {
+	if n != 0 {
 		return refuse("artifact.input")
 	}
 	return nil
@@ -159,10 +161,13 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 func inputError(err error) error {
+	return inputFailure(err, "artifact.archive")
+}
+func inputFailure(err error, field string) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return refuse("artifact.archive")
+	return refuse(field)
 }
 
 type contextReaderAt struct {

@@ -24,6 +24,7 @@ func filesystem(err error) error {
 }
 
 func cleanName(name string, directory bool, bounds Limits) (string, error) {
+	name = strings.TrimPrefix(name, "./")
 	if directory {
 		name = strings.TrimSuffix(name, "/")
 	}

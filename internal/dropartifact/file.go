@@ -79,6 +79,9 @@ func (s *extraction) parents(name string) error {
 	return nil
 }
 func (s *extraction) directory(name string) error {
+	if name == "./" {
+		return nil
+	}
 	name, err := s.admit(name, true)
 	if err != nil {
 		return err
@@ -105,8 +108,12 @@ func (s *extraction) file(name string, size int64, r io.Reader) error {
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	n, err := io.CopyBuffer(io.MultiWriter(f, h), io.LimitReader(contextReader{ctx: s.ctx, r: r}, size), s.buffer[:])
+	destination := &destinationWriter{Writer: f}
+	n, err := io.CopyBuffer(io.MultiWriter(destination, h), io.LimitReader(contextReader{ctx: s.ctx, r: r}, size), s.buffer[:])
 	s.expanded += n
+	if destination.err != nil {
+		return filesystem(destination.err)
+	}
 	if err != nil {
 		return inputError(err)
 	}
@@ -118,13 +125,24 @@ func (s *extraction) file(name string, size int64, r io.Reader) error {
 	if nread != 0 || !errors.Is(err, io.EOF) {
 		return inputError(err)
 	}
-	if err = f.Sync(); err != nil {
-		return filesystem(err)
-	}
 	if err = f.Close(); err != nil {
 		return filesystem(err)
 	}
 	s.files = append(s.files, File{Path: name, Size: n, SHA256: hex.EncodeToString(h.Sum(nil))})
 	s.index = s.index || name == "index.html"
 	return nil
+}
+
+type destinationWriter struct {
+	io.Writer
+	err error
+}
+
+func (w *destinationWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if n < len(p) && err == nil {
+		err = io.ErrShortWrite
+	}
+	w.err = err
+	return n, err
 }

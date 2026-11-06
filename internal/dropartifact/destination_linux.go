@@ -15,6 +15,7 @@ type destination struct {
 	*os.File
 	dev   uint64
 	mount uint64
+	flush func(int) error
 }
 
 func openDestination(root *os.Root) (*destination, error) {
@@ -22,7 +23,7 @@ func openDestination(root *os.Root) (*destination, error) {
 	if err != nil {
 		return nil, filesystem(err)
 	}
-	d := &destination{File: f}
+	d := &destination{File: f, flush: unix.Syncfs}
 	if err = d.initialize(); err != nil {
 		_ = f.Close()
 		return nil, err
@@ -107,16 +108,14 @@ func (d *destination) mkdir(name string) error {
 	return child.Close()
 }
 func (s *extraction) seal() error {
+	if err := s.syncDestination(); err != nil {
+		return err
+	}
 	names := make([]string, 0, len(s.dirs))
 	for name := range s.dirs {
 		names = append(names, name)
 	}
 	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
-	for _, name := range names {
-		if err := s.syncDirectory(name); err != nil {
-			return err
-		}
-	}
 	for _, file := range s.files {
 		if err := s.sealFile(file.Path); err != nil {
 			return err
@@ -127,7 +126,7 @@ func (s *extraction) seal() error {
 			return err
 		}
 	}
-	return nil
+	return s.syncDestination()
 }
 func (s *extraction) sealDirectory(name string) error {
 	if err := s.ctx.Err(); err != nil {
@@ -141,28 +140,17 @@ func (s *extraction) sealDirectory(name string) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	if err = f.Sync(); err != nil {
-		return filesystem(err)
-	}
 	if err = f.Chmod(0555); err != nil {
-		return filesystem(err)
-	}
-	if err = f.Sync(); err != nil {
 		return filesystem(err)
 	}
 	return nil
 }
 
-func (s *extraction) syncDirectory(name string) error {
-	if name == "" {
-		name = "."
-	}
-	f, err := s.root.open(name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
-	if err != nil {
+func (s *extraction) syncDestination() error {
+	if err := s.ctx.Err(); err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-	if err = f.Sync(); err != nil {
+	if err := s.root.flush(int(s.root.Fd())); err != nil {
 		return filesystem(err)
 	}
 	return nil
@@ -177,9 +165,6 @@ func (s *extraction) sealFile(name string) error {
 	}
 	defer func() { _ = f.Close() }()
 	if err = f.Chmod(0444); err != nil {
-		return filesystem(err)
-	}
-	if err = f.Sync(); err != nil {
 		return filesystem(err)
 	}
 	return nil

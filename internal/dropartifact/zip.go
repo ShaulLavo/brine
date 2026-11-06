@@ -59,7 +59,7 @@ func (s *extraction) zipEntry(f *zip.File) error {
 	}
 	raw, err := f.OpenRaw()
 	if err != nil {
-		return refuse("artifact.archive")
+		return inputError(err)
 	}
 	compressed := bufio.NewReader(contextReader{ctx: s.ctx, r: raw})
 	var r io.Reader = compressed
@@ -75,7 +75,7 @@ func (s *extraction) zipEntry(f *zip.File) error {
 	if directory {
 		var extra [1]byte
 		if n, err := content.Read(extra[:]); n != 0 || !errors.Is(err, io.EOF) {
-			return refuse("artifact.size")
+			return inputFailure(err, "artifact.size")
 		}
 		err = s.directory(f.Name)
 	} else {
@@ -88,7 +88,7 @@ func (s *extraction) zipEntry(f *zip.File) error {
 		return refuse("artifact.archive")
 	}
 	if _, err = compressed.ReadByte(); !errors.Is(err, io.EOF) {
-		return refuse("artifact.trailing")
+		return inputFailure(err, "artifact.trailing")
 	}
 	return nil
 }
@@ -104,9 +104,16 @@ func readZip(src io.ReaderAt, offset int64, n int) ([]byte, error) {
 }
 func zipLayout(src io.ReaderAt, size int64, z *zip.Reader) error {
 	files := append([]*zip.File(nil), z.File...)
-	sort.Slice(files, func(i, j int) bool { a, _ := files[i].DataOffset(); b, _ := files[j].DataOffset(); return a < b })
-	var cursor int64
 	offsets := make(map[*zip.File]int64, len(files))
+	for _, file := range files {
+		offset, err := file.DataOffset()
+		if err != nil {
+			return inputError(err)
+		}
+		offsets[file] = offset
+	}
+	sort.Slice(files, func(i, j int) bool { return offsets[files[i]] < offsets[files[j]] })
+	var cursor int64
 	for _, f := range files {
 		offsets[f] = cursor
 		next, err := zipLocal(src, cursor, f)
@@ -150,7 +157,10 @@ func zipLocal(src io.ReaderAt, offset int64, f *zip.File) (int64, error) {
 	}
 	payload := offset + 30 + int64(len(data))
 	actual, err := f.DataOffset()
-	if err != nil || payload != actual {
+	if err != nil {
+		return 0, inputError(err)
+	}
+	if payload != actual {
 		return 0, refuse("artifact.archive")
 	}
 	if err = zipLocalSize(b, data[nameLen:], f); err != nil {

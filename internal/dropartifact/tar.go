@@ -24,7 +24,7 @@ func (s *extraction) gzip(r io.Reader) error {
 	}
 	var extra [1]byte
 	if n, err := raw.Read(extra[:]); n != 0 || err != io.EOF {
-		return refuse("artifact.trailing")
+		return inputFailure(err, "artifact.trailing")
 	}
 	return nil
 }
@@ -212,10 +212,12 @@ func applyPAXValue(h *tar.Header, key, value string) error {
 		if err != nil || size != h.Size {
 			return refuse("artifact.size")
 		}
-	case "mtime", "atime", "ctime", "uid", "gid", "uname", "gname":
+	case "mtime", "atime", "ctime", "uid", "gid", "uname", "gname", "LIBARCHIVE.creationtime":
 	// Metadata is not applied to the output filesystem.
 	default:
-		return refuse("artifact.entry_type")
+		if !strings.HasPrefix(key, "SCHILY.xattr.") && !strings.HasPrefix(key, "LIBARCHIVE.xattr.") {
+			return refuse("artifact.entry_type")
+		}
 	}
 	return nil
 }
