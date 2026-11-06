@@ -28,13 +28,7 @@ func TestPrivateEmptyDestination(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			root, p := staging(t)
-			tt.prepare(t, p)
-			_, err := Extract(t.Context(), bytes.NewReader(nil), 0, SingleFile, "x", root, Limits{})
-			expectRefusal(t, err, "artifact.destination")
-			if _, err = os.Stat(filepath.Join(p, "x")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("wrote into rejected destination")
-			}
+			checkInvalidDestination(t, tt.prepare)
 		})
 	}
 }
@@ -87,4 +81,14 @@ func TestDescriptorDeviceAndMountIdentity(t *testing.T) {
 	expectRefusal(t, d.check(int(d.Fd())), "artifact.mount")
 	d.mount = mount
 	must(t, d.check(int(d.Fd())))
+}
+
+func checkInvalidDestination(t *testing.T, prepare func(*testing.T, string)) {
+	root, p := staging(t)
+	prepare(t, p)
+	_, err := Extract(t.Context(), bytes.NewReader(nil), 0, SingleFile, "x", root, Limits{})
+	expectRefusal(t, err, "artifact.destination")
+	if _, err = os.Stat(filepath.Join(p, "x")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("wrote into rejected destination")
+	}
 }

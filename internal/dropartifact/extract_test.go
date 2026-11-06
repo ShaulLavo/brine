@@ -46,12 +46,7 @@ func staging(t testing.TB) (*os.Root, string) {
 	must(t, err)
 	t.Cleanup(func() {
 		_ = r.Close()
-		_ = filepath.WalkDir(p, func(name string, d fs.DirEntry, err error) error {
-			if err == nil && d.IsDir() {
-				return os.Chmod(name, 0700) // #nosec G302,G122 -- This test owns the private tree exclusively; WalkDir does not follow links.
-			}
-			return err
-		})
+		_ = filepath.WalkDir(p, reopenTestDirectory)
 	})
 	return r, p
 }
@@ -61,9 +56,7 @@ func TestRefuseSecretArchives(t *testing.T) {
 			data := tarBytes(t, []*tar.Header{{Name: name, Size: 1, Mode: 0600}}, []string{"x"})
 			root, _ := staging(t)
 			_, err := Extract(t.Context(), bytes.NewReader(data), int64(len(data)), Tar, "", root, Limits{})
-			if err == nil {
-				t.Fatalf("accepted forbidden entry %q", name)
-			}
+			expectRefusal(t, err, "")
 		})
 	}
 }
@@ -137,17 +130,7 @@ func TestEquivalentTreesAndSealing(t *testing.T) {
 	var expected Tree
 	for _, format := range []Format{Tar, TarGzip, Zip} {
 		t.Run(string(format), func(t *testing.T) {
-			data := archiveBytes(t, format, entries)
-			tree, p, err := runExtract(t, data, format, "", Limits{})
-			must(t, err)
-			if tree.InputBytes != int64(len(data)) || tree.ExpandedBytes != 16 || !tree.Index || tree.Depth != 3 || tree.PathBytes != 20 || tree.Directories != 3 {
-				t.Fatalf("bad accounting: %+v", tree)
-			}
-			if expected.Digest != "" && (tree.Digest != expected.Digest || !reflect.DeepEqual(tree.Files, expected.Files)) {
-				t.Fatalf("format changed tree: %+v vs %+v", tree, expected)
-			}
-			expected = tree
-			must(t, filepath.WalkDir(p, func(name string, d fs.DirEntry, err error) error { return checkSealed(t, name, d, err) }))
+			expected = checkEquivalentFormat(t, format, entries, expected)
 		})
 	}
 }
@@ -172,11 +155,7 @@ func checkSealed(t testing.TB, name string, d fs.DirEntry, err error) error {
 func TestSingleFileAndExactIndex(t *testing.T) {
 	for _, name := range []string{"index.html", "Index.html", "nested/index.html", "index.html.txt"} {
 		t.Run(name, func(t *testing.T) {
-			tree, _, err := runExtract(t, []byte("x"), SingleFile, name, Limits{})
-			must(t, err)
-			if tree.Index != (name == "index.html") {
-				t.Fatal("wrong index flag")
-			}
+			checkIndex(t, name)
 		})
 	}
 }
@@ -187,11 +166,7 @@ func TestHundredFiles(t *testing.T) {
 	}
 	for _, format := range []Format{Tar, TarGzip, Zip} {
 		t.Run(string(format), func(t *testing.T) {
-			tree, _, err := runExtract(t, archiveBytes(t, format, entries), format, "", Limits{})
-			must(t, err)
-			if len(tree.Files) != 100 || tree.ExpandedBytes != 100 {
-				t.Fatalf("bad tree %+v", tree)
-			}
+			checkHundred(t, format, entries)
 		})
 	}
 }
@@ -235,10 +210,7 @@ func TestDuplicatesAndConflicts(t *testing.T) {
 	cases := [][]fixtureEntry{{{"a", "1", 0}, {"a", "2", 0}}, {{"a", "1", 0}, {"a/b", "2", 0}}, {{"a/b", "1", 0}, {"a", "2", 0}}}
 	for i, entries := range cases {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
-			for _, format := range []Format{Tar, Zip} {
-				_, _, err := runExtract(t, archiveBytes(t, format, entries), format, "", Limits{})
-				expectRefusal(t, err, "")
-			}
+			checkConflictFormats(t, entries)
 		})
 	}
 }
@@ -267,26 +239,7 @@ func checkLimit(t *testing.T, entries []fixtureEntry, bounds Limits, field strin
 		expectRefusal(t, err, field)
 		limits, err := normalize(bounds)
 		must(t, err)
-		var total int64
-		must(t, filepath.WalkDir(p, func(name string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				return nil
-			}
-			info, err := d.Info()
-			if err == nil {
-				total += info.Size()
-				if info.Size() > limits.FileBytes {
-					t.Error("per-file write limit exceeded")
-				}
-			}
-			return err
-		}))
-		if total > limits.ExpandedBytes {
-			t.Fatal("expanded write limit exceeded")
-		}
+		assertWriteBounds(t, p, limits)
 	}
 }
 func TestTenThousandAndOneFiles(t *testing.T) {
@@ -300,11 +253,7 @@ func TestTenThousandAndOneFiles(t *testing.T) {
 func TestTruncationAndTrailingGarbage(t *testing.T) {
 	for _, format := range []Format{Tar, TarGzip, Zip} {
 		t.Run(string(format), func(t *testing.T) {
-			data := archiveBytes(t, format, []fixtureEntry{{"a", "hello", 0}})
-			for _, bad := range [][]byte{data[:len(data)/2], append(bytes.Clone(data), []byte("garbage")...)} {
-				_, _, err := runExtract(t, bad, format, "", Limits{})
-				expectRefusal(t, err, "")
-			}
+			checkArchiveFraming(t, format)
 		})
 	}
 }
@@ -443,4 +392,86 @@ func TestInputProbePreservesCancellation(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatal("probe interruption wrote output")
 	}
+}
+
+func checkEquivalentFormat(t *testing.T, format Format, entries []fixtureEntry, expected Tree) Tree {
+	data := archiveBytes(t, format, entries)
+	tree, p, err := runExtract(t, data, format, "", Limits{})
+	must(t, err)
+	if tree.InputBytes != int64(len(data)) || tree.ExpandedBytes != 16 || !tree.Index || tree.Depth != 3 || tree.PathBytes != 20 || tree.Directories != 3 {
+		t.Fatalf("bad accounting: %+v", tree)
+	}
+	if expected.Digest != "" && (tree.Digest != expected.Digest || !reflect.DeepEqual(tree.Files, expected.Files)) {
+		t.Fatalf("format changed tree: %+v vs %+v", tree, expected)
+	}
+	must(t, filepath.WalkDir(p, func(name string, d fs.DirEntry, err error) error { return checkSealed(t, name, d, err) }))
+	return tree
+}
+
+func checkIndex(t *testing.T, name string) {
+	tree, _, err := runExtract(t, []byte("x"), SingleFile, name, Limits{})
+	must(t, err)
+	if tree.Index != (name == "index.html") {
+		t.Fatal("wrong index flag")
+	}
+}
+
+func checkHundred(t *testing.T, format Format, entries []fixtureEntry) {
+	tree, _, err := runExtract(t, archiveBytes(t, format, entries), format, "", Limits{})
+	must(t, err)
+	if len(tree.Files) != 100 || tree.ExpandedBytes != 100 {
+		t.Fatalf("bad tree %+v", tree)
+	}
+}
+
+func checkConflictFormats(t *testing.T, entries []fixtureEntry) {
+	for _, format := range []Format{Tar, Zip} {
+		_, _, err := runExtract(t, archiveBytes(t, format, entries), format, "", Limits{})
+		expectRefusal(t, err, "")
+	}
+}
+
+func checkArchiveFraming(t *testing.T, format Format) {
+	data := archiveBytes(t, format, []fixtureEntry{{"a", "hello", 0}})
+	for _, bad := range [][]byte{data[:len(data)/2], append(bytes.Clone(data), []byte("garbage")...)} {
+		_, _, err := runExtract(t, bad, format, "", Limits{})
+		expectRefusal(t, err, "")
+	}
+}
+
+func reopenTestDirectory(name string, d fs.DirEntry, err error) error {
+	if err != nil {
+		return err
+	}
+	if !d.IsDir() {
+		return nil
+	}
+	return os.Chmod(name, 0700) // #nosec G302 -- Reopen only this test's exclusively owned directories for teardown.
+}
+func assertWriteBounds(t *testing.T, p string, limits Limits) {
+	var total int64
+	must(t, filepath.WalkDir(p, func(name string, d fs.DirEntry, err error) error {
+		size, err := boundedFileSize(t, d, err, limits.FileBytes)
+		total += size
+		return err
+	}))
+	if total > limits.ExpandedBytes {
+		t.Fatal("expanded write limit exceeded")
+	}
+}
+func boundedFileSize(t *testing.T, d fs.DirEntry, err error, maxBytes int64) (int64, error) {
+	if err != nil {
+		return 0, err
+	}
+	if d.IsDir() {
+		return 0, nil
+	}
+	info, err := d.Info()
+	if err != nil {
+		return 0, err
+	}
+	if info.Size() > maxBytes {
+		t.Error("per-file write limit exceeded")
+	}
+	return info.Size(), nil
 }
