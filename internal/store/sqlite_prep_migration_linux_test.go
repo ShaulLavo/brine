@@ -13,7 +13,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 )
 
-
 // v34Store returns a populated control store rewound to the exact version 34
 // shape: every unrelated table, trigger and row stays as the real migrations
 // produced them, and only version 35's own objects are removed.
@@ -99,7 +98,7 @@ func TestSQLitePreparationMigrationPreservesV34Journal(t *testing.T) {
 	if err = s.db.QueryRow("SELECT group_concat(name,',') FROM (SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='operations' AND sql IS NOT NULL ORDER BY name)").Scan(&indexes); err != nil || indexes != "archive_maintenance_attempt,unresolved_source" {
 		t.Fatalf("operations indexes: %q %v", indexes, err)
 	}
-	if _, err = s.db.ExecContext(ctx, "INSERT INTO operations VALUES('blocked',NULL,'r','blocked','queued','t','t','sqlite_prepare','reserved','"+strings.Repeat("b", 64)+"','')"); err == nil || !strings.Contains(err.Error(), "cdn app reserved") {
+	if _, err = s.db.ExecContext(ctx, "INSERT INTO operations VALUES('blocked',NULL,'r','blocked','queued','t','t','sqlite_prepare','reserved',?,'')", strings.Repeat("b", 64)); err == nil || !strings.Contains(err.Error(), "cdn app reserved") {
 		t.Fatalf("cdn reservation trigger lost: %v", err)
 	}
 	if _, err = s.db.ExecContext(ctx, "UPDATE operations SET app='other' WHERE id='cdn-op'"); err == nil {
@@ -113,23 +112,20 @@ func TestSQLitePreparationMigrationPreservesV34Journal(t *testing.T) {
 
 func assertSQLiteKindShapes(t *testing.T, s *Store) {
 	t.Helper()
+	const insert = "INSERT INTO operations VALUES(?,?,'r',?,?,'t','t',?,?,?,?)"
 	hash := strings.Repeat("c", 64)
-	for name, row := range map[string]string{
-		"plan":    "('a',?,'r','k1','queued','t','t','sqlite_prepare','hello','" + hash + "','')",
-		"short":   "('b',NULL,'r','k2','queued','t','t','sqlite_prepare','hello','short','')",
-		"state":   "('c',NULL,'r','k3','preparing','t','t','sqlite_prepare_abandon','hello','" + hash + "','')",
-		"app":     "('d',NULL,'r','k4','queued','t','t','sqlite_prepare','','" + hash + "','')",
-		"recover": "('e',NULL,'r','k5','queued','t','t','sqlite_prepare','hello','" + hash + "','x')",
+	for name, row := range map[string][]any{
+		"plan":    {"a", "sha256:" + hash, "k1", "queued", "sqlite_prepare", "hello", hash, ""},
+		"short":   {"b", nil, "k2", "queued", "sqlite_prepare", "hello", "short", ""},
+		"state":   {"c", nil, "k3", "preparing", "sqlite_prepare_abandon", "hello", hash, ""},
+		"app":     {"d", nil, "k4", "queued", "sqlite_prepare", "", hash, ""},
+		"recover": {"e", nil, "k5", "queued", "sqlite_prepare", "hello", hash, "x"},
 	} {
-		args := []any{}
-		if name == "plan" {
-			args = append(args, "sha256:"+hash)
-		}
-		if _, err := s.db.Exec("INSERT INTO operations VALUES"+row, args...); err == nil {
+		if _, err := s.db.Exec(insert, row...); err == nil {
 			t.Fatalf("malformed %s SQLite task accepted", name)
 		}
 	}
-	if _, err := s.db.Exec("INSERT INTO operations VALUES('ok',NULL,'r','k6','queued','t','t','sqlite_prepare','hello','" + hash + "','')"); err != nil {
+	if _, err := s.db.Exec(insert, "ok", nil, "k6", "queued", "sqlite_prepare", "hello", hash, ""); err != nil {
 		t.Fatalf("well-formed SQLite task refused: %v", err)
 	}
 }

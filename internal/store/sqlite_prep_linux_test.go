@@ -124,7 +124,9 @@ func TestSQLitePrepareSupersedeReverifyKeepsOriginSource(t *testing.T) {
 		t.Fatal("origin restore point duplicated")
 	}
 	// A further successor still resolves the original coverage origin.
-	fx.prepare(newPrepHostStopped(fx), nil, prepID("3"), prepID("2"))
+	if _, _, err = fx.prepare(newPrepHostStopped(fx), nil, prepID("3"), prepID("2")); err != nil {
+		t.Fatal(err)
+	}
 	r := fx.preparation(prepID("3"))
 	if r.intent.CoverageOrigin != prepID("1") || r.point == nil || !reflect.DeepEqual(r.point.Source, origin.point.Source) {
 		t.Fatalf("chain moved origin: %+v", r.intent)

@@ -29,10 +29,15 @@ func TestSQLitePreparationTaskShapes(t *testing.T) {
 		if !kind.IsTask() || kind.IsResolver() || !ValidIntent(valid) || !CanTransitionFor(kind, Preflight, Failed) || CanTransitionFor(kind, Preflight, Preparing) {
 			t.Fatalf("%s shape", kind)
 		}
-		for _, invalid := range []Intent{{Kind: kind, App: "hello", SecretRef: "short"}, {Kind: kind, App: "hello", SecretRef: strings.Repeat("A", 64)}, {Kind: kind, App: "hello", SecretRef: strings.Repeat("a", 64), PlanID: "sha256:" + strings.Repeat("a", 64)}, {Kind: kind, SecretRef: strings.Repeat("a", 64)}, {Kind: kind, App: "hello", SecretRef: strings.Repeat("a", 64), RecoveryOf: "x"}} {
-			if ValidIntent(invalid) {
-				t.Fatalf("%s accepted %+v", kind, invalid)
-			}
+		refuseSQLiteIntents(t, []Intent{{Kind: kind, App: "hello", SecretRef: "short"}, {Kind: kind, App: "hello", SecretRef: strings.Repeat("A", 64)}, {Kind: kind, App: "hello", SecretRef: strings.Repeat("a", 64), PlanID: "sha256:" + strings.Repeat("a", 64)}, {Kind: kind, SecretRef: strings.Repeat("a", 64)}, {Kind: kind, App: "hello", SecretRef: strings.Repeat("a", 64), RecoveryOf: "x"}})
+	}
+}
+
+func refuseSQLiteIntents(t *testing.T, intents []Intent) {
+	t.Helper()
+	for _, invalid := range intents {
+		if ValidIntent(invalid) {
+			t.Fatalf("accepted %+v", invalid)
 		}
 	}
 }

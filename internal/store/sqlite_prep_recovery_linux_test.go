@@ -22,37 +22,35 @@ func (fx *prepFixture) journal() *SQLitePreparationJournal {
 // R1 test 9: Q claims reverify and is interrupted before its own stopped event.
 // R inherits P's baseline and exact coverage; a changed WAL refuses instead.
 func TestSQLiteInheritedBaselineSurvivesInterruptedSuccessor(t *testing.T) {
-	for _, interrupted := range []sqliteprep.Stage{sqliteprep.WritersStopped, sqliteprep.ReplicaStopped, sqliteprep.CoverageRetained} {
-		t.Run(string(interrupted), func(t *testing.T) {
-			fx := newPrepFixture(t)
-			fx.prepared(prepID("1"))
-			origin := fx.preparation(prepID("1"))
-			q, _, err := fx.prepare(newPrepHostStopped(fx), &faultJournal{SQLitePreparationJournal: fx.journal(), before: interrupted}, prepID("2"), prepID("1"))
-			if !errors.Is(err, sqliteprep.ErrRecovery) || fx.state(q.OperationID) != ops.RecoveryRequired {
-				t.Fatalf("interrupted successor: %v %s", err, fx.state(q.OperationID))
-			}
-			changed := newPrepHostStopped(fx)
-			changed.bundle.WAL.Inode++
-			refused, _, err := fx.prepare(changed, nil, prepID("3"), prepID("2"))
-			if err == nil || fx.state(refused.OperationID) != ops.Failed || fx.preparation(prepID("2")).consumed || fx.count("SELECT count(*) FROM data_sqlite_preparations WHERE id=?", prepID("3")) != 0 {
-				t.Fatalf("changed WAL blessed: %v", err)
-			}
-			host := newPrepHostStopped(fx)
-			if _, _, err = fx.prepare(host, nil, prepID("4"), prepID("2")); err != nil {
-				t.Fatal(err)
-			}
-			// Q's own matching stopped event, once recorded, is the effective baseline.
-			baseline := prepID("1")
-			if interrupted == sqliteprep.CoverageRetained {
-				baseline = prepID("2")
-			}
-			r := fx.preparation(prepID("4"))
-			if r.intent.Mode != sqliteprep.SupersedeReverify || r.intent.CoverageOrigin != prepID("1") || r.intent.BaselineFrom != baseline || !reflect.DeepEqual(r.point.Source, origin.point.Source) || host.called("upload") || host.called("barrier") {
-				t.Fatalf("inheritance lost: %+v %v", r.intent, host.calls)
-			}
-			assertSQLiteFenceProtected(t, fx, origin.intent.Fence)
-		})
+	// Q's own matching stopped event, once recorded, is the effective baseline.
+	for interrupted, baseline := range map[sqliteprep.Stage]string{sqliteprep.WritersStopped: prepID("1"), sqliteprep.ReplicaStopped: prepID("1"), sqliteprep.CoverageRetained: prepID("2")} {
+		t.Run(string(interrupted), func(t *testing.T) { testInheritedBaseline(t, interrupted, baseline) })
 	}
+}
+
+func testInheritedBaseline(t *testing.T, interrupted sqliteprep.Stage, baseline string) {
+	fx := newPrepFixture(t)
+	fx.prepared(prepID("1"))
+	origin := fx.preparation(prepID("1"))
+	q, _, err := fx.prepare(newPrepHostStopped(fx), &faultJournal{SQLitePreparationJournal: fx.journal(), before: interrupted}, prepID("2"), prepID("1"))
+	if !errors.Is(err, sqliteprep.ErrRecovery) || fx.state(q.OperationID) != ops.RecoveryRequired {
+		t.Fatalf("interrupted successor: %v %s", err, fx.state(q.OperationID))
+	}
+	changed := newPrepHostStopped(fx)
+	changed.bundle.WAL.Inode++
+	refused, _, err := fx.prepare(changed, nil, prepID("3"), prepID("2"))
+	if err == nil || fx.state(refused.OperationID) != ops.Failed || fx.preparation(prepID("2")).consumed || fx.count("SELECT count(*) FROM data_sqlite_preparations WHERE id=?", prepID("3")) != 0 {
+		t.Fatalf("changed WAL blessed: %v", err)
+	}
+	host := newPrepHostStopped(fx)
+	if _, _, err = fx.prepare(host, nil, prepID("4"), prepID("2")); err != nil {
+		t.Fatal(err)
+	}
+	r := fx.preparation(prepID("4"))
+	if r.intent.Mode != sqliteprep.SupersedeReverify || r.intent.CoverageOrigin != prepID("1") || r.intent.BaselineFrom != baseline || !reflect.DeepEqual(r.point.Source, origin.point.Source) || host.called("upload") || host.called("barrier") {
+		t.Fatalf("inheritance lost: %+v %v", r.intent, host.calls)
+	}
+	assertSQLiteFenceProtected(t, fx, origin.intent.Fence)
 }
 
 // R1 tests 5 and 10: a fresh snapshot interrupted before its upload intent has
@@ -275,30 +273,26 @@ func TestSQLiteConsumersAreExclusive(t *testing.T) {
 func TestSQLitePrepareIntentFaultsStayFencedWithoutReplay(t *testing.T) {
 	stages := []sqliteprep.Stage{sqliteprep.WritersStopIntent, sqliteprep.WritersStopped, sqliteprep.CoverageUploaded, sqliteprep.Verified, sqliteprep.ReplicaStopIntent, sqliteprep.ReplicaStopped}
 	for _, stage := range stages {
-		for _, lost := range []bool{false, true} {
-			name := string(stage) + "/before"
-			journal := &faultJournal{before: stage}
-			if lost {
-				name, journal = string(stage)+"/after", &faultJournal{after: stage}
-			}
-			t.Run(name, func(t *testing.T) {
-				fx := newPrepFixture(t)
-				journal.SQLitePreparationJournal = fx.journal()
-				task, in := fx.preflight(sqliteprep.PrepareTask, prepID("1"), "")
-				if _, err := fx.service(newPrepHost(fx, true), journal).Prepare(context.Background(), task, in); !errors.Is(err, sqliteprep.ErrRecovery) {
-					t.Fatalf("fault not recovery: %v", err)
-				}
-				p := fx.preparation(prepID("1"))
-				if fx.state(task.OperationID) != ops.RecoveryRequired || p.point != nil || p.consumed {
-					t.Fatal("faulted preparation not retained")
-				}
-				assertSQLiteFenceProtected(t, fx, p.intent.Fence)
-				replay := newPrepHost(fx, false)
-				if _, err := fx.service(replay, nil).Prepare(context.Background(), task, in); !errors.Is(err, sqliteprep.ErrRecovery) || len(replay.calls) != 0 {
-					t.Fatalf("same task replayed effects: %v %v", err, replay.calls)
-				}
-			})
-		}
+		t.Run(string(stage)+"/before", func(t *testing.T) { testIntentFault(t, &faultJournal{before: stage}) })
+		t.Run(string(stage)+"/after", func(t *testing.T) { testIntentFault(t, &faultJournal{after: stage}) })
+	}
+}
+
+func testIntentFault(t *testing.T, journal *faultJournal) {
+	fx := newPrepFixture(t)
+	journal.SQLitePreparationJournal = fx.journal()
+	task, in := fx.preflight(sqliteprep.PrepareTask, prepID("1"), "")
+	if _, err := fx.service(newPrepHost(fx, true), journal).Prepare(context.Background(), task, in); !errors.Is(err, sqliteprep.ErrRecovery) {
+		t.Fatalf("fault not recovery: %v", err)
+	}
+	p := fx.preparation(prepID("1"))
+	if fx.state(task.OperationID) != ops.RecoveryRequired || p.point != nil || p.consumed {
+		t.Fatal("faulted preparation not retained")
+	}
+	assertSQLiteFenceProtected(t, fx, p.intent.Fence)
+	replay := newPrepHost(fx, false)
+	if _, err := fx.service(replay, nil).Prepare(context.Background(), task, in); !errors.Is(err, sqliteprep.ErrRecovery) || len(replay.calls) != 0 {
+		t.Fatalf("same task replayed effects: %v %v", err, replay.calls)
 	}
 }
 

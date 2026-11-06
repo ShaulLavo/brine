@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,8 +84,7 @@ func completeSQLitePrepareTx(ctx context.Context, tx *sql.Tx, h sqliteprep.Histo
 		return sqliteprep.Receipt{}, err
 	}
 	receipt := sqliteprep.Receipt{Task: i.Task, PreparationID: p.PreparationID, PreparedSHA256: digest, Fence: i.Fence, SourcePointID: p.Source.Point.ID, Outcome: sqliteprep.PreparedOutcome, CompletedAt: now}
-	full := h
-	full.Events = append(h.Events[:len(h.Events):len(h.Events)], prepared)
+	full := sqliteprep.History{Intent: h.Intent, Events: slices.Concat(h.Events, []sqliteprep.Event{prepared})}
 	if err = sqliteprep.ValidateCompletion(full, p, receipt); err != nil {
 		return sqliteprep.Receipt{}, err
 	}
