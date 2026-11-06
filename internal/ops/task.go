@@ -32,14 +32,22 @@ type TaskOutcome struct {
 func DecodeTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
 	switch op.Kind {
 	case DropApply, DropResolve:
+		if op.Kind == DropResolve {
+			if prepared, err := DecodeDropPreparationReceipt(raw); err == nil && prepared.OperationID == op.ID && prepared.PlanID == op.SecretRef && prepared.RecoveryOf == op.RecoveryOf {
+				return prepared, nil
+			}
+		}
 		receipt, err := drop.DecodeReceipt(raw)
 		if err != nil || string(receipt.OperationID) != op.ID || receipt.PlanID != op.SecretRef || string(receipt.RecoveryOf) != op.RecoveryOf || op.Kind == DropApply && string(receipt.AttemptOperationID) != op.ID {
 			return nil, strictjson.ErrObject
 		}
 		return receipt, nil
 	case DropUploadPrepare:
-		// Successful preparation requires the U6/U7 transport and task receipt.
-		return nil, strictjson.ErrObject
+		receipt, err := DecodeDropPreparationReceipt(raw)
+		if err != nil || receipt.OperationID != op.ID || receipt.PlanID != op.SecretRef {
+			return nil, strictjson.ErrObject
+		}
+		return receipt, nil
 	case SQLitePrepare, SQLitePrepareAbandon:
 		receipt, err := sqliteprep.DecodeReceipt(raw)
 		task := sqliteprep.Task{OperationID: op.ID, Kind: sqliteprep.TaskKind(op.Kind), Requester: op.Requester, App: op.App, InputSHA256: op.SecretRef}

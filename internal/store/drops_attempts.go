@@ -12,6 +12,7 @@ import (
 )
 
 type DropAttempt struct {
+	IsUpload                                            bool
 	OperationID, AttemptOperationID, RecoveryOf, PlanID string
 	ResourceClass                                       drop.ResourceClass
 	Admitted                                            bool
@@ -21,7 +22,7 @@ type DropAttempt struct {
 
 func readDropAttempt(ctx context.Context, q dataQuerier, id string) (DropAttempt, error) {
 	var a DropAttempt
-	err := q.QueryRowContext(ctx, "SELECT operation_id,attempt_operation_id,recovery_of,plan_id,resource_class,admitted,COALESCE(mutation_version,0),COALESCE(mutation_incarnation,'') FROM drop_attempts WHERE operation_id=?", id).Scan(&a.OperationID, &a.AttemptOperationID, &a.RecoveryOf, &a.PlanID, &a.ResourceClass, &a.Admitted, &a.MutationVersion, &a.MutationIncarnation)
+	err := q.QueryRowContext(ctx, "SELECT operation_id,attempt_operation_id,recovery_of,plan_id,resource_class,admitted,COALESCE(mutation_version,0),COALESCE(mutation_incarnation,''),is_upload FROM drop_attempts WHERE operation_id=?", id).Scan(&a.OperationID, &a.AttemptOperationID, &a.RecoveryOf, &a.PlanID, &a.ResourceClass, &a.Admitted, &a.MutationVersion, &a.MutationIncarnation, &a.IsUpload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, ErrNotFound
 	}
@@ -64,7 +65,7 @@ func admitDropPlan(ctx context.Context, tx *sql.Tx, operation string, a DropAdmi
 		return attempt, nil
 	}
 	if op.Kind != ops.DropResolve {
-		if err = admitInitialDropPlan(ctx, tx, p, a); err != nil {
+		if err = admitInitialDropPlan(ctx, tx, p, a, operation); err != nil {
 			return attempt, err
 		}
 	}
@@ -75,7 +76,7 @@ func admitDropPlan(ctx context.Context, tx *sql.Tx, operation string, a DropAdmi
 	return attempt, nil
 }
 
-func admitInitialDropPlan(ctx context.Context, tx *sql.Tx, p drop.Plan, a DropAdmission) error {
+func admitInitialDropPlan(ctx context.Context, tx *sql.Tx, p drop.Plan, a DropAdmission, operation string) error {
 	if err := dropPlanAdmission(p, a); err != nil {
 		return err
 	}
@@ -93,7 +94,11 @@ func admitInitialDropPlan(ctx context.Context, tx *sql.Tx, p drop.Plan, a DropAd
 		if err := dropOwner(ctx, tx, upload, p.Requester); err != nil {
 			return err
 		}
-		return admitDropReap(ctx, tx, upload, a.Now.UnixNano())
+		if err := admitDropReap(ctx, tx, upload, a.Now.UnixNano()); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO drop_reaps VALUES(?,?)", upload, operation)
+		return err
 	}
 	d, err := readDropIncarnation(ctx, tx, p.Incarnation)
 	if err != nil {
@@ -106,12 +111,15 @@ func admitInitialDropPlan(ctx context.Context, tx *sql.Tx, p drop.Plan, a DropAd
 		return err
 	}
 	if p.Action == drop.Create {
-		// A protected metadata row cannot replace U6/U7's genuine preparation receipt.
-		// No create admission is enabled until that exact task codec/join is supplied.
-		return ErrConflict
+		// A metadata row is not preparation authority. Join the successful task,
+		// protected seal, exact plan and sole consumer in this transaction.
+		return claimPreparedDrop(ctx, tx, p, operation)
 	}
 	if p.Origin == drop.Browser && d.Visibility == drop.Public {
 		return ErrConflict
+	}
+	if p.Action == drop.Delete && d.Lifetime.State == drop.Live {
+		return nil
 	}
 	if p.Action == drop.TTLDispose {
 		_, err = d.Lifetime.BeginTTLDisposal(func() time.Time { return a.Now })
@@ -128,12 +136,16 @@ func admitDropReap(ctx context.Context, tx *sql.Tx, id string, now int64) error 
 	if err != nil {
 		return err
 	}
-	if u.ConsumerOperationID != "" || now < u.PinUntil.UnixNano() || now < u.ExpiresAt.UnixNano() || u.State == "reaped" || u.Preparation != nil {
+	if u.ConsumerOperationID != "" || now < u.PinUntil.UnixNano() || now < u.ExpiresAt.UnixNano() || u.State == "reaped" {
 		return ErrConflict
 	}
 	op, err := dropOperation(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	var active int
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM drop_attempts a JOIN operations o ON o.id=a.operation_id WHERE a.attempt_operation_id=? AND o.state NOT IN ('failed','recovery_required','succeeded')", id).Scan(&active); err != nil || active != 0 {
+		return ErrConflict
 	}
 	if !op.State.IsTerminal() {
 		return ErrConflict
@@ -221,6 +233,9 @@ func registerDropOperation(ctx context.Context, tx *sql.Tx, id string, intent op
 }
 
 func validateStoredDropEvent(ctx context.Context, tx *sql.Tx, op ops.Operation, event ops.Event) error {
+	if op.State != ops.Preflight {
+		return ErrConflict
+	}
 	var p ops.DropStepPayload
 	if json.Unmarshal(event.Payload, &p) != nil {
 		return ErrInvalid
@@ -240,8 +255,8 @@ func validateStoredDropEvent(ctx context.Context, tx *sql.Tx, op ops.Operation, 
 }
 
 func validateDropCompletion(ctx context.Context, tx *sql.Tx, op ops.Operation, outcome ops.TaskOutcome) error {
-	if op.Kind == ops.DropUploadPrepare {
-		return ErrConflict
+	if op.Kind == ops.DropUploadPrepare || op.Kind == ops.DropResolve && isDropUploadAttempt(ctx, tx, op.ID) {
+		return validateDropPreparationCompletion(ctx, tx, op, outcome)
 	}
 	p, a, err := admittedDropMutation(ctx, tx, op.ID)
 	if err != nil {
@@ -251,10 +266,25 @@ func validateDropCompletion(ctx context.Context, tx *sql.Tx, op ops.Operation, o
 	if err != nil || r.Action != p.Action || r.PlanID != p.ID || string(r.OperationID) != op.ID || string(r.AttemptOperationID) != a.AttemptOperationID || string(r.RecoveryOf) != a.RecoveryOf || r.Name != p.Name || r.Incarnation != p.Incarnation {
 		return ErrConflict
 	}
+	if p.Action == drop.ReapUpload {
+		return validateDropReapCompletion(ctx, tx, p, a)
+	}
+	if p.Action == drop.Share {
+		grant, err := readDropGrantResult(ctx, tx, a.AttemptOperationID)
+		if err != nil || grant != r.GrantID {
+			return ErrConflict
+		}
+	}
 	// Disposal, reap, create and gateway tasks need the qualified physical-effect
 	// receipts owned by U7/U8. An upload-scoped receipt cannot abandon a name.
-	if p.Action != drop.Keep && p.Action != drop.Expire && p.Action != drop.Share && p.Action != drop.RevokeShare {
+	if p.Action != drop.Keep && p.Action != drop.Expire && p.Action != drop.Share && p.Action != drop.RevokeShare && p.Action != drop.Create && p.Action != drop.Delete && p.Action != drop.TTLDispose && p.Action != drop.ReapUpload {
 		return ErrConflict
+	}
+	if p.Action == drop.Create {
+		var proof int
+		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM drop_effects WHERE attempt_operation_id=? AND step='content'", a.AttemptOperationID).Scan(&proof); err != nil || proof != 1 {
+			return ErrConflict
+		}
 	}
 	var mutation uint64
 	var incarnation drop.IncarnationID
@@ -264,14 +294,18 @@ func validateDropCompletion(ctx context.Context, tx *sql.Tx, op ops.Operation, o
 	if err = tx.QueryRowContext(ctx, "SELECT mutation_version,mutation_incarnation,mutation_state,mutation_visibility,mutation_expires_ns FROM drop_attempts WHERE attempt_operation_id=? AND mutation_version IS NOT NULL", a.AttemptOperationID).Scan(&mutation, &incarnation, &state, &visibility, &expires); err != nil {
 		return ErrConflict
 	}
-	if mutation != p.StateVersion+1 || incarnation != p.Incarnation || state != r.State || visibility != r.Visibility {
+	expectedVersion := p.StateVersion + 1
+	if p.Action == drop.Delete || p.Action == drop.TTLDispose {
+		expectedVersion++
+	}
+	if mutation != expectedVersion || incarnation != p.Incarnation || state != r.State || visibility != r.Visibility {
 		return ErrConflict
 	}
 	d, err := readDropIncarnation(ctx, tx, p.Incarnation)
 	if err != nil {
 		return err
 	}
-	if d.StateVersion != p.StateVersion+1 || d.Lifetime.State != r.State || d.Visibility != r.Visibility {
+	if d.StateVersion != expectedVersion || d.Lifetime.State != r.State || d.Visibility != r.Visibility {
 		return ErrConflict
 	}
 	if expires.Valid != (r.ExpiresAt != nil) || expires.Valid && !time.Unix(0, expires.Int64).Equal(*r.ExpiresAt) {
@@ -296,7 +330,7 @@ func recordDropMutation(ctx context.Context, tx *sql.Tx, operation string, id dr
 		return ErrConflict
 	}
 	var expires sql.NullInt64
-	if deadline, has := d.Lifetime.Deadline(); has {
+	if deadline, has := d.Lifetime.Deadline(); has && d.Lifetime.State != drop.Disposed && d.Lifetime.State != drop.Abandoned {
 		if !dropTime(deadline) {
 			return ErrInvalid
 		}

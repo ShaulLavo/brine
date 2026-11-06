@@ -17,6 +17,7 @@ var dropRequester = regexp.MustCompile(`^deploy:[0-9a-f]{64}$`)
 // DropUploadInput is inert, reference-only preparation input. The operation ID
 // will be the upload ID. It records no successful execution or filesystem seal.
 type DropUploadInput struct {
+	FileName        string    `json:"file_name,omitempty"`
 	Requester       string    `json:"requester"`
 	TargetHash      string    `json:"target_hash"`
 	PolicyHash      string    `json:"policy_hash"`

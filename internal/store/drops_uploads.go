@@ -37,6 +37,7 @@ type DropUpload struct {
 // SealDigest selects U7's protected file/device evidence; it does not prove it.
 // Until a genuine preparation task receipt exists, create admission refuses.
 type DropPreparation struct {
+	Directories   int64              `json:"directories,omitempty"`
 	UploadID      drop.UploadID      `json:"upload_id"`
 	Name          drop.Name          `json:"name"`
 	Incarnation   drop.IncarnationID `json:"incarnation"`
@@ -50,7 +51,7 @@ type DropPreparation struct {
 
 func (p DropPreparation) valid() bool {
 	_, err := drop.ParseIncarnation(string(p.Incarnation))
-	return err == nil && digestPattern.MatchString(p.SealDigest) && digestPattern.MatchString(p.TreeDigest) && p.ExpandedBytes >= 0 && p.ExpandedBytes <= 64<<20 && p.Files > 0 && p.Files <= 10000 && dropTime(p.CreatedAt) && p.TTL > 0
+	return err == nil && digestPattern.MatchString(p.SealDigest) && digestPattern.MatchString(p.TreeDigest) && p.ExpandedBytes >= 0 && p.ExpandedBytes <= 64<<20 && p.Files > 0 && p.Directories >= 0 && p.Files+p.Directories <= 10000 && dropTime(p.CreatedAt) && p.TTL > 0
 }
 
 // AdmitDropUpload reserves archive plus maximum expansion and inodes atomically.
@@ -63,7 +64,7 @@ func (s *Store) AdmitDropUpload(ctx context.Context, operation string, a DropAdm
 }
 
 func admitDropUpload(ctx context.Context, tx *sql.Tx, operation string, a DropAdmission, c DropCapacity) (DropUpload, error) {
-	op, err := dropOperation(ctx, tx, operation)
+	op, attempt, err := dropUploadTask(ctx, tx, operation)
 	if err != nil {
 		return DropUpload{}, err
 	}
@@ -71,12 +72,18 @@ func admitDropUpload(ctx context.Context, tx *sql.Tx, operation string, a DropAd
 	if err != nil {
 		return DropUpload{}, err
 	}
-	if op.Kind != ops.DropUploadPrepare || op.State != ops.Preflight || op.Requester != in.Requester || a.Requester != in.Requester || a.TargetHash != in.TargetHash || a.PolicyHash != in.PolicyHash || a.GatewayRevision != in.GatewayRevision {
+	if op.Requester != in.Requester || a.Requester != in.Requester || a.TargetHash != in.TargetHash || a.PolicyHash != in.PolicyHash || a.GatewayRevision != in.GatewayRevision {
 		return DropUpload{}, ErrConflict
 	}
-	old, err := readDropUpload(ctx, tx, operation)
+	old, err := readDropUpload(ctx, tx, attempt.AttemptOperationID)
 	if err == nil {
-		return old, nil
+		if op.Kind == ops.DropResolve {
+			_, err = tx.ExecContext(ctx, "UPDATE drop_attempts SET admitted=1 WHERE operation_id=?", op.ID)
+		}
+		return old, err
+	}
+	if op.Kind == ops.DropResolve {
+		return DropUpload{}, ErrConflict
 	}
 	if !errors.Is(err, ErrNotFound) {
 		return DropUpload{}, err
@@ -106,10 +113,10 @@ func admitDropUpload(ctx context.Context, tx *sql.Tx, operation string, a DropAd
 
 func reserveDropCapacity(ctx context.Context, tx *sql.Tx, in DropUploadInput, c DropCapacity, l DropLimits) error {
 	var totalBytes, totalInodes, uploads, bytes, inodes int64
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(sum(bytes),0),COALESCE(sum(inodes),0),count(*) FROM drop_reservations WHERE released=0").Scan(&totalBytes, &totalInodes, &uploads); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(sum(CASE r.released WHEN 1 THEN 0 ELSE COALESCE(m.bytes,r.bytes) END),0),COALESCE(sum(CASE r.released WHEN 1 THEN 7 ELSE COALESCE(m.inodes,r.inodes) END),0),COALESCE(sum(r.released=0),0) FROM drop_reservations r LEFT JOIN drop_materialized_usage m USING(upload_id)").Scan(&totalBytes, &totalInodes, &uploads); err != nil {
 		return err
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(sum(bytes),0),COALESCE(sum(inodes),0) FROM drop_reservations WHERE filesystem=? AND released=0", c.Filesystem).Scan(&bytes, &inodes); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(sum(COALESCE(m.bytes,r.bytes)),0),COALESCE(sum(COALESCE(m.inodes,r.inodes)),0) FROM drop_reservations r LEFT JOIN drop_materialized_usage m USING(upload_id) WHERE r.filesystem=? AND r.released=0", c.Filesystem).Scan(&bytes, &inodes); err != nil {
 		return err
 	}
 	// Global owned-write limits and filesystem-specific observed floors differ.
@@ -183,7 +190,7 @@ func (s *Store) CommitDropUploadLength(ctx context.Context, operation string, ve
 // This is preparation metadata, not a successful upload executor receipt.
 func (s *Store) RecordDropPreparation(ctx context.Context, operation string, version uint64, p DropPreparation, a DropAdmission, ns drop.Namespace) (DropPreparation, error) {
 	p.CreatedAt = p.CreatedAt.UTC()
-	if !p.valid() || !dropVersion(version) || !a.valid() || p.UploadID != drop.UploadID(operation) || p.Name != "" {
+	if !p.valid() || !dropVersion(version) || !a.valid() || p.Name != "" {
 		return DropPreparation{}, ErrInvalid
 	}
 	return dropWrite(ctx, s, func(tx *sql.Tx) (DropPreparation, error) {
@@ -192,7 +199,7 @@ func (s *Store) RecordDropPreparation(ctx context.Context, operation string, ver
 }
 
 func recordDropPreparation(ctx context.Context, tx *sql.Tx, operation string, version uint64, p DropPreparation, a DropAdmission, ns drop.Namespace) (DropPreparation, error) {
-	op, err := dropOperation(ctx, tx, operation)
+	op, attempt, err := dropUploadTask(ctx, tx, operation)
 	if err != nil {
 		return p, err
 	}
@@ -200,11 +207,11 @@ func recordDropPreparation(ctx context.Context, tx *sql.Tx, operation string, ve
 	if err != nil {
 		return p, err
 	}
-	u, err := readDropUpload(ctx, tx, operation)
+	u, err := readDropUpload(ctx, tx, attempt.AttemptOperationID)
 	if err != nil {
 		return p, err
 	}
-	if op.Kind != ops.DropUploadPrepare || op.State != ops.Preflight || op.Requester != a.Requester || in.Requester != a.Requester || in.TargetHash != a.TargetHash || in.PolicyHash != a.PolicyHash || in.GatewayRevision != a.GatewayRevision || ns.Zone() != in.Zone || u.Version != version || u.State != "awaiting_input" || u.CommittedLength != in.InputBytes || !a.Now.Before(u.ExpiresAt) || !p.CreatedAt.Equal(a.Now) {
+	if p.UploadID != drop.UploadID(attempt.AttemptOperationID) || !attempt.Admitted || op.Requester != a.Requester || in.Requester != a.Requester || in.TargetHash != a.TargetHash || in.PolicyHash != a.PolicyHash || in.GatewayRevision != a.GatewayRevision || ns.Zone() != in.Zone || u.Version != version || u.State != "awaiting_input" || u.CommittedLength != in.InputBytes || !p.CreatedAt.Equal(a.Now) {
 		return p, ErrConflict
 	}
 	if in.Format == "file" && (p.ExpandedBytes != in.InputBytes || p.Files != 1) {
@@ -224,13 +231,17 @@ func recordDropPreparation(ctx context.Context, tx *sql.Tx, operation string, ve
 	if err != nil {
 		return p, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO drop_incarnations VALUES(?,?,?,'planned',1,'private','static',?,?,0,?,?,?,?)", p.Incarnation, p.Name, operation, p.CreatedAt.UnixNano(), p.CreatedAt.UnixNano(), in.Keep, int64(p.TTL), p.ExpandedBytes, p.Files); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO drop_incarnations VALUES(?,?,?,'planned',1,'private','static',?,?,NULL,?,?,?,?)", p.Incarnation, p.Name, attempt.AttemptOperationID, p.CreatedAt.UnixNano(), p.CreatedAt.UnixNano(), in.Keep, int64(p.TTL), p.ExpandedBytes, p.Files); err != nil {
 		return p, err
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO drop_names VALUES(?,?,'planned')", p.Name, p.Incarnation); err != nil {
 		return p, err
 	}
-	err = dropChanged(tx.ExecContext(ctx, "UPDATE drop_uploads SET state='prepared',preparation=?,preparation_digest=?,version=version+1 WHERE id=? AND version=?", raw, digest(raw), operation, version))
+	err = dropChanged(tx.ExecContext(ctx, "UPDATE drop_uploads SET state='prepared',preparation=?,preparation_digest=?,pin_until_ns=MAX(pin_until_ns,?),version=version+1 WHERE id=? AND version=?", raw, digest(raw), a.Now.Add(drop.PlanTTL).UnixNano(), attempt.AttemptOperationID, version))
+	if err != nil {
+		return p, err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO drop_materialized_usage VALUES(?,?,?)", attempt.AttemptOperationID, in.InputBytes+p.ExpandedBytes, p.Files+p.Directories+10)
 	return p, err
 }
 
@@ -270,7 +281,7 @@ func allocateDropName(ctx context.Context, tx *sql.Tx, ns drop.Namespace, custom
 
 func dropUploadPromise(in DropUploadInput) (int64, int64) {
 	if in.Format == "file" {
-		return 2 * in.InputBytes, 3
+		return 2 * in.InputBytes, 11
 	}
-	return in.InputBytes + (64 << 20), 10002
+	return in.InputBytes + (64 << 20), 10010
 }

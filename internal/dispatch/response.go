@@ -59,6 +59,30 @@ func DecodeResponse(data []byte, op string) (result.Envelope, error) {
 		}
 		var value any
 		switch op {
+		case "drop_upload_status":
+			r, err := decodeDropUploadProgress(fields["data"])
+			if err != nil {
+				return invalid()
+			}
+			value = r
+		case "drop_upload_plan", "drop_plan":
+			r, err := decodeDropPlanResult(fields["data"])
+			if err != nil {
+				return invalid()
+			}
+			value = r
+		case "drop_upload_chunk":
+			r, err := decodeDropChunkResult(fields["data"])
+			if err != nil {
+				return invalid()
+			}
+			value = r
+		case "drop_upload_apply", "drop_apply", "drop_resolve":
+			r, err := decodeAccepted(fields["data"])
+			if err != nil {
+				return invalid()
+			}
+			value = r
 		case "sqlite_backup_status":
 			status, err := sqlitestatus.Decode(fields["data"])
 			if err != nil {

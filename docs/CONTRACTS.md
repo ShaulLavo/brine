@@ -2443,3 +2443,44 @@ the retained original point, released fence, release, routes, and stopped
 revision. A later legitimate lifecycle revision does not invalidate that
 historical receipt. Failed or unknown attempts retain their recorded outcome
 and cannot infer success from an unjoined receipt.
+
+## Local drop upload and operation candidate
+
+Plan 013's connected local candidate adds `drop_upload_plan`,
+`drop_upload_apply`, `drop_upload_status`, `drop_upload_chunk`, `drop_plan`,
+`drop_apply` and `drop_resolve`. These are not a working gateway or a public
+hosting claim. Host composition refuses gateway-dependent work until the
+configuration, live process and drain qualifications are joined.
+
+An upload plan binds the protected personal requester, target identity, policy,
+installed gateway revision, input size and SHA-256, format, single-file name,
+custom name, keep/SPA options and client-generated capability hash. It reserves
+nothing. Apply uses the ordinary jobs launch fence and idempotency key. The
+operation ID is the immutable upload ID. Status distinguishes starting from
+awaiting input. A dead worker requires explicit reconciliation and a resolver;
+chunks do not restart it.
+
+The request limit remains 2 MiB. Each chunk carries `operation_id`, an aligned
+`offset`, canonical padded base64 `data` and its `digest`. Raw chunks are at most
+1 MiB. Every chunk except the final chunk is exactly 1 MiB. A per-input lease
+joins immutable append intent, actual owned bytes and durable committed length.
+Identical committed ranges replay. Only the recorded uncommitted tail may be
+verified and adopted, or truncated before a new write.
+
+Preparation verifies the complete input digest, extracts with the policy's
+byte/member bounds through pinned no-follow roots, syncs and seals actual files,
+then records a closed task receipt. Create requires that successful receipt and
+one immutable consumer claim. Metadata alone does not admit create. Archive and
+expansion promises coexist until measured preparation, and owned payload
+reservations remain until verified removal. The app's fresh planning/execution
+facts subtract the same filesystem-keyed promises. This is observed free-space
+admission, not a quota against unrelated running writers.
+
+Drop-local pending tasks retain an empty app field and do not erase committed
+app port ownership. Global gateway changes keep their global fence. Initial
+plan freshness is distinct from continuation of the exact admitted family.
+Completion uses the immutable post-effect result, not a later visit's deadline.
+A successful share receipt includes its immutable `grant_id` for later revocation.
+Disposal denies new admissions first and requires the qualified process/drain
+port before touching content. Public admission, gateway installation, serving,
+browser sessions and physical acceptance remain later gates.

@@ -180,6 +180,9 @@ func ValidateOperationEvent(op Operation, e Event) error {
 		}
 		return nil
 	}
+	if op.Kind.IsDrop() && e.Kind == "drop_upload" {
+		return validateDropUploadEvent(op, e)
+	}
 	if op.Kind.IsDrop() && e.Kind == "drop_step" {
 		return validateDropEvent(op, e)
 	}

@@ -26,7 +26,7 @@ func OperationTimeout(operation string) time.Duration {
 		return ReviewWorkTimeout
 	case "native_material_set":
 		return NativeMaterialWorkTimeout
-	case "plan", "lifecycle", "rollback":
+	case "plan", "lifecycle", "rollback", "drop_plan", "drop_upload_plan":
 		return PlanWorkTimeout
 	default:
 		return RequestTimeout

@@ -80,7 +80,7 @@ func controlUDPRelease(p plan.Plan, units []target.Unit, incarnation string) *ta
 // foreignPending reports an unfinished app or global mutation outside the
 // observing operation family. Such a mutation may still move the head.
 func foreignPending(ctx context.Context, tx *sql.Tx, app string, own map[string]bool) (bool, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT id FROM operations WHERE (app=? OR app='') AND state NOT IN ('succeeded','failed','rolled_back')", app)
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM operations WHERE (app=? OR app='') AND state NOT IN ('succeeded','failed','rolled_back') AND NOT EXISTS(SELECT 1 FROM drop_attempts a WHERE a.operation_id=operations.id AND a.resource_class='drop-local')", app)
 	if err != nil {
 		return false, err
 	}

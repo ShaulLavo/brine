@@ -24,7 +24,7 @@ func makeExactV35DropFixture(t *testing.T, s *Store) {
 		t.Fatal("missing v35 table boundary")
 	}
 	statements := []string{`PRAGMA foreign_keys=OFF;
- DROP TABLE drop_gateway_heads; DROP TABLE drop_grants; DROP TABLE drop_reservations;
+ DROP TABLE drop_materialized_usage; DROP TABLE drop_reaps; DROP TABLE drop_disposals; DROP TABLE drop_effects; DROP TABLE drop_seals; DROP TABLE drop_chunks; DROP TABLE drop_upload_files; DROP TABLE drop_gateway_heads; DROP TABLE drop_grants; DROP TABLE drop_reservations;
  DROP TABLE drop_names; DROP TABLE drop_incarnations; DROP TABLE drop_uploads;
  DROP TABLE drop_attempts; DROP TABLE drop_plans;
  DELETE FROM transitions WHERE kind IN ('drop_upload_prepare','drop_apply','drop_resolve');

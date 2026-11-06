@@ -95,6 +95,12 @@ func completionReceipt(t *testing.T, f dropFixture, p drop.Plan, op ops.Operatio
 	if deadline, has := d.Lifetime.Deadline(); has {
 		r.ExpiresAt = &deadline
 	}
+	if p.Action == drop.Share {
+		r.GrantID, err = f.s.ReadDropGrantResult(t.Context(), op.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	r.ManifestGeneration = completionGateway(t, f, op.ID)
 	return r
 }

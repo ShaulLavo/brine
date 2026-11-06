@@ -12,6 +12,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/cdnoperator"
 	"github.com/ShaulLavo/brine/internal/datainit"
 	"github.com/ShaulLavo/brine/internal/diagnose"
+	"github.com/ShaulLavo/brine/internal/drop"
 	"github.com/ShaulLavo/brine/internal/liverestore"
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/logs"
@@ -57,6 +58,13 @@ type operation struct {
 }
 
 var operations = map[string]operation{
+	"drop_upload_status":                    {ReadOnly, decodeDropUploadStatus},
+	"drop_upload_plan":                      {Mutating, decodeDropUploadPlan},
+	"drop_upload_apply":                     {Mutating, decodeDropUploadApply},
+	"drop_upload_chunk":                     {Mutating, decodeDropChunk},
+	"drop_plan":                             {Mutating, decodeDropPlan},
+	"drop_apply":                            {Mutating, decodeDropApply},
+	"drop_resolve":                          {Mutating, decodeDropResolve},
 	"cdn_context":                           {ReadOnly, decodeCDNContext},
 	"cdn_plan":                              {Mutating, decodeCDNPlan},
 	"cdn_apply":                             {Mutating, decodeCDNApply},
@@ -210,6 +218,7 @@ func IsReconcilePreview(ctx context.Context) bool {
 type Factory func(context.Context, string) (*Server, error)
 
 type Server struct {
+	Drops                  DropOperations
 	SQLiteBackupStatus     SQLiteBackupStatusReader
 	SQLitePreparation      SQLitePreparationOperations
 	CDN                    cdnoperator.Host
@@ -307,6 +316,11 @@ func (s *Server) Handle(ctx context.Context, stdin io.Reader) (result.Envelope, 
 	}
 	var value any
 	switch args := args.(type) {
+	case DropUploadStatusArgs, DropUploadPlanArgs, DropUploadApplyArgs, DropChunkArgs, drop.PlanRequest, DropApplyArgs, DropResolveArgs:
+		value, err = s.dropOperation(ctx, args)
+		if err != nil {
+			return fail(result.Classify(err))
+		}
 	case cdnoperator.PlanRequest, CDNSavePlanArgs, cdnoperator.ApplyRequest, cdnoperator.OperationRequest, cdnoperator.SealRequest, cdnoperator.ResultRequest, cdnoperator.InspectionRequest, cdnoperator.ProofRequest, cdnoperator.StatusRequest:
 		value, err = s.cdnOperation(ctx, args)
 		if err != nil {
