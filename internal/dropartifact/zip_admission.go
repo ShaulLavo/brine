@@ -68,7 +68,13 @@ func zipAdmissionRecord(src io.ReaderAt, offset int64) (int64, error) {
 }
 func zipDirectoryAt(src io.ReaderAt, end int64, b []byte) (zipDirectory, error) {
 	directory := zipDirectory{offset: int64(binary.LittleEndian.Uint32(b[16:])), length: int64(binary.LittleEndian.Uint32(b[12:])), count: uint64(binary.LittleEndian.Uint16(b[10:]))}
-	if directory.offset != math.MaxUint32 && directory.length != math.MaxUint32 && directory.count != math.MaxUint16 {
+	if binary.LittleEndian.Uint16(b[4:]) != 0 || binary.LittleEndian.Uint16(b[6:]) != 0 || binary.LittleEndian.Uint16(b[8:]) != binary.LittleEndian.Uint16(b[10:]) {
+		return zipDirectory{}, refuse("artifact.archive")
+	}
+	wide := directory.offset == math.MaxUint32 || directory.length == math.MaxUint32 || directory.count == math.MaxUint16
+	// archive/zip reads until a non-central signature, not the declared count.
+	// A plain directory must therefore end at EOCD; a wide one at ZIP64 EOCD.
+	if !wide && directory.offset <= end && directory.length == end-directory.offset {
 		return directory, nil
 	}
 	locator, err := readZip(src, end-20, 20)
@@ -82,17 +88,30 @@ func zipDirectoryAt(src io.ReaderAt, end int64, b []byte) (zipDirectory, error) 
 	if offset > math.MaxInt64 || offset > uint64(max(0, end-76)) {
 		return zipDirectory{}, refuse("artifact.archive")
 	}
-	wide, err := readZip(src, int64(offset), 56)
+	record, err := readZip(src, int64(offset), 56)
 	if err != nil {
 		return zipDirectory{}, err
 	}
-	if binary.LittleEndian.Uint32(wide) != 0x06064b50 {
+	if binary.LittleEndian.Uint32(record) != 0x06064b50 {
 		return zipDirectory{}, refuse("artifact.archive")
 	}
-	length := binary.LittleEndian.Uint64(wide[40:])
-	start := binary.LittleEndian.Uint64(wide[48:])
+	length := binary.LittleEndian.Uint64(record[40:])
+	start := binary.LittleEndian.Uint64(record[48:])
 	if start > math.MaxInt64 || length > math.MaxInt64 {
 		return zipDirectory{}, refuse("artifact.archive")
 	}
-	return zipDirectory{offset: int64(start), length: int64(length), count: binary.LittleEndian.Uint64(wide[32:])}, nil
+	resolved := zipDirectory{offset: int64(start), length: int64(length), count: binary.LittleEndian.Uint64(record[32:])}
+	if err := zip64End(src, int64(offset), end, resolved.offset, resolved.count); err != nil {
+		return zipDirectory{}, err
+	}
+	if directory.offset != math.MaxUint32 && directory.offset != resolved.offset {
+		return zipDirectory{}, refuse("artifact.archive")
+	}
+	if directory.length != math.MaxUint32 && directory.length != resolved.length {
+		return zipDirectory{}, refuse("artifact.archive")
+	}
+	if directory.count != math.MaxUint16 && directory.count != resolved.count {
+		return zipDirectory{}, refuse("artifact.archive")
+	}
+	return resolved, nil
 }
