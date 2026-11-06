@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ func newDropCreateCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 	var name string
 	var keep, spa, apply bool
 	cmd := &cobra.Command{Use: "create PATH --target NAME", Short: "Upload and seal private static content before a reviewed create", Args: cobra.ExactArgs(1)}
-	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+	cmd.RunE = func(cmd *cobra.Command, args []string) (runErr error) {
 		if err := f.prepareKey(cmd); err != nil {
 			return err
 		}
@@ -62,6 +63,15 @@ func newDropCreateCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 		if !ok {
 			return result.New(result.TransportInvalidResponse, nil)
 		}
+		defer func() {
+			if runErr == nil {
+				return
+			}
+			var located *acceptedTaskFailure
+			if !errors.As(runErr, &located) {
+				runErr = &acceptedTaskFailure{accepted: accepted, cause: runErr}
+			}
+		}()
 		if _, err = fmt.Fprintf(cmd.ErrOrStderr(), "operation_id=%s\n", accepted.OperationID); err != nil {
 			return err
 		}

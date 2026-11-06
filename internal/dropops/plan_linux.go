@@ -27,8 +27,10 @@ func (e *Executor) Plan(ctx context.Context, r drop.PlanRequest) (drop.Plan, err
 	if r.Action == drop.GatewayEnable || r.Action == drop.GatewayDisable {
 		return drop.Plan{}, result.New(result.DependencyMissing, nil)
 	}
-	if err = e.confirm(ctx, c.Admission.GatewayRevision); err != nil {
-		return drop.Plan{}, err
+	if r.Action != drop.Delete && r.Action != drop.TTLDispose && r.Action != drop.ReapUpload {
+		if err = e.confirm(ctx, c.Admission.GatewayRevision); err != nil {
+			return drop.Plan{}, err
+		}
 	}
 	class, _ := r.Action.ResourceClass()
 	p := drop.Plan{Action: r.Action, Name: r.Name, Incarnation: r.Incarnation, ResourceClass: class, GatewayRevision: c.Admission.GatewayRevision, Requester: c.Admission.Requester, TargetHash: c.Admission.TargetHash, PolicyHash: c.Admission.PolicyHash, Origin: drop.CLI, CreatedAt: c.Admission.Now, ExpiresAt: c.Admission.Now.Add(drop.PlanTTL)}

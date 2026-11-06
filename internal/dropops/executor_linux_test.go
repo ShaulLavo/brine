@@ -769,9 +769,9 @@ func TestRealResourceActionsSubmitRunReceiptStatus(t *testing.T) {
 		}
 		if action == drop.Share {
 			grant = receipt.GrantID
-			if grant == "" {
-				t.Fatal("share result cannot be revoked")
-			}
+		}
+		if action == drop.Share && grant == "" {
+			t.Fatal("share result cannot be revoked")
 		}
 	}
 	d, err := e.Store.ReadDropIncarnation(t.Context(), created.Incarnation)
@@ -796,6 +796,41 @@ func TestRealResourceActionsSubmitRunReceiptStatus(t *testing.T) {
 	}
 	status, err := e.Jobs.Operation(t.Context(), accepted.OperationID, 0)
 	if err != nil || status.Operation.State != ops.Succeeded {
+		t.Fatal(status, err)
+	}
+}
+
+func TestRealDisposalDeniesEvenWhenGatewayQualificationIsUnavailable(t *testing.T) {
+	e := newExecutor(t)
+	upload := prepareFixtureContent(t, e)
+	e.Gateway = &publicationFixture{state: e.Store}
+	created, a := createFixtureDrop(t, e, upload)
+	if err := runDropTask(t, e, a.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	e.Gateway = nil
+	p, err := e.Plan(t.Context(), drop.PlanRequest{Action: drop.Delete, Name: created.Name, Incarnation: created.Incarnation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleting, err := e.Apply(t.Context(), p.ID, "delete-offline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runDropTask(t, e, deleting.OperationID); err == nil {
+		t.Fatal("missing drain proof succeeded")
+	}
+	d, err := e.Store.ReadDropIncarnation(t.Context(), created.Incarnation)
+	if err != nil || d.Lifetime.State != drop.Disposing {
+		t.Fatal("gateway failure prevented authoritative denial", d, err)
+	}
+	file, err := e.Files.open("content/"+string(created.Incarnation)+"/index.html", unix.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal("content removed without drain proof", err)
+	}
+	_ = file.Close()
+	status, err := e.Jobs.Operation(t.Context(), deleting.OperationID, 0)
+	if err != nil || status.Operation.State != ops.RecoveryRequired {
 		t.Fatal(status, err)
 	}
 }

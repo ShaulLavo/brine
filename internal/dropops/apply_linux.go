@@ -41,8 +41,10 @@ func (e *Executor) Run(ctx context.Context, op ops.Operation) (json.RawMessage, 
 		return nil, err
 	}
 	defer func() { _ = resource.Close() }()
-	if err = e.confirm(ctx, p.GatewayRevision); err != nil {
-		return nil, err
+	if p.Action != drop.Delete && p.Action != drop.TTLDispose && p.Action != drop.ReapUpload {
+		if err = e.confirm(ctx, p.GatewayRevision); err != nil {
+			return nil, err
+		}
 	}
 	guard, err := e.Store.AcquireHostLock(ctx)
 	if err != nil {
@@ -217,6 +219,9 @@ func (e *Executor) dispose(ctx context.Context, op ops.Operation, p drop.Plan, a
 }
 
 func (e *Executor) publish(ctx context.Context, op ops.Operation, p drop.Plan) (store.DropGatewayHead, error) {
+	if e.Gateway == nil {
+		return store.DropGatewayHead{}, result.New(result.DependencyMissing, nil)
+	}
 	lock, err := e.Store.AcquireHostLock(ctx)
 	if err != nil {
 		return store.DropGatewayHead{}, err
@@ -225,6 +230,9 @@ func (e *Executor) publish(ctx context.Context, op ops.Operation, p drop.Plan) (
 	return e.Gateway.Publish(ctx, op, p)
 }
 func (e *Executor) drain(ctx context.Context, op ops.Operation, p drop.Plan) (DrainReceipt, error) {
+	if e.Gateway == nil {
+		return DrainReceipt{}, result.New(result.DependencyMissing, nil)
+	}
 	lock, err := e.Store.AcquireHostLock(ctx)
 	if err != nil {
 		return DrainReceipt{}, err
