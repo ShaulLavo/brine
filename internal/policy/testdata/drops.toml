@@ -1,0 +1,19 @@
+[drops]
+enabled = true
+zone = "drops.example.test"
+tls = "dns01-cloudflare"
+view_port = 21991
+manage_port = 21990
+root = "/home/brine/.local/state/brine-drops"
+reserved_labels = ["status"]
+ttl = "24h"
+max_input_bytes = 67108864
+max_expanded_bytes = 67108864
+max_files = 10000
+max_live = 200
+max_total_bytes = 2147483648
+max_total_inodes = 400000
+reserve_free_bytes = 4294967296
+reserve_free_inodes = 200000
+share_ttl_max = "168h"
+public_enabled = false
