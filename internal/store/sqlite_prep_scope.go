@@ -31,9 +31,10 @@ type sqliteCurrent struct {
 	accepted  map[string]string
 	allocated *data.AllocationReceipt
 	expires   time.Time
-	// remote holds retention or credential failures. Preparation requires
-	// them; abandon depends only on local facts and keeps its original record.
-	remote error
+	// authorization holds current-policy, retention or credential failures. A
+	// new preparation requires them; abandon depends only on local source facts
+	// and must not be stranded by a later policy admission or expiry.
+	authorization error
 }
 
 func sqliteHash(raw []byte) string {
@@ -75,21 +76,28 @@ func readSQLiteCurrent(ctx context.Context, tx *sql.Tx, app string, database dat
 	if err = c.readDeclarations(ctx, tx, now); err != nil {
 		return sqliteCurrent{}, err
 	}
-	c.remote = errors.Join(c.remote, c.readCredential(ctx, tx))
+	c.authorization = errors.Join(c.authorization, c.readCredential(ctx, tx))
 	c.allocated, err = readPreparationEvidence(ctx, tx, database)
 	return c, err
 }
 
 func (c *sqliteCurrent) readPolicy(ctx context.Context, tx *sql.Tx) error {
+	var err error
+	c.scope.PolicySHA256, err = readSQLitePolicy(ctx, tx, c.scope.DatabaseID)
+	return err
+}
+
+// readSQLitePolicy reads the latest admitted operator policy for a database.
+func readSQLitePolicy(ctx context.Context, q dataQuerier, database data.DatabaseID) (string, error) {
 	var hash string
-	if err := tx.QueryRowContext(ctx, "SELECT policy_hash FROM data_admissions WHERE database_id=? ORDER BY version DESC LIMIT 1", c.scope.DatabaseID).Scan(&hash); err != nil {
-		return err
+	if err := q.QueryRowContext(ctx, "SELECT policy_hash FROM data_admissions WHERE database_id=? ORDER BY version DESC LIMIT 1", database).Scan(&hash); err != nil {
+		return "", err
 	}
-	c.scope.PolicySHA256 = strings.TrimPrefix(hash, "sha256:")
-	if !data.ValidCatalogHash(c.scope.PolicySHA256) {
-		return &IntegrityError{}
+	hash = strings.TrimPrefix(hash, "sha256:")
+	if !data.ValidCatalogHash(hash) {
+		return "", &IntegrityError{}
 	}
-	return nil
+	return hash, nil
 }
 
 // readDeclarations binds the current committed release's declared database,
@@ -112,8 +120,11 @@ func (c *sqliteCurrent) readDeclarations(ctx context.Context, tx *sql.Tx, now ti
 	if err != nil {
 		return err
 	}
-	if string(desired.Name) != c.scope.App || strings.TrimPrefix(desired.PolicyHash, "sha256:") != c.scope.PolicySHA256 {
+	if string(desired.Name) != c.scope.App {
 		return sqliteRefuse(sqliteprep.InvalidEvidence)
+	}
+	if strings.TrimPrefix(desired.PolicyHash, "sha256:") != c.scope.PolicySHA256 {
+		c.authorization = sqliteRefuse(sqliteprep.InvalidEvidence)
 	}
 	declared, err := c.declaration(ctx, tx, desired)
 	if err != nil {
@@ -125,7 +136,7 @@ func (c *sqliteCurrent) readDeclarations(ctx context.Context, tx *sql.Tx, now ti
 	}
 	c.scope.DeclarationSHA256 = sqliteHash(raw)
 	c.scope.Checks = declared.Checks
-	c.remote = c.retention(desired, now)
+	c.authorization = errors.Join(c.authorization, c.retention(desired, now))
 	return nil
 }
 

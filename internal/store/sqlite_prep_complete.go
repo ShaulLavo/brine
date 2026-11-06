@@ -192,7 +192,11 @@ func commitSQLiteAbandonTx(ctx context.Context, tx *sql.Tx, task sqliteprep.Task
 	f := prev.intent.Fence
 	receipt := sqliteprep.Receipt{OldObject: old, Task: task, PreparationID: prev.intent.Input.PreparationID, Fence: f, Outcome: sqliteprep.AbandonedOutcome, CompletedAt: now}
 	receipt.Fence.State = data.FenceReleased
-	consumer := sqliteprep.Consumer{PreparationID: receipt.PreparationID, OperationID: task.OperationID, Requester: task.Requester, App: task.App, InputSHA256: task.InputSHA256, Kind: sqliteprep.AbandonConsumer, PolicySHA256: prev.intent.Scope.PolicySHA256, ClaimedAt: now}
+	policy, err := readSQLitePolicy(ctx, tx, f.DatabaseID)
+	if err != nil {
+		return receipt, err
+	}
+	consumer := sqliteprep.Consumer{PreparationID: receipt.PreparationID, OperationID: task.OperationID, Requester: task.Requester, App: task.App, InputSHA256: task.InputSHA256, Kind: sqliteprep.AbandonConsumer, PolicySHA256: policy, ClaimedAt: now}
 	if prev.point != nil {
 		digest, err := sqliteprep.Fingerprint(*prev.point)
 		if err != nil {

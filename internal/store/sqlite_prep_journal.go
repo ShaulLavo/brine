@@ -180,7 +180,7 @@ func sqliteTaskScope(c sqliteCurrent, kind sqliteprep.TaskKind, previous *sqlite
 	scope := c.scope
 	scope.Schema = schema
 	if kind != sqliteprep.AbandonTask {
-		return scope, c.remote
+		return scope, c.authorization
 	}
 	if previous == nil {
 		return sqliteprep.Scope{}, sqliteRefuse(sqliteprep.InvalidEvidence)

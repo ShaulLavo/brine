@@ -308,3 +308,32 @@ func TestSQLiteClaimLostReplyIsClaimedRecovery(t *testing.T) {
 	}
 	assertSQLiteFenceProtected(t, fx, fx.preparation(prepID("1")).intent.Fence)
 }
+
+// A later policy admission no longer authorizes a new attempt for the held
+// source, but it must not strand a safe local abandon of that source.
+func TestSQLitePolicyReadmissionRefusesSupersedeButNotAbandon(t *testing.T) {
+	fx := newPrepFixture(t)
+	fx.prepared(prepID("1"))
+	ctx := context.Background()
+	req := dataRequest()
+	req.App, req.PolicyHash = fx.app, "sha256:"+strings.Repeat("9", 64)
+	if _, err := fx.s.ReserveDatabase(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	host := newPrepHostStopped(fx)
+	successor, _, err := fx.prepare(host, nil, prepID("2"), prepID("1"))
+	if err == nil || fx.state(successor.OperationID) != ops.Failed || host.called("verify") || fx.preparation(prepID("1")).consumed {
+		t.Fatalf("readmitted policy authorized a successor: %v", err)
+	}
+	task, in := fx.preflight(sqliteprep.AbandonTask, prepID("1"), "")
+	if _, err = fx.service(newPrepHostStopped(fx), nil).Abandon(ctx, task, in); err != nil || fx.state(task.OperationID) != ops.Succeeded {
+		t.Fatalf("abandon stranded by policy readmission: %v", err)
+	}
+	var raw []byte
+	if err = fx.s.db.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_point_consumers WHERE operation_id=?", task.OperationID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if consumer, err := sqliteprep.DecodeConsumer(raw); err != nil || consumer.PolicySHA256 != strings.Repeat("9", 64) {
+		t.Fatalf("abandon consumer policy: %+v %v", consumer, err)
+	}
+}
