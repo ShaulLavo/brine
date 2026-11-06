@@ -446,7 +446,7 @@ func reopenTestDirectory(name string, d fs.DirEntry, err error) error {
 	if !d.IsDir() {
 		return nil
 	}
-	return os.Chmod(name, 0700) // #nosec G302 -- Reopen only this test's exclusively owned directories for teardown.
+	return os.Chmod(name, 0700) // #nosec G302,G122 -- This test exclusively owns the private tree; WalkDir does not follow links.
 }
 func assertWriteBounds(t *testing.T, p string, limits Limits) {
 	var total int64
