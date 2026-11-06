@@ -515,12 +515,16 @@ func TestDropVisitDisposalAndGrantConsumptionSerialize(t *testing.T) {
 	if err := f.s.RenewDropVisit(t.Context(), prepared.Incarnation, 2, visit, f.a.Now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	p := f.plan(t, drop.Share, prepared.Name, prepared.Incarnation, 3, drop.ActionPayload{Share: &drop.ShareInput{TokenSHA256: dropHash("4"), GrantTTL: time.Hour}})
+	observed, err := f.s.ReadDropIncarnation(t.Context(), prepared.Incarnation)
+	if err != nil || observed.StateVersion != 2 || !observed.Lifetime.LastVisit.Equal(f.a.Now.Add(time.Hour)) {
+		t.Fatal("visit changed the resource version or lost renewal", observed, err)
+	}
+	p := f.plan(t, drop.Share, prepared.Name, prepared.Incarnation, 2, drop.ActionPayload{Share: &drop.ShareInput{TokenSHA256: dropHash("4"), GrantTTL: time.Hour}})
 	op := f.apply(t, p)
 	if _, err := f.s.AdmitDropPlan(t.Context(), op.ID, f.a); err != nil {
 		t.Fatal(err)
 	}
-	grant, err := f.s.CreateDropViewGrant(t.Context(), op.ID, 3, f.a.Now, f.a.Limits)
+	grant, err := f.s.CreateDropViewGrant(t.Context(), op.ID, 2, f.a.Now, f.a.Limits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,15 +543,15 @@ func TestDropVisitDisposalAndGrantConsumptionSerialize(t *testing.T) {
 	if wins.Load() != 1 {
 		t.Fatal("one-use grant consumption", wins.Load())
 	}
-	deletion := f.plan(t, drop.Delete, prepared.Name, prepared.Incarnation, 4, drop.ActionPayload{})
+	deletion := f.plan(t, drop.Delete, prepared.Name, prepared.Incarnation, 3, drop.ActionPayload{})
 	deleting := f.apply(t, deletion)
 	if _, err = f.s.AdmitDropPlan(t.Context(), deleting.ID, f.a); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.s.BeginDropDisposal(t.Context(), deleting.ID, 4, f.a.Now); err != nil {
+	if err = f.s.BeginDropDisposal(t.Context(), deleting.ID, 3, f.a.Now); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.s.RenewDropVisit(t.Context(), prepared.Incarnation, 5, visit, f.a.Now.Add(2*time.Hour)); err == nil {
+	if err = f.s.RenewDropVisit(t.Context(), prepared.Incarnation, 4, visit, f.a.Now.Add(2*time.Hour)); err == nil {
 		t.Fatal("visit resurrected disposing incarnation")
 	}
 	var revoked bool

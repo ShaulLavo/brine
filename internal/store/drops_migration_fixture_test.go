@@ -23,15 +23,17 @@ func makeExactV35DropFixture(t *testing.T, s *Store) {
 	if !ok {
 		t.Fatal("missing v35 table boundary")
 	}
-	_, err = s.db.ExecContext(t.Context(), `PRAGMA foreign_keys=OFF;
+	statements := []string{`PRAGMA foreign_keys=OFF;
  DROP TABLE drop_gateway_heads; DROP TABLE drop_grants; DROP TABLE drop_reservations;
  DROP TABLE drop_names; DROP TABLE drop_incarnations; DROP TABLE drop_uploads;
  DROP TABLE drop_attempts; DROP TABLE drop_plans;
  DELETE FROM transitions WHERE kind IN ('drop_upload_prepare','drop_apply','drop_resolve');
- PRAGMA legacy_alter_table=ON;`+ddl+`PRAGMA legacy_alter_table=OFF;
- UPDATE schema_version SET version=35; PRAGMA foreign_keys=ON;`)
-	if err != nil {
-		t.Fatal(err)
+ PRAGMA legacy_alter_table=ON;`, ddl, `PRAGMA legacy_alter_table=OFF;
+ UPDATE schema_version SET version=35; PRAGMA foreign_keys=ON;`}
+	for _, statement := range statements {
+		if _, err := s.db.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

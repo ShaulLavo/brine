@@ -45,7 +45,7 @@ CREATE TRIGGER drop_names_identity BEFORE UPDATE OF name,incarnation_id ON drop_
 CREATE TRIGGER drop_names_state BEFORE UPDATE OF state ON drop_names WHEN NOT EXISTS(SELECT 1 FROM drop_incarnations WHERE id=OLD.incarnation_id AND name=OLD.name AND state=NEW.state) BEGIN SELECT RAISE(ABORT,'drop name state mismatch'); END;
 CREATE TRIGGER drop_incarnations_retained BEFORE DELETE ON drop_incarnations BEGIN SELECT RAISE(ABORT,'retained drop incarnation'); END;
 CREATE TRIGGER drop_incarnations_identity BEFORE UPDATE OF id,name,upload_id,created_ns,kind,expanded_bytes,files,ttl_ns ON drop_incarnations BEGIN SELECT RAISE(ABORT,'immutable drop incarnation'); END;
-CREATE TRIGGER drop_incarnations_version BEFORE UPDATE ON drop_incarnations WHEN NEW.state_version<>OLD.state_version+1 OR NEW.window_ns<OLD.window_ns OR NEW.last_visit_ns<OLD.last_visit_ns OR (OLD.visibility='public' AND NEW.visibility<>'public') OR (OLD.visibility<>NEW.visibility AND (OLD.state<>'live' OR NEW.state<>'live')) OR (OLD.state IN ('disposed','abandoned')) BEGIN SELECT RAISE(ABORT,'stale or terminal drop incarnation'); END;
+CREATE TRIGGER drop_incarnations_version BEFORE UPDATE ON drop_incarnations WHEN (NEW.state_version<>OLD.state_version+1 AND NOT (NEW.state_version=OLD.state_version AND NEW.state=OLD.state AND NEW.visibility=OLD.visibility AND NEW.pinned=OLD.pinned AND NEW.window_ns=OLD.window_ns)) OR NEW.window_ns<OLD.window_ns OR NEW.last_visit_ns<OLD.last_visit_ns OR (OLD.visibility='public' AND NEW.visibility<>'public') OR (OLD.visibility<>NEW.visibility AND (OLD.state<>'live' OR NEW.state<>'live')) OR (OLD.state IN ('disposed','abandoned')) BEGIN SELECT RAISE(ABORT,'stale or terminal drop incarnation'); END;
 CREATE TRIGGER drop_incarnations_transition BEFORE UPDATE OF state ON drop_incarnations WHEN OLD.state<>NEW.state AND NOT (
  (OLD.state='planned' AND NEW.state IN ('live','abandoned')) OR
  (OLD.state='live' AND NEW.state IN ('disposing','suspended')) OR
@@ -92,10 +92,15 @@ CREATE TABLE drop_attempts (
  admitted INTEGER NOT NULL DEFAULT 0 CHECK(admitted IN (0,1)),
  is_upload INTEGER NOT NULL CHECK(is_upload IN (0,1)),
  mutation_version INTEGER CHECK(mutation_version>0), mutation_incarnation TEXT REFERENCES drop_incarnations(id),
- CHECK((mutation_version IS NULL)=(mutation_incarnation IS NULL)));
+ mutation_state TEXT CHECK(mutation_state IN ('planned','live','disposing','disposed','abandoned','suspended')),
+ mutation_visibility TEXT CHECK(mutation_visibility IN ('private','public')), mutation_expires_ns INTEGER,
+ CHECK((mutation_version IS NULL)=(mutation_incarnation IS NULL)),
+ CHECK((mutation_version IS NULL)=(mutation_state IS NULL)),
+ CHECK((mutation_version IS NULL)=(mutation_visibility IS NULL)),
+ CHECK(mutation_version IS NOT NULL OR mutation_expires_ns IS NULL));
 CREATE UNIQUE INDEX drop_one_initial_admission ON drop_attempts(plan_id) WHERE admitted=1 AND is_resolver=0 AND is_upload=0;
 CREATE UNIQUE INDEX drop_one_family_mutation ON drop_attempts(attempt_operation_id) WHERE mutation_version IS NOT NULL;
-CREATE TRIGGER drop_attempt_mutation BEFORE UPDATE OF mutation_version,mutation_incarnation ON drop_attempts WHEN OLD.mutation_version IS NOT NULL BEGIN SELECT RAISE(ABORT,'immutable drop task mutation'); END;
+CREATE TRIGGER drop_attempt_mutation BEFORE UPDATE OF mutation_version,mutation_incarnation,mutation_state,mutation_visibility,mutation_expires_ns ON drop_attempts WHEN OLD.mutation_version IS NOT NULL BEGIN SELECT RAISE(ABORT,'immutable drop task mutation'); END;
 CREATE UNIQUE INDEX drop_active_resolver ON drop_attempts(attempt_operation_id) WHERE is_resolver=1 AND active=1;
 CREATE TRIGGER drop_attempts_identity BEFORE UPDATE OF operation_id,plan_id,attempt_operation_id,recovery_of,resource_class,is_resolver,is_upload ON drop_attempts BEGIN SELECT RAISE(ABORT,'immutable drop task join'); END;
 CREATE TRIGGER drop_attempts_retained BEFORE DELETE ON drop_attempts BEGIN SELECT RAISE(ABORT,'retained drop task join'); END;

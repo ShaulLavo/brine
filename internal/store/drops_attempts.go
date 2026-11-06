@@ -258,10 +258,13 @@ func validateDropCompletion(ctx context.Context, tx *sql.Tx, op ops.Operation, o
 	}
 	var mutation uint64
 	var incarnation drop.IncarnationID
-	if err = tx.QueryRowContext(ctx, "SELECT mutation_version,mutation_incarnation FROM drop_attempts WHERE attempt_operation_id=? AND mutation_version IS NOT NULL", a.AttemptOperationID).Scan(&mutation, &incarnation); err != nil {
+	var state drop.State
+	var visibility drop.Visibility
+	var expires sql.NullInt64
+	if err = tx.QueryRowContext(ctx, "SELECT mutation_version,mutation_incarnation,mutation_state,mutation_visibility,mutation_expires_ns FROM drop_attempts WHERE attempt_operation_id=? AND mutation_version IS NOT NULL", a.AttemptOperationID).Scan(&mutation, &incarnation, &state, &visibility, &expires); err != nil {
 		return ErrConflict
 	}
-	if mutation != p.StateVersion+1 || incarnation != p.Incarnation {
+	if mutation != p.StateVersion+1 || incarnation != p.Incarnation || state != r.State || visibility != r.Visibility {
 		return ErrConflict
 	}
 	d, err := readDropIncarnation(ctx, tx, p.Incarnation)
@@ -271,8 +274,7 @@ func validateDropCompletion(ctx context.Context, tx *sql.Tx, op ops.Operation, o
 	if d.StateVersion != p.StateVersion+1 || d.Lifetime.State != r.State || d.Visibility != r.Visibility {
 		return ErrConflict
 	}
-	deadline, has := d.Lifetime.Deadline()
-	if has != (r.ExpiresAt != nil) || has && !deadline.Equal(*r.ExpiresAt) {
+	if expires.Valid != (r.ExpiresAt != nil) || expires.Valid && !time.Unix(0, expires.Int64).Equal(*r.ExpiresAt) {
 		return ErrConflict
 	}
 	h, err := readDropGatewayHead(ctx, tx)
@@ -286,5 +288,19 @@ func validateDropCompletion(ctx context.Context, tx *sql.Tx, op ops.Operation, o
 }
 
 func recordDropMutation(ctx context.Context, tx *sql.Tx, operation string, id drop.IncarnationID, version uint64) error {
-	return dropChanged(tx.ExecContext(ctx, "UPDATE drop_attempts SET mutation_incarnation=?,mutation_version=? WHERE operation_id=? AND admitted=1 AND mutation_version IS NULL", id, version, operation))
+	d, err := readDropIncarnation(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if d.StateVersion != version {
+		return ErrConflict
+	}
+	var expires sql.NullInt64
+	if deadline, has := d.Lifetime.Deadline(); has {
+		if !dropTime(deadline) {
+			return ErrInvalid
+		}
+		expires = sql.NullInt64{Int64: deadline.UnixNano(), Valid: true}
+	}
+	return dropChanged(tx.ExecContext(ctx, "UPDATE drop_attempts SET mutation_incarnation=?,mutation_version=?,mutation_state=?,mutation_visibility=?,mutation_expires_ns=? WHERE operation_id=? AND admitted=1 AND mutation_version IS NULL", id, version, d.Lifetime.State, d.Visibility, expires, operation))
 }

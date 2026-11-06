@@ -14,7 +14,7 @@ type DropIncarnation struct {
 	ID                   drop.IncarnationID
 	Name                 drop.Name
 	UploadID             string
-	StateVersion         uint64
+	StateVersion         uint64 // Resource mutations only; visits have independent monotone bookkeeping.
 	Visibility           drop.Visibility
 	Kind                 drop.Kind
 	Lifetime             drop.LifetimeState
@@ -84,10 +84,10 @@ func (s *Store) CommitDropLifetime(ctx context.Context, operation string, versio
 		if e != nil {
 			return false, e
 		}
-		if e = recordDropMutation(ctx, tx, operation, d.ID, version+1); e != nil {
+		if e = dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET pinned=?,window_ns=?,state_version=state_version+1 WHERE id=? AND state_version=?", state.Lifetime.Pinned, state.Lifetime.WindowStart.UnixNano(), d.ID, version)); e != nil {
 			return false, e
 		}
-		return true, dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET pinned=?,window_ns=?,state_version=state_version+1 WHERE id=? AND state_version=?", state.Lifetime.Pinned, state.Lifetime.WindowStart.UnixNano(), d.ID, version))
+		return true, recordDropMutation(ctx, tx, operation, d.ID, version+1)
 	})
 	return err
 }
@@ -129,16 +129,17 @@ func beginDropDisposal(ctx context.Context, tx *sql.Tx, operation string, versio
 	} else if p.Action != drop.Delete {
 		return ErrConflict
 	}
-	if err = recordDropMutation(ctx, tx, operation, d.ID, version+1); err != nil {
+	if err = dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET state='disposing',state_version=state_version+1 WHERE id=? AND state_version=?", d.ID, version)); err != nil {
 		return err
 	}
-	if err = dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET state='disposing',state_version=state_version+1 WHERE id=? AND state_version=?", d.ID, version)); err != nil {
+	if err = recordDropMutation(ctx, tx, operation, d.ID, version+1); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE drop_grants SET revoked=1 WHERE incarnation_id=? AND revoked=0", d.ID)
 	return err
 }
 
+// RenewDropVisit changes monotone bookkeeping, not the resource version bound by plans.
 func (s *Store) RenewDropVisit(ctx context.Context, id drop.IncarnationID, version uint64, visit drop.Visit, now time.Time) error {
 	if !dropVersion(version) || !dropTime(now) {
 		return ErrInvalid
@@ -158,7 +159,7 @@ func (s *Store) RenewDropVisit(ctx context.Context, id drop.IncarnationID, versi
 		if e != nil {
 			return false, e
 		}
-		return true, dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET last_visit_ns=?,state_version=state_version+1 WHERE id=? AND state_version=?", state.LastVisit.UnixNano(), id, version))
+		return true, dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET last_visit_ns=? WHERE id=? AND state_version=?", state.LastVisit.UnixNano(), id, version))
 	})
 	return err
 }

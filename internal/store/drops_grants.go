@@ -63,11 +63,10 @@ func createDropViewGrant(ctx context.Context, tx *sql.Tx, operation string, vers
 	if _, err = tx.ExecContext(ctx, "INSERT INTO drop_grants(id,incarnation_id,kind,token_sha256,requester,expires_ns,operation_id) VALUES(?,?,'view',?,?,?,?)", id, d.ID, grant.TokenSHA256, p.Requester, grant.ExpiresAt.UnixNano(), operation); err != nil {
 		return DropGrant{}, err
 	}
-	if err = recordDropMutation(ctx, tx, operation, d.ID, version+1); err != nil {
+	if err = dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET state_version=state_version+1 WHERE id=? AND state_version=?", d.ID, version)); err != nil {
 		return DropGrant{}, err
 	}
-	err = dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET state_version=state_version+1 WHERE id=? AND state_version=?", d.ID, version))
-	return grant, err
+	return grant, recordDropMutation(ctx, tx, operation, d.ID, version+1)
 }
 
 func (s *Store) RevokeDropGrant(ctx context.Context, operation string, version uint64, now time.Time) error {
@@ -92,10 +91,10 @@ func (s *Store) RevokeDropGrant(ctx context.Context, operation string, version u
 		if e = dropChanged(tx.ExecContext(ctx, "UPDATE drop_grants SET revoked=1 WHERE id=? AND incarnation_id=? AND kind='view' AND revoked=0", p.Payload.RevokeShare.GrantID, d.ID)); e != nil {
 			return false, e
 		}
-		if e = recordDropMutation(ctx, tx, operation, d.ID, version+1); e != nil {
+		if e = dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET state_version=state_version+1 WHERE id=? AND state_version=?", d.ID, version)); e != nil {
 			return false, e
 		}
-		return true, dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET state_version=state_version+1 WHERE id=? AND state_version=?", d.ID, version))
+		return true, recordDropMutation(ctx, tx, operation, d.ID, version+1)
 	})
 	return err
 }
