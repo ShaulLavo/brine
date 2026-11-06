@@ -158,7 +158,7 @@ func validateAddedColumn(ctx context.Context, tx *sql.Tx, table string, before [
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_foreign_key_list(?) WHERE "from"=?`, table, added.name).Scan(&references); err != nil {
 		return err
 	}
-	nonnullDefault := added.defaultValue.Valid && !strings.EqualFold(added.defaultValue.String, "NULL")
+	_, nonnullDefault := migrationConstantDefault(added.defaultValue)
 	if references != 0 && nonnullDefault {
 		return migrationRefused("migration_not_additive", line)
 	}
@@ -170,34 +170,56 @@ func validColumnExtension(before, after []migrationColumn) bool {
 		return false
 	}
 	added := after[len(before)]
-	if added.pk != 0 || added.hidden == 3 || !migrationConstantDefault(added.defaultValue) {
+	constant, nonnull := migrationConstantDefault(added.defaultValue)
+	if added.pk != 0 || added.hidden == 3 || !constant {
 		return false
 	}
-	return added.notNull == 0 || added.defaultValue.Valid && !strings.EqualFold(added.defaultValue.String, "NULL")
+	return added.notNull == 0 || nonnull
 }
 
 // Empty replay tables do not exercise SQLite's populated-table ADD restrictions.
-func migrationConstantDefault(value sql.NullString) bool {
+func migrationConstantDefault(value sql.NullString) (constant, nonnull bool) {
 	if !value.Valid {
-		return true
+		return true, false
 	}
 	entries, err := schemaDDLEntries("SELECT "+value.String, false)
 	if err != nil || len(entries) != 1 {
-		return false
+		return false, false
 	}
 	tokens := entries[0].tokens[1:]
+	for migrationWrappedLiteral(tokens) {
+		tokens = tokens[1 : len(tokens)-1]
+	}
 	if len(tokens) == 2 && (tokens[0].text == "+" || tokens[0].text == "-") {
-		return schemaNumber.FindString(tokens[1].text) == tokens[1].text
+		valid := schemaNumber.FindString(tokens[1].text) == tokens[1].text
+		return valid, valid
 	}
 	if len(tokens) != 1 {
-		return false
+		return false, false
 	}
 	text := tokens[0].text
-	if strings.EqualFold(text, "NULL") || strings.EqualFold(text, "TRUE") || strings.EqualFold(text, "FALSE") {
-		return true
+	if strings.EqualFold(text, "NULL") {
+		return true, false
 	}
-	if strings.HasPrefix(text, "'") || strings.HasPrefix(text, `"`) || strings.HasPrefix(strings.ToUpper(text), "X'") {
-		return true
+	literal := strings.EqualFold(text, "TRUE") || strings.EqualFold(text, "FALSE") || strings.HasPrefix(text, "'") || strings.HasPrefix(text, `"`) || strings.HasPrefix(strings.ToUpper(text), "X'") || schemaNumber.FindString(text) == text
+	return literal, literal
+}
+
+func migrationWrappedLiteral(tokens []schemaToken) bool {
+	if len(tokens) < 3 || tokens[0].text != "(" || tokens[len(tokens)-1].text != ")" {
+		return false
 	}
-	return schemaNumber.FindString(text) == text
+	depth := 0
+	for i, token := range tokens {
+		if token.text == "(" {
+			depth++
+		}
+		if token.text == ")" {
+			depth--
+		}
+		if depth <= 0 && i != len(tokens)-1 {
+			return false
+		}
+	}
+	return depth == 0
 }
