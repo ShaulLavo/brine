@@ -61,8 +61,8 @@ func zipAdmissionWideFixture() []byte {
 	wide := end - 76
 	binary.LittleEndian.PutUint16(data[end+8:], 1)
 	binary.LittleEndian.PutUint16(data[end+10:], 1)
-	binary.LittleEndian.PutUint32(data[end+12:], uint32(binary.LittleEndian.Uint64(data[wide+40:])))
-	binary.LittleEndian.PutUint32(data[end+16:], uint32(binary.LittleEndian.Uint64(data[wide+48:])))
+	copy(data[end+12:end+16], data[wide+40:wide+44])
+	copy(data[end+16:end+20], data[wide+48:wide+52])
 	return data
 }
 
@@ -144,11 +144,11 @@ func TestZipAdmissionTrailingWideCentralRecords(t *testing.T) {
 	for _, fixture := range fixtures {
 		t.Run(fixture.name, func(t *testing.T) {
 			wide := len(fixture.data) - 98
-			offset := int(binary.LittleEndian.Uint64(fixture.data[wide+48:]))
+			offset := int(binary.LittleEndian.Uint32(fixture.data[wide+48:]))
 			extra := bytes.Repeat(fixture.data[offset:wide], 65536)
 			data := append(bytes.Clone(fixture.data[:wide]), extra...)
 			data = append(data, fixture.data[wide:]...)
-			binary.LittleEndian.PutUint64(data[len(data)-34:], uint64(wide+len(extra)))
+			binary.LittleEndian.PutUint64(data[len(data)-34:], uint64(len(data))-98)
 			checkZipAdmissionRefusal(t, data)
 		})
 	}

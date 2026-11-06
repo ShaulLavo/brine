@@ -27,9 +27,7 @@ func TestDestinationWriteFailureRetainsFilesystemClassification(t *testing.T) {
 		checkDestinationWriteLimit(t)
 		return
 	}
-	executable, err := os.Executable()
-	must(t, err)
-	command := exec.CommandContext(t.Context(), executable, "-test.run=^TestDestinationWriteFailureRetainsFilesystemClassification$")
+	command := exec.CommandContext(t.Context(), "/proc/self/exe", "-test.run=^TestDestinationWriteFailureRetainsFilesystemClassification$")
 	command.Env = append(os.Environ(), "BRINE_ARTIFACT_WRITE_ERROR_CHILD=1")
 	output, err := command.CombinedOutput()
 	if err != nil {
