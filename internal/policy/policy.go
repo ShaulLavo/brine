@@ -13,6 +13,7 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/cdn"
 	persistent "github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/drop"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/pelletier/go-toml/v2"
@@ -58,6 +59,7 @@ type Registry struct {
 	RepositoryPrefixes []string `toml:"repository_prefixes" json:"repository_prefixes"`
 }
 type document struct {
+	Drops                *DropsPolicy                     `toml:"drops" json:"drops,omitempty"`
 	AllowArchivePurge    bool                             `toml:"allow_archive_purge" json:"allow_archive_purge,omitempty"`
 	AllowLiveRestore     bool                             `toml:"allow_live_restore" json:"allow_live_restore,omitempty"`
 	SpacetimeDB          *SpacetimePolicy                 `toml:"spacetimedb" json:"spacetimedb,omitempty"`
@@ -82,8 +84,9 @@ type document struct {
 // Policy has no public constructor or writable fields. Its zero value refuses
 // every normalization. Copies share only private, immutable data.
 type Policy struct {
-	config *document
-	hash   string
+	dropsNamespace drop.Namespace
+	config         *document
+	hash           string
 }
 
 func (p Policy) CaddyPort() uint16 {
@@ -324,16 +327,23 @@ func Parse(data []byte) (Policy, error) {
 			}
 		}
 	}
+	namespace, err := normalizeDrops(&raw, keys)
+	if err != nil {
+		return Policy{}, err
+	}
 	canonical, e := json.Marshal(raw)
 	if e != nil {
 		return bad("policy.invalid_document", "$", "policy could not be canonicalized")
 	}
 	sum := sha256.Sum256(canonical)
-	return Policy{config: &raw, hash: "sha256:" + hex.EncodeToString(sum[:])}, nil
+	return Policy{dropsNamespace: namespace, config: &raw, hash: "sha256:" + hex.EncodeToString(sum[:])}, nil
 }
 
 func exactKeys(keys map[string]any) bool {
-	if !onlyKeys(keys, "schema_version", "version", "allowed_registries", "allowed_domains", "app_ports", "allowed_secrets", "resources", "persistent_roots", "minimum_free_disk_bytes", "caddy_port", "backup", "backup_destinations", "backup_retention", "data_initialization", "spacetimedb", "allow_live_restore", "allow_archive_purge", "cdn_bindings", "udp_grants") {
+	if v, ok := keys["drops"]; ok && !validDropsKeys(v) {
+		return false
+	}
+	if !onlyKeys(keys, "schema_version", "version", "allowed_registries", "allowed_domains", "app_ports", "allowed_secrets", "resources", "persistent_roots", "minimum_free_disk_bytes", "caddy_port", "backup", "backup_destinations", "backup_retention", "data_initialization", "spacetimedb", "allow_live_restore", "allow_archive_purge", "cdn_bindings", "udp_grants", "drops") {
 		return false
 	}
 	if v, ok := keys["cdn_bindings"]; ok && !exactCDNBindingRows(v) {

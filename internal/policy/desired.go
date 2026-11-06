@@ -128,6 +128,9 @@ func Normalize(input spec.App, p Policy) (Desired, error) {
 	if p.config == nil {
 		return Desired{}, refuse("policy.required", "$", "explicit operator policy is required")
 	}
+	if err := p.checkDropDomains(input.Domains); err != nil {
+		return Desired{}, err
+	}
 	if input.SpacetimeDB != nil && input.UDP != nil {
 		return Desired{}, refuse("policy.invalid_spec", "udp", "UDP is unsupported for managed apps")
 	}
