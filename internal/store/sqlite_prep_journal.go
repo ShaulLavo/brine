@@ -31,8 +31,6 @@ type SQLitePreparationJournal struct {
 	guard    *SQLiteMutationGuard
 }
 
-var _ sqliteprep.Journal = (*SQLitePreparationJournal)(nil)
-
 func (s *Store) SQLitePreparationJournal(location SQLiteLocationObserver) *SQLitePreparationJournal {
 	return &SQLitePreparationJournal{store: s, location: location}
 }
