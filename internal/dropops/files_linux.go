@@ -198,6 +198,9 @@ func (f *Filesystem) setup(upload string) (UploadFiles, error) {
 	if err != nil {
 		return UploadFiles{}, err
 	}
+	if err = unix.Syncfs(int(f.file.Fd())); err != nil {
+		return UploadFiles{}, err
+	}
 	return UploadFiles{Root: f.expected, Directory: d, Archive: a, Tree: ti}, nil
 }
 func (f *Filesystem) archive(upload string, expected UploadFiles) (*os.File, error) {

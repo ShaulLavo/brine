@@ -17,6 +17,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/dropartifact"
 	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/systemd"
 	"golang.org/x/sys/unix"
@@ -832,5 +833,60 @@ func TestRealDisposalDeniesEvenWhenGatewayQualificationIsUnavailable(t *testing.
 	status, err := e.Jobs.Operation(t.Context(), deleting.OperationID, 0)
 	if err != nil || status.Operation.State != ops.RecoveryRequired {
 		t.Fatal(status, err)
+	}
+}
+
+// This staged crash window uses real submitted intent, store admission, journal,
+// filesystem rename and resolver execution. It does not claim a live gateway.
+func TestContentRenameAdoptionUsesExactSealAndSoleConsumer(t *testing.T) {
+	e := newExecutor(t)
+	upload := prepareFixtureContent(t, e)
+	e.Gateway = &publicationFixture{state: e.Store}
+	p, accepted := createFixtureDrop(t, e, upload)
+	if err := e.Store.TransitionOperation(t.Context(), accepted.OperationID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.configuration(t.Context(), e.Jobs.Requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := e.Store.AdmitDropPlan(t.Context(), accepted.OperationID, c.Admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := e.Store.GetOperation(t.Context(), accepted.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.step(t.Context(), operation, p, attempt, "content", "intent"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := e.Store.ReadDropUploadEvidence(t.Context(), upload, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seal Seal
+	if err = json.Unmarshal(raw, &seal); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Files.materialize(t.Context(), upload, string(p.Incarnation), seal); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Store.CompleteTask(t.Context(), operation.ID, ops.RecoveryRequired, ops.TaskOutcome{Error: result.RecoveryRequired}); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := e.Resolve(t.Context(), operation.ID, "rename-reply-lost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runDropTask(t, e, resumed.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.Store.ReadDropIncarnation(t.Context(), p.Incarnation)
+	if err != nil || d.StateVersion != 2 || d.Lifetime.State != drop.Live {
+		t.Fatal(d, err)
+	}
+	if err = e.Files.verifyContent(t.Context(), upload, "content/"+string(p.Incarnation), seal); err != nil {
+		t.Fatal(err)
 	}
 }
