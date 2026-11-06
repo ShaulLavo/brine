@@ -63,10 +63,27 @@ func readSQLitePreparation(ctx context.Context, q dataQuerier, id string) (sqlit
 	if err = p.readJournal(ctx, q); err != nil {
 		return p, err
 	}
-	var consumed int
-	err = q.QueryRowContext(ctx, "SELECT count(*) FROM data_sqlite_point_consumers WHERE preparation_id=?", id).Scan(&consumed)
-	p.consumed = consumed != 0
-	return p, err
+	return p, p.readConsumer(ctx, q)
+}
+
+// readConsumer validates the single immutable consumer, when present.
+func (p *sqlitePreparation) readConsumer(ctx context.Context, q dataQuerier) error {
+	var operation, kind string
+	var successor sql.NullString
+	var raw []byte
+	err := q.QueryRowContext(ctx, "SELECT operation_id,kind,successor_id,canonical FROM data_sqlite_point_consumers WHERE preparation_id=?", p.intent.Input.PreparationID).Scan(&operation, &kind, &successor, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	c, err := sqliteprep.DecodeConsumer(raw)
+	if err != nil || c.PreparationID != p.intent.Input.PreparationID || c.OperationID != operation || string(c.Kind) != kind || c.SuccessorID != successor.String || c.App != p.intent.Task.App {
+		return &IntegrityError{}
+	}
+	p.consumed = true
+	return nil
 }
 
 func (p *sqlitePreparation) readJournal(ctx context.Context, q dataQuerier) (resultErr error) {

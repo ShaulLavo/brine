@@ -6,8 +6,11 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
 )
@@ -204,12 +207,12 @@ func TestSQLiteTaskJoinsRefuseCrossedIdentity(t *testing.T) {
 	if _, err := fx.s.SaveSQLiteTaskInput(ctx, sqliteprep.Input{Kind: sqliteprep.PrepareTask, PreparationID: prepID("2"), App: "other", DatabaseID: fx.reserved.Database.DatabaseID}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("crossed app input: %v", err)
 	}
-	if err := fx.s.CompleteTask(ctx, task.OperationID, ops.Succeeded, ops.TaskOutcome{}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("generic success completion: %v", err)
-	}
 	pending, _ := fx.preflight(sqliteprep.PrepareTask, prepID("3"), prepID("1"))
-	if err := fx.s.CompleteTask(ctx, pending.OperationID, ops.Failed, ops.TaskOutcome{Error: "conflict"}); !errors.Is(err, ErrConflict) {
+	if err := fx.s.CompleteTask(ctx, pending.OperationID, ops.Failed, ops.TaskOutcome{Error: "conflict"}); !errors.Is(err, ErrConflict) || fx.state(pending.OperationID) != ops.Preflight {
 		t.Fatalf("generic failure completion: %v", err)
+	}
+	if err := fx.s.CompleteTask(ctx, pending.OperationID, ops.Succeeded, ops.TaskOutcome{}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("generic success completion: %v", err)
 	}
 	// Corrupted canonical bytes refuse on protected reads.
 	if _, err := fx.s.db.ExecContext(ctx, "DROP TRIGGER data_sqlite_prepared_points_no_update"); err != nil {
@@ -241,8 +244,20 @@ func TestSQLiteConsumersAreExclusive(t *testing.T) {
 	// An active reviewed consumer and an unused point both protect the fence.
 	q := fx.preparation(prepID("2"))
 	other, _ := fx.preflight(sqliteprep.AbandonTask, prepID("2"), "")
-	if _, err = fx.s.db.ExecContext(ctx, "INSERT INTO data_sqlite_point_consumers VALUES(?,?,'reviewed_mutation',NULL,X'7B7D')", prepID("2"), other.OperationID); err != nil {
+	digest, err := sqliteprep.Fingerprint(*q.point)
+	if err != nil {
 		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	reviewed, err := sqliteprep.Encode(sqliteprep.Consumer{PreparationID: prepID("2"), OperationID: other.OperationID, Requester: prepRequester, App: fx.app, InputSHA256: other.InputSHA256, Kind: sqliteprep.ReviewedConsumer, PreparedSHA256: digest, ReviewedPlanSHA256: strings.Repeat("9", 64), PolicySHA256: q.intent.Scope.PolicySHA256, RetentionSHA256: q.intent.Scope.Retention.EvidenceSHA256, Bounds: &data.InitializationBounds{MaxBackupAgeSeconds: 120, MaxRestoreTestAgeSeconds: 30, RecoveryWindowSeconds: 3600}, ClaimedAt: now, RecoverUntil: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fx.s.db.ExecContext(ctx, "INSERT INTO data_sqlite_point_consumers VALUES(?,?,'reviewed_mutation',NULL,?)", prepID("2"), other.OperationID, reviewed); err != nil {
+		t.Fatal(err)
+	}
+	if !fx.preparation(prepID("2")).consumed {
+		t.Fatal("canonical reviewed consumer not joined")
 	}
 	if _, err = fx.s.db.ExecContext(ctx, "INSERT INTO data_sqlite_consumer_completions VALUES(?,?,?)", prepID("1"), other.OperationID, q.intent.Fence.ID); err == nil {
 		t.Fatal("foreign completion admitted while a reviewed consumer is active")
