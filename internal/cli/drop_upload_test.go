@@ -56,3 +56,12 @@ func TestDropOneMiBExactlyOneChunkAndCrossedReply(t *testing.T) {
 		t.Fatal(len(token), hash, err)
 	}
 }
+
+func TestDropRevokeShareUsesCLIHyphenSpelling(t *testing.T) {
+	modes := machineModes{}
+	root := newDropCmd(Dependencies{}, &modes)
+	command, remaining, err := root.Find([]string{"revoke-share"})
+	if err != nil || len(remaining) != 0 || command.Name() != "revoke-share" {
+		t.Fatal(command, remaining, err)
+	}
+}

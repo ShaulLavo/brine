@@ -184,7 +184,7 @@ func newDropActionCmd(deps Dependencies, modes *machineModes, action drop.Action
 	var incarnation, grant string
 	var ttl time.Duration
 	var apply bool
-	cmd := &cobra.Command{Use: string(action) + " NAME --incarnation ID --target NAME", Short: "Plan a mutation of one exact drop incarnation", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: strings.ReplaceAll(string(action), "_", "-") + " NAME --incarnation ID --target NAME", Short: "Plan a mutation of one exact drop incarnation", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if err := f.prepareKey(cmd); err != nil {
 			return err
 		}

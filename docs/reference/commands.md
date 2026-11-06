@@ -969,7 +969,7 @@ Available Commands:
   keep         Plan a mutation of one exact drop incarnation
   publish      Plan a mutation of one exact drop incarnation
   resolve      Submit exact drop task input to the durable job engine
-  revoke_share Plan a mutation of one exact drop incarnation
+  revoke-share Plan a mutation of one exact drop incarnation
   share        Plan a mutation of one exact drop incarnation
   upload       Resume an exact journaled upload without creating another one
 
@@ -1098,19 +1098,19 @@ Flags:
       --target string            Pinned target name
 ```
 
-### `brine drop revoke_share`
+### `brine drop revoke-share`
 
 ```text
 Plan a mutation of one exact drop incarnation
 
 Usage:
-  brine drop revoke_share NAME --incarnation ID --target NAME [flags]
+  brine drop revoke-share NAME --incarnation ID --target NAME [flags]
 
 Flags:
       --apply                    Submit the planned operation
       --config-dir string        Private client target directory
       --grant string             Exact view grant ID
-  -h, --help                     help for revoke_share
+  -h, --help                     help for revoke-share
       --idempotency-key string   Reuse the reported key to observe the same submitted operation
       --incarnation string       Exact immutable incarnation
       --target string            Pinned target name
