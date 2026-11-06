@@ -76,7 +76,7 @@ func (e Entry) valid(ns Namespace) bool {
 }
 
 func (g Grant) valid() bool {
-	return validRandomID(string(g.ID), 'g') && digestValid(g.TokenSHA256) && !g.ExpiresAt.IsZero()
+	return validRandomID(string(g.ID), 'g') && digestValid(g.TokenSHA256) && validRecordTime(g.ExpiresAt)
 }
 
 func (m Manifest) MarshalJSON() ([]byte, error) {

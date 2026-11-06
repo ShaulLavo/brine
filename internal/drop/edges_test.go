@@ -216,6 +216,9 @@ func corruptNested(t *testing.T, raw []byte, decode func([]byte) error) {
 func FuzzManifestDecode(f *testing.F) {
 	raw, _ := json.Marshal(manifestFixture())
 	f.Add(raw)
+	for _, offset := range []string{"+24:00", "-24:00", "+02:00", "-02:30"} {
+		addManifestTimeSeeds(f, raw, offset)
+	}
 	f.Add([]byte(`{"entries":null}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		m, err := DecodeManifest(raw, 200)
@@ -384,5 +387,17 @@ func checkByteBound(t *testing.T, raw []byte, limit int, decode func([]byte) err
 	}
 	if decode(append([]byte(" "), exact...)) == nil {
 		t.Fatalf("over byte bound %d", limit)
+	}
+}
+
+func addManifestTimeSeeds(f *testing.F, raw []byte, offset string) {
+	for _, field := range []string{"created_at", "window_start", "expires_at"} {
+		value := "2026-11-06T10:00:00"
+		if field == "expires_at" {
+			value = "2026-11-06T10:01:00"
+		}
+		before := []byte(`"` + field + `":"` + value + `Z"`)
+		after := []byte(`"` + field + `":"` + value + offset + `"`)
+		f.Add(bytes.Replace(raw, before, after, 1))
 	}
 }

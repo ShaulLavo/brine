@@ -41,7 +41,7 @@ func (r Receipt) valid() bool {
 	if !identityPair(r.Name, r.Incarnation) || !r.Visibility.valid() || r.ManifestGeneration == 0 {
 		return false
 	}
-	if r.ExpiresAt != nil && r.ExpiresAt.IsZero() {
+	if r.ExpiresAt != nil && !validRecordTime(*r.ExpiresAt) {
 		return false
 	}
 	if r.Action == Delete || r.Action == TTLDispose {

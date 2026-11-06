@@ -27,7 +27,12 @@ type LifetimeState struct {
 	TTL       time.Duration
 }
 
-func (l Lifetime) valid() bool { return !l.CreatedAt.IsZero() && !l.WindowStart.IsZero() }
+func (l Lifetime) valid() bool { return validRecordTime(l.CreatedAt) && validRecordTime(l.WindowStart) }
+
+func validRecordTime(value time.Time) bool {
+	_, offset := value.Zone()
+	return !value.IsZero() && value.Year() >= 0 && value.Year() <= 9999 && offset > -24*60*60 && offset < 24*60*60 && offset%60 == 0
+}
 
 func (s LifetimeState) valid() bool { return s.Lifetime.valid() && s.State.Valid() && s.TTL > 0 }
 
