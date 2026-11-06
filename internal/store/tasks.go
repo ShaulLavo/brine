@@ -60,6 +60,11 @@ func completeTaskTx(ctx context.Context, tx *sql.Tx, id string, state ops.State,
 	if op.State != ops.Preflight || !ops.CanTransitionFor(op.Kind, op.State, state) {
 		return &ops.StateConflictError{Current: op.State}
 	}
+	if op.Kind.IsDrop() && state == ops.Succeeded {
+		if err = validateDropCompletion(ctx, tx, op, outcome); err != nil {
+			return err
+		}
+	}
 	op.State = state
 	canonical, err := json.Marshal(outcome)
 	if err != nil || len(canonical) > ops.MaxTaskOutcomeBytes || !outcome.Valid(op) {

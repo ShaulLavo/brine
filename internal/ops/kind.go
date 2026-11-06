@@ -11,6 +11,12 @@ import (
 type Kind string
 
 const (
+	DropUploadPrepare Kind = "drop_upload_prepare"
+	DropApply         Kind = "drop_apply"
+	DropResolve       Kind = "drop_resolve"
+)
+
+const (
 	Deploy                    Kind = "deploy"
 	CDN                       Kind = "cdn"
 	Resolve                   Kind = "resolve"
@@ -63,6 +69,10 @@ func ValidIntent(i Intent) bool {
 		return false
 	}
 	switch i.Kind {
+	case DropUploadPrepare, DropApply:
+		return i.PlanID == "" && i.App == "" && planID.MatchString(i.SecretRef)
+	case DropResolve:
+		return i.PlanID == "" && i.App == "" && planID.MatchString(i.SecretRef) && operationID.MatchString(i.RecoveryOf)
 	case ModulePublishApply, NativeLiveRestore, NativeRetire, ArchiveMaintenanceApply:
 		return i.PlanID == "" && appName.MatchString(i.App) && planID.MatchString(i.SecretRef)
 	case SQLitePrepare, SQLitePrepareAbandon:
@@ -112,7 +122,7 @@ func TransitionsFor(kind Kind) map[State][]State {
 	switch kind {
 	case Deploy, Resolve:
 		return Transitions()
-	case NativeBackupResolve, Reconcile, RestoreTest, CredentialActivation, DataInitApply, NativeCapture, NativeRestoreTest, NativePrepare, NativePrepareAbandon, NativeRecoverySet, NativeBackupActivate, ModulePublishApply, ModulePublishResolve, NativeLiveRestore, NativeLiveRestoreResolve, NativeRetire, NativeRetireResolve, ArchiveMaintenanceApply, ArchiveMaintenanceResolve, SQLitePrepare, SQLitePrepareAbandon:
+	case DropUploadPrepare, DropApply, DropResolve, NativeBackupResolve, Reconcile, RestoreTest, CredentialActivation, DataInitApply, NativeCapture, NativeRestoreTest, NativePrepare, NativePrepareAbandon, NativeRecoverySet, NativeBackupActivate, ModulePublishApply, ModulePublishResolve, NativeLiveRestore, NativeLiveRestoreResolve, NativeRetire, NativeRetireResolve, ArchiveMaintenanceApply, ArchiveMaintenanceResolve, SQLitePrepare, SQLitePrepareAbandon:
 		return map[State][]State{Queued: {LaunchUnknown, Preflight, Failed, RecoveryRequired}, LaunchUnknown: {Preflight, Failed, RecoveryRequired}, Preflight: {Succeeded, Failed, RecoveryRequired}}
 	case SecretSet, NativeMaterialSet, CDN:
 		return map[State][]State{Queued: {Preparing}, Preparing: {Succeeded, Failed, RecoveryRequired}}
@@ -170,6 +180,9 @@ func ValidateOperationEvent(op Operation, e Event) error {
 		}
 		return nil
 	}
+	if op.Kind.IsDrop() && e.Kind == "drop_step" {
+		return validateDropEvent(op, e)
+	}
 	if op.Kind == Reconcile || op.Kind.IsTask() {
 		if e.Kind != "launch" && e.Kind != "state" && e.Kind != "failure" {
 			return ErrInvalidEvent
@@ -214,12 +227,12 @@ func ValidateOperationEvent(op Operation, e Event) error {
 
 // IsTask identifies reference-only detached work; handlers own their host locking.
 func (k Kind) IsTask() bool {
-	return k == ArchiveMaintenanceApply || k == ArchiveMaintenanceResolve || k == NativeBackupResolve || k == RestoreTest || k == CredentialActivation || k == DataInitApply || k == NativeCapture || k == NativeRestoreTest || k == NativePrepare || k == NativePrepareAbandon || k == NativeRecoverySet || k == NativeBackupActivate || k == ModulePublishApply || k == ModulePublishResolve || k == NativeLiveRestore || k == NativeLiveRestoreResolve || k == NativeRetire || k == NativeRetireResolve || k == SQLitePrepare || k == SQLitePrepareAbandon
+	return k.IsDrop() || k == ArchiveMaintenanceApply || k == ArchiveMaintenanceResolve || k == NativeBackupResolve || k == RestoreTest || k == CredentialActivation || k == DataInitApply || k == NativeCapture || k == NativeRestoreTest || k == NativePrepare || k == NativePrepareAbandon || k == NativeRecoverySet || k == NativeBackupActivate || k == ModulePublishApply || k == ModulePublishResolve || k == NativeLiveRestore || k == NativeLiveRestoreResolve || k == NativeRetire || k == NativeRetireResolve || k == SQLitePrepare || k == SQLitePrepareAbandon
 }
 
 func (k Kind) IsResolver() bool {
 	switch k {
-	case Resolve, ModulePublishResolve, NativeLiveRestoreResolve, NativeRetireResolve, NativeBackupResolve, ArchiveMaintenanceResolve:
+	case DropResolve, Resolve, ModulePublishResolve, NativeLiveRestoreResolve, NativeRetireResolve, NativeBackupResolve, ArchiveMaintenanceResolve:
 		return true
 	default:
 		return false

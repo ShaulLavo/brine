@@ -2,6 +2,7 @@ package ops
 
 import (
 	"encoding/json"
+	"github.com/ShaulLavo/brine/internal/drop"
 	"regexp"
 
 	"github.com/ShaulLavo/brine/internal/archive"
@@ -30,6 +31,15 @@ type TaskOutcome struct {
 
 func DecodeTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
 	switch op.Kind {
+	case DropApply, DropResolve:
+		receipt, err := drop.DecodeReceipt(raw)
+		if err != nil || string(receipt.OperationID) != op.ID || receipt.PlanID != op.SecretRef || string(receipt.RecoveryOf) != op.RecoveryOf || op.Kind == DropApply && string(receipt.AttemptOperationID) != op.ID {
+			return nil, strictjson.ErrObject
+		}
+		return receipt, nil
+	case DropUploadPrepare:
+		// Successful preparation requires the U6/U7 transport and task receipt.
+		return nil, strictjson.ErrObject
 	case SQLitePrepare, SQLitePrepareAbandon:
 		receipt, err := sqliteprep.DecodeReceipt(raw)
 		task := sqliteprep.Task{OperationID: op.ID, Kind: sqliteprep.TaskKind(op.Kind), Requester: op.Requester, App: op.App, InputSHA256: op.SecretRef}

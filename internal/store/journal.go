@@ -87,6 +87,11 @@ func (s *Store) CreateOperation(ctx context.Context, intent ops.Intent, requeste
 	if _, err = tx.ExecContext(ctx, "INSERT INTO operations VALUES(?,?,?,?,?,?,?,?,?,?,?)", id, planID, requester, idempotencyKey, ops.Queued, now, now, intent.Kind, app, intent.SecretRef, intent.RecoveryOf); err != nil {
 		return Operation{}, false, err
 	}
+	if intent.Kind.IsDrop() {
+		if err = registerDropOperation(ctx, tx, id, intent); err != nil {
+			return Operation{}, false, dropSQLError(err)
+		}
+	}
 	op, err := scanOperation(tx.QueryRowContext(ctx, "SELECT id,COALESCE(plan_id,''),requester,idempotency_key,state,created_at,updated_at,kind,app,secret_ref,recovery_of FROM operations WHERE id=?", id))
 	if err != nil {
 		return Operation{}, false, err
@@ -185,6 +190,9 @@ func (s *Store) transitionOperation(ctx context.Context, id OpID, expected *Stat
 	if !ops.CanTransitionFor(kind, from, state) {
 		return &TransitionError{from, state}
 	}
+	if kind.IsDrop() && state == ops.Succeeded {
+		return ErrConflict
+	}
 	if (kind == ops.Deploy || kind == ops.Resolve) && (state == ops.Succeeded || state == ops.Failed || state == ops.RolledBack) {
 		if err := guardUDPFamilySettled(ctx, tx, id); err != nil {
 			return err
@@ -207,6 +215,11 @@ func appendEvent(ctx context.Context, tx *sql.Tx, id OpID, event Event) (uint64,
 	op, err := scanOperation(tx.QueryRowContext(ctx, "SELECT id,COALESCE(plan_id,''),requester,idempotency_key,state,created_at,updated_at,kind,app,secret_ref,recovery_of FROM operations WHERE id=?", id))
 	if err != nil {
 		return 0, err
+	}
+	if op.Kind.IsDrop() && event.Kind == "drop_step" {
+		if err = validateStoredDropEvent(ctx, tx, op, event); err != nil {
+			return 0, err
+		}
 	}
 	if err = ops.ValidateOperationEvent(op, event); err != nil {
 		return 0, err
