@@ -89,8 +89,9 @@ func (e *UnknownOutcomeError) Error() string {
 func (e *UnknownOutcomeError) Unwrap() error { return e.Cause }
 
 type Change struct {
-	name spec.Name
-	site Site
+	name           spec.Name
+	site           Site
+	gatewayRemoval bool
 }
 
 func Put(site Site) Change         { return Change{name: site.name, site: site} }
@@ -442,6 +443,9 @@ func (m *Manager) step(result *Result, name string) error {
 	return nil
 }
 func (m *Manager) validateCandidate(ctx context.Context, candidate string, next, previous map[string]Site, timeout time.Duration, afterValidate func() error) error {
+	if gatewayIn(next) != nil || gatewayIn(previous) != nil {
+		return m.validateGatewayCandidate(ctx, candidate, next, previous, timeout, afterValidate)
+	}
 	validateCtx, cancel := context.WithTimeout(ctx, timeout)
 	err := m.validator.Validate(validateCtx, candidate)
 	if validateCtx.Err() != nil {
@@ -486,24 +490,14 @@ func (m *Manager) Apply(ctx context.Context, main []byte, expected State, change
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	result = Result{Outcome: Unchanged, Previous: expected.Generation, Current: expected.Generation, Stage: "preflight"}
-	defer func() {
-		if err != nil {
-			var outcome *UnknownOutcomeError
-			if !errors.As(err, &outcome) {
-				err = &OperationError{Stage: result.Stage, Cause: err}
-			}
-			if result.Outcome == RecoveryRequired || result.Outcome == Unknown {
-				m.stopped = true
-			}
-		}
-	}()
+	defer func() { err = m.applyError(result, err) }()
 	if m.stopped {
 		return result, errors.New("caddy: manager closed or requires reconciliation")
 	}
 	if err = ctx.Err(); err != nil {
 		return result, err
 	}
-	if !appFile.MatchString(string(change.name) + ".caddy") {
+	if !appFile.MatchString(string(change.name)+".caddy") || change.name == gatewayName && change.site.gateway == nil && !change.gatewayRemoval {
 		return result, errors.New("caddy: invalid app change")
 	}
 	observed, files, err := m.observe()
@@ -663,6 +657,20 @@ func (m *Manager) Apply(ctx context.Context, main []byte, expected State, change
 	}
 	err = m.step(&result, "pruned")
 	return result, err
+}
+
+func (m *Manager) applyError(result Result, err error) error {
+	if err == nil {
+		return nil
+	}
+	var outcome *UnknownOutcomeError
+	if !errors.As(err, &outcome) {
+		err = &OperationError{Stage: result.Stage, Cause: err}
+	}
+	if result.Outcome == RecoveryRequired || result.Outcome == Unknown {
+		m.stopped = true
+	}
+	return err
 }
 
 func (m *Manager) prune(previous, current uint64) error {

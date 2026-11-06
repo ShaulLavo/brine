@@ -21,18 +21,18 @@ func hasManagedSites(sites map[string]Site) bool {
 }
 
 func (m *Manager) verifyLoaded(ctx context.Context, next, previous map[string]Site) error {
-	if !hasManagedSites(next) && !hasManagedSites(previous) {
+	if !hasManagedSites(next) && !hasManagedSites(previous) && gatewayIn(next) == nil && gatewayIn(previous) == nil {
 		return nil
 	}
 	reader, ok := m.validator.(LoadedConfig)
 	if !ok {
-		return errors.New("caddy: managed loaded configuration unavailable")
+		return errors.New("caddy: protected loaded configuration unavailable")
 	}
 	read, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	raw, err := reader.ReadLoaded(read)
 	if err != nil || read.Err() != nil {
-		return errors.New("caddy: managed loaded configuration unavailable")
+		return errors.New("caddy: protected loaded configuration unavailable")
 	}
 	if err := checkAdapted(raw, next, previous); err != nil {
 		return err

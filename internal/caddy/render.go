@@ -17,6 +17,7 @@ type Site struct {
 	domains []spec.Domain
 	port    spec.Port
 	managed *managedSite
+	gateway *gatewaySite
 }
 
 func NewSite(app spec.App, p policy.Policy, hostPort spec.Port) (Site, error) {
@@ -42,6 +43,9 @@ func CommittedSite(d policy.Desired, hostPort spec.Port) (Site, error) {
 }
 
 func Render(site Site) ([]byte, error) {
+	if site.gateway != nil {
+		return renderGateway(site.gateway), nil
+	}
 	if site.name == "" {
 		return nil, errors.New("caddy: site required")
 	}

@@ -1,0 +1,18 @@
+brine.drops.example.net {
+	tls {
+		dns cloudflare {env.BRINE_ACME_DNS_TOKEN}
+	}
+	request_body {
+		max_size 16KB
+	}
+	reverse_proxy 127.0.0.1:21990
+}
+*.drops.example.net {
+	tls {
+		dns cloudflare {env.BRINE_ACME_DNS_TOKEN}
+	}
+	request_body {
+		max_size 1MB
+	}
+	reverse_proxy 127.0.0.1:21991
+}

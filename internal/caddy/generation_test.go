@@ -68,7 +68,7 @@ func (f *fakeValidator) Adapt(ctx context.Context, path string) ([]byte, error) 
 		if err != nil {
 			return nil, err
 		}
-		routes = append(routes, expectedRoute(site))
+		routes = append(routes, mapsToAny(expectedRoute(site))...)
 	}
 	return json.Marshal(map[string]any{"apps": map[string]any{"http": map[string]any{"servers": map[string]any{"srv0": map[string]any{"routes": routes}}}}})
 }
@@ -712,4 +712,12 @@ func TestRestoreRefusalsPreserveInstalledGeneration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func mapsToAny(routes []map[string]any) []any {
+	values := make([]any, len(routes))
+	for i, route := range routes {
+		values[i] = route
+	}
+	return values
 }

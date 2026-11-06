@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// Routing expectations come from policy-validated control state, independently
-// of both the root lexer and Caddy's adapter. Hashes alone cannot bind routing.
+// Routing expectations come from committed control state, independently of
+// both the root lexer and Caddy's adapter. Hashes alone cannot bind routing.
 func boundSites(state State, files map[string][]byte) (map[string]Site, error) {
 	if len(state.Sites) != len(files) {
 		return nil, errors.New("caddy: committed site manifest required")
@@ -29,11 +29,14 @@ func boundSites(state State, files map[string][]byte) (map[string]Site, error) {
 	return sites, nil
 }
 
-func expectedRoute(site Site) map[string]any {
-	if site.managed != nil {
-		return expectedManagedRoute(site)
+func expectedRoute(site Site) []map[string]any {
+	if site.gateway != nil {
+		return expectedGatewayRoutes(site.gateway)
 	}
-	return expectedPlainRoute(site)
+	if site.managed != nil {
+		return []map[string]any{expectedManagedRoute(site)}
+	}
+	return []map[string]any{expectedPlainRoute(site)}
 }
 
 func expectedPlainRoute(site Site) map[string]any {
@@ -54,167 +57,223 @@ func expectedPlainRoute(site Site) map[string]any {
 	}
 }
 
+type adaptedServer struct {
+	Routes []json.RawMessage `json:"routes"`
+	Errors struct {
+		Routes []json.RawMessage `json:"routes"`
+	} `json:"errors"`
+}
 type adaptedConfig struct {
 	Apps struct {
 		HTTP struct {
-			Servers map[string]struct {
-				Routes []json.RawMessage `json:"routes"`
-				Errors struct {
-					Routes []json.RawMessage `json:"routes"`
-				} `json:"errors"`
-			} `json:"servers"`
+			Servers map[string]adaptedServer `json:"servers"`
 		} `json:"http"`
 	} `json:"apps"`
 }
+type adaptedHandler struct {
+	Handler string          `json:"handler"`
+	Routes  json.RawMessage `json:"routes"`
+	Errors  json.RawMessage `json:"errors"`
+}
 type adaptedRoute struct {
 	Match  []map[string]json.RawMessage `json:"match"`
-	Handle []struct {
-		Handler string          `json:"handler"`
-		Routes  json.RawMessage `json:"routes"`
-		Errors  json.RawMessage `json:"errors"`
-	} `json:"handle"`
+	Handle []adaptedHandler             `json:"handle"`
 }
 
-// This checks the pinned adapter's complete host routes, including handlers and
-// upstreams, rather than merely finding host names somewhere in a JSON tree.
+var errAdaptedRoutes = errors.New("caddy: adapted routes differ from expected Brine sites")
+
+type routeChecker struct {
+	protected map[string]bool
+	owners    map[string]string
+	expected  map[string][]map[string]any
+	seen      map[string]map[int]bool
+}
+
+func newRouteChecker(next, previous map[string]Site) (*routeChecker, error) {
+	c := &routeChecker{protected: map[string]bool{}, owners: map[string]string{}, expected: map[string][]map[string]any{}, seen: map[string]map[int]bool{}}
+	for _, site := range previous {
+		for _, domain := range site.domains {
+			c.protected[string(domain)] = true
+		}
+	}
+	for file, site := range next {
+		if err := c.addSite(file, site); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
+}
+
+func (c *routeChecker) addSite(file string, site Site) error {
+	if site.name == "" {
+		return errAdaptedRoutes
+	}
+	c.expected[file] = expectedRoute(site)
+	c.seen[file] = map[int]bool{}
+	for _, domain := range site.domains {
+		host := string(domain)
+		if _, exists := c.owners[host]; exists {
+			return errAdaptedRoutes
+		}
+		c.owners[host], c.protected[host] = file, true
+	}
+	return nil
+}
+
+// Checks complete pinned-adapter routes, not host strings in arbitrary payloads.
 func checkAdapted(data []byte, next, previous map[string]Site) error {
 	if err := verifyManagedSitesLogging(data, next); err != nil {
 		return err
 	}
-	refused := errors.New("caddy: adapted routes differ from expected Brine sites")
-	if len(data) == 0 || len(data) > maxSetBytes || (len(bytes.TrimSpace(data)) == 0 || bytes.TrimSpace(data)[0] != '{') {
-		return refused
+	if len(data) == 0 || len(data) > maxSetBytes || len(bytes.TrimSpace(data)) == 0 || bytes.TrimSpace(data)[0] != '{' {
+		return errAdaptedRoutes
+	}
+	if err := checkGatewayConfig(data, next, previous); err != nil {
+		return err
 	}
 	var config adaptedConfig
-	if err := json.Unmarshal(data, &config); err != nil {
-		return refused
+	if json.Unmarshal(data, &config) != nil {
+		return errAdaptedRoutes
 	}
-	protected := map[string]bool{}
-	owners := map[string]string{}
-	expected := map[string]map[string]any{}
-	for _, site := range previous {
-		for _, domain := range site.domains {
-			protected[string(domain)] = true
-		}
-	}
-	for file, site := range next {
-		if site.name == "" {
-			return refused
-		}
-		expected[file] = expectedRoute(site)
-		for _, domain := range site.domains {
-			host := string(domain)
-			if _, exists := owners[host]; exists {
-				return refused
-			}
-			owners[host] = file
-			protected[host] = true
-		}
-	}
-	seen := map[string]bool{}
-	var checkRoute func(json.RawMessage, bool) error
-	checkRoute = func(raw json.RawMessage, top bool) error {
-		var route adaptedRoute
-		if err := json.Unmarshal(raw, &route); err != nil {
-			return refused
-		}
-		file := ""
-		// Only HTTP route matcher sets define routing hosts. Negation embeds
-		// more matcher sets; logging and handler payloads are not matchers.
-		var checkMatcher func(map[string]json.RawMessage) error
-		checkMatcher = func(matcher map[string]json.RawMessage) error {
-			if hostsRaw, ok := matcher["host"]; ok {
-				var hosts []string
-				if err := json.Unmarshal(hostsRaw, &hosts); err != nil {
-					return refused
-				}
-				for _, value := range hosts {
-					host := strings.ToLower(strings.TrimSuffix(value, "."))
-					if !protected[host] {
-						continue
-					}
-					owner, present := owners[host]
-					if !present || !top || (file != "" && file != owner) {
-						return refused
-					}
-					file = owner
-				}
-			}
-			if negatedRaw, ok := matcher["not"]; ok {
-				var negated []map[string]json.RawMessage
-				if err := json.Unmarshal(negatedRaw, &negated); err != nil {
-					return refused
-				}
-				for _, nested := range negated {
-					if err := checkMatcher(nested); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
-		}
-		for _, matcher := range route.Match {
-			if err := checkMatcher(matcher); err != nil {
-				return err
-			}
-		}
-
-		if file != "" {
-			var actual map[string]any
-			if err := json.Unmarshal(raw, &actual); err != nil || seen[file] {
-				return refused
-			}
-			canonicalRouteGroups(actual)
-			if !reflect.DeepEqual(actual, expected[file]) {
-				return refused
-			}
-			seen[file] = true
-		}
-		for _, handler := range route.Handle {
-			if handler.Handler != "subroute" {
-				continue
-			}
-			var nestedRoutes []json.RawMessage
-			if len(handler.Routes) > 0 {
-				if err := json.Unmarshal(handler.Routes, &nestedRoutes); err != nil {
-					return refused
-				}
-			}
-			for _, nested := range nestedRoutes {
-				if err := checkRoute(nested, false); err != nil {
-					return err
-				}
-			}
-			if len(handler.Errors) > 0 {
-				var errorRoutes struct {
-					Routes []json.RawMessage `json:"routes"`
-				}
-				if err := json.Unmarshal(handler.Errors, &errorRoutes); err != nil {
-					return refused
-				}
-				for _, nested := range errorRoutes.Routes {
-					if err := checkRoute(nested, false); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		return nil
+	c, err := newRouteChecker(next, previous)
+	if err != nil {
+		return err
 	}
 	for _, server := range config.Apps.HTTP.Servers {
-		for _, route := range server.Routes {
-			if err := checkRoute(route, true); err != nil {
-				return err
-			}
+		if err := c.routes(server.Routes, true); err != nil {
+			return err
 		}
-		for _, route := range server.Errors.Routes {
-			if err := checkRoute(route, false); err != nil {
-				return err
-			}
+		if err := c.routes(server.Errors.Routes, false); err != nil {
+			return err
 		}
 	}
-	if len(seen) != len(next) {
-		return refused
+	for file, routes := range c.expected {
+		if len(c.seen[file]) != len(routes) {
+			return errAdaptedRoutes
+		}
 	}
 	return nil
+}
+
+func (c *routeChecker) routes(routes []json.RawMessage, top bool) error {
+	for _, raw := range routes {
+		if err := c.route(raw, top); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *routeChecker) route(raw json.RawMessage, top bool) error {
+	var route adaptedRoute
+	if json.Unmarshal(raw, &route) != nil {
+		return errAdaptedRoutes
+	}
+	file := ""
+	for _, matcher := range route.Match {
+		if err := c.matcher(matcher, top, &file); err != nil {
+			return err
+		}
+	}
+	if file != "" {
+		if err := c.expectedMatch(raw, file); err != nil {
+			return err
+		}
+	}
+	for _, handler := range route.Handle {
+		if err := c.handler(handler); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *routeChecker) matcher(matcher map[string]json.RawMessage, top bool, file *string) error {
+	if hostsRaw, ok := matcher["host"]; ok {
+		if err := c.hosts(hostsRaw, top, file); err != nil {
+			return err
+		}
+	}
+	negatedRaw, ok := matcher["not"]
+	if !ok {
+		return nil
+	}
+	var negated []map[string]json.RawMessage
+	if json.Unmarshal(negatedRaw, &negated) != nil {
+		return errAdaptedRoutes
+	}
+	for _, nested := range negated {
+		if err := c.matcher(nested, top, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *routeChecker) hosts(raw json.RawMessage, top bool, file *string) error {
+	var hosts []string
+	if json.Unmarshal(raw, &hosts) != nil {
+		return errAdaptedRoutes
+	}
+	for _, value := range hosts {
+		if err := c.host(value, top, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *routeChecker) host(value string, top bool, file *string) error {
+	host := strings.ToLower(strings.TrimSuffix(value, "."))
+	if !c.protected[host] {
+		return nil
+	}
+	owner, present := c.owners[host]
+	if !present || !top || (*file != "" && *file != owner) {
+		return errAdaptedRoutes
+	}
+	*file = owner
+	return nil
+}
+
+func (c *routeChecker) expectedMatch(raw json.RawMessage, file string) error {
+	var actual map[string]any
+	if json.Unmarshal(raw, &actual) != nil {
+		return errAdaptedRoutes
+	}
+	canonicalRouteGroups(actual)
+	for index, expected := range c.expected[file] {
+		if !reflect.DeepEqual(actual, expected) {
+			continue
+		}
+		if c.seen[file][index] {
+			return errAdaptedRoutes
+		}
+		c.seen[file][index] = true
+		return nil
+	}
+	return errAdaptedRoutes
+}
+
+func (c *routeChecker) handler(handler adaptedHandler) error {
+	if handler.Handler != "subroute" {
+		return nil
+	}
+	var routes []json.RawMessage
+	if len(handler.Routes) > 0 && json.Unmarshal(handler.Routes, &routes) != nil {
+		return errAdaptedRoutes
+	}
+	if err := c.routes(routes, false); err != nil {
+		return err
+	}
+	if len(handler.Errors) == 0 {
+		return nil
+	}
+	var errorRoutes struct {
+		Routes []json.RawMessage `json:"routes"`
+	}
+	if json.Unmarshal(handler.Errors, &errorRoutes) != nil {
+		return errAdaptedRoutes
+	}
+	return c.routes(errorRoutes.Routes, false)
 }
