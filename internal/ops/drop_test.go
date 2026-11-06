@@ -41,6 +41,9 @@ func TestDropKindsAndClosedTaskReceipts(t *testing.T) {
 			expiry := time.Date(2026, 11, 7, 0, 0, 0, 0, time.UTC)
 			r.ExpiresAt = &expiry
 		}
+		if action == drop.Share {
+			r.GrantID = "gaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		}
 		raw, err := json.Marshal(r)
 		if err != nil {
 			t.Fatal(action, err)

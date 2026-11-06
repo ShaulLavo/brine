@@ -953,6 +953,234 @@ Flags:
   -h, --help   help for doctor
 ```
 
+### `brine drop`
+
+```text
+Prepare immutable private static drops and manage planned operations
+
+Usage:
+  brine drop [command]
+
+Available Commands:
+  apply        Submit exact drop task input to the durable job engine
+  create       Upload and seal private static content before a reviewed create
+  delete       Plan a mutation of one exact drop incarnation
+  expire       Plan a mutation of one exact drop incarnation
+  keep         Plan a mutation of one exact drop incarnation
+  publish      Plan a mutation of one exact drop incarnation
+  resolve      Submit exact drop task input to the durable job engine
+  revoke-share Plan a mutation of one exact drop incarnation
+  share        Plan a mutation of one exact drop incarnation
+  upload       Resume an exact journaled upload without creating another one
+
+Flags:
+  -h, --help   help for drop
+
+Use "brine drop [command] --help" for more information about a command.
+```
+
+### `brine drop apply`
+
+```text
+Submit exact drop task input to the durable job engine
+
+Usage:
+  brine drop apply PLAN_ID --target NAME [flags]
+
+Flags:
+      --config-dir string        Private client target directory
+  -h, --help                     help for apply
+      --idempotency-key string   Reuse the reported key to observe the same submitted operation
+      --no-wait                  Return the accepted operation without waiting for task input or completion
+      --target string            Pinned target name
+```
+
+### `brine drop create`
+
+```text
+Upload and seal private static content before a reviewed create
+
+Usage:
+  brine drop create PATH --target NAME [flags]
+
+Flags:
+      --apply                    Submit the create plan after preparation
+      --config-dir string        Private client target directory
+  -h, --help                     help for create
+      --idempotency-key string   Reuse the reported key to observe the same submitted operation
+      --keep                     Pin the drop until explicitly expired
+      --name string              Never-used custom DNS label
+      --spa                      Serve index.html for extensionless missing paths
+      --target string            Pinned target name
+```
+
+### `brine drop delete`
+
+```text
+Plan a mutation of one exact drop incarnation
+
+Usage:
+  brine drop delete NAME --incarnation ID --target NAME [flags]
+
+Flags:
+      --apply                    Submit the planned operation
+      --config-dir string        Private client target directory
+  -h, --help                     help for delete
+      --idempotency-key string   Reuse the reported key to observe the same submitted operation
+      --incarnation string       Exact immutable incarnation
+      --target string            Pinned target name
+```
+
+### `brine drop expire`
+
+```text
+Plan a mutation of one exact drop incarnation
+
+Usage:
+  brine drop expire NAME --incarnation ID --target NAME [flags]
+
+Flags:
+      --apply                    Submit the planned operation
+      --config-dir string        Private client target directory
+  -h, --help                     help for expire
+      --idempotency-key string   Reuse the reported key to observe the same submitted operation
+      --incarnation string       Exact immutable incarnation
+      --target string            Pinned target name
+```
+
+### `brine drop keep`
+
+```text
+Plan a mutation of one exact drop incarnation
+
+Usage:
+  brine drop keep NAME --incarnation ID --target NAME [flags]
+
+Flags:
+      --apply                    Submit the planned operation
+      --config-dir string        Private client target directory
+  -h, --help                     help for keep
+      --idempotency-key string   Reuse the reported key to observe the same submitted operation
+      --incarnation string       Exact immutable incarnation
+      --target string            Pinned target name
+```
+
+### `brine drop publish`
+
+```text
+Plan a mutation of one exact drop incarnation
+
+Usage:
+  brine drop publish NAME --incarnation ID --target NAME [flags]
+
+Flags:
+      --apply                    Submit the planned operation
+      --config-dir string        Private client target directory
+  -h, --help                     help for publish
+      --idempotency-key string   Reuse the reported key to observe the same submitted operation
+      --incarnation string       Exact immutable incarnation
+      --target string            Pinned target name
+```
+
+### `brine drop resolve`
+
+```text
+Submit exact drop task input to the durable job engine
+
+Usage:
+  brine drop resolve OPERATION_ID --target NAME [flags]
+
+Flags:
+      --config-dir string        Private client target directory
+  -h, --help                     help for resolve
+      --idempotency-key string   Reuse the reported key to observe the same submitted operation
+      --no-wait                  Return the accepted operation without waiting for task input or completion
+      --target string            Pinned target name
+```
+
+### `brine drop revoke-share`
+
+```text
+Plan a mutation of one exact drop incarnation
+
+Usage:
+  brine drop revoke-share NAME --incarnation ID --target NAME [flags]
+
+Flags:
+      --apply                    Submit the planned operation
+      --config-dir string        Private client target directory
+      --grant string             Exact view grant ID
+  -h, --help                     help for revoke-share
+      --idempotency-key string   Reuse the reported key to observe the same submitted operation
+      --incarnation string       Exact immutable incarnation
+      --target string            Pinned target name
+```
+
+### `brine drop share`
+
+```text
+Plan a mutation of one exact drop incarnation
+
+Usage:
+  brine drop share NAME --incarnation ID --target NAME [flags]
+
+Flags:
+      --apply                    Submit the planned operation
+      --config-dir string        Private client target directory
+  -h, --help                     help for share
+      --idempotency-key string   Reuse the reported key to observe the same submitted operation
+      --incarnation string       Exact immutable incarnation
+      --target string            Pinned target name
+      --ttl duration             View grant lifetime (default 24h0m0s)
+```
+
+### `brine drop upload`
+
+```text
+Resume an exact journaled upload without creating another one
+
+Usage:
+  brine drop upload [command]
+
+Available Commands:
+  apply       Accept the reported upload plan and return its operation ID
+  send        Send deterministic chunks to the original upload or its explicit resolver
+
+Flags:
+  -h, --help   help for upload
+
+Use "brine drop upload [command] --help" for more information about a command.
+```
+
+### `brine drop upload apply`
+
+```text
+Accept the reported upload plan and return its operation ID
+
+Usage:
+  brine drop upload apply PLAN_ID --target NAME [flags]
+
+Flags:
+      --config-dir string        Private client target directory
+  -h, --help                     help for apply
+      --idempotency-key string   Reuse the reported key to observe the same submitted operation
+      --target string            Pinned target name
+```
+
+### `brine drop upload send`
+
+```text
+Send deterministic chunks to the original upload or its explicit resolver
+
+Usage:
+  brine drop upload send OPERATION_ID PATH --target NAME [flags]
+
+Flags:
+      --config-dir string   Private client target directory
+  -h, --help                help for send
+      --target string       Pinned target name
+```
+
 ### `brine enroll`
 
 ```text

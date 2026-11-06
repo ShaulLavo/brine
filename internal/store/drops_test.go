@@ -14,8 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ShaulLavo/brine/internal/caddy"
 	"github.com/ShaulLavo/brine/internal/drop"
 	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/plan"
+	"github.com/ShaulLavo/brine/internal/quadlet"
+	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/ShaulLavo/brine/internal/target"
 )
 
 type dropFixture struct {
@@ -253,7 +258,7 @@ func TestDropConcurrentReservationAccountingRetainsExpiredBytes(t *testing.T) {
 	const jobs = 200
 	const admitted = 50
 	f.a.Limits.Bytes = admitted * 2
-	f.a.Limits.Inodes = admitted * 3
+	f.a.Limits.Inodes = admitted * 11
 	var operations []ops.Operation
 	for i := 0; i < jobs; i++ {
 		operations = append(operations, f.uploadOperation(t, "", fmt.Sprintf("upload-%d", i)))
@@ -453,7 +458,7 @@ func assertDropValuesNoToken(t *testing.T, values []any, token string) {
 func TestDropCapacityGlobalQuotaAndFilesystemFloorAreDistinct(t *testing.T) {
 	f := newDropFixture(t)
 	f.a.Limits.Bytes = 2
-	f.a.Limits.Inodes = 3
+	f.a.Limits.Inodes = 11
 	first := f.uploadOperation(t, "", "first-device")
 	if _, err := f.s.AdmitDropUpload(t.Context(), first.ID, f.a, f.c); err != nil {
 		t.Fatal(err)
@@ -469,7 +474,7 @@ func TestDropCapacityGlobalQuotaAndFilesystemFloorAreDistinct(t *testing.T) {
 	if _, err := f.s.AdmitDropUpload(t.Context(), second.ID, f.a, other); !errors.Is(err, ErrConflict) {
 		t.Fatal("inode floor bypassed", err)
 	}
-	other.AvailableInodes = other.ReserveInodes + 3
+	other.AvailableInodes = other.ReserveInodes + 11
 	other.AvailableBytes = other.ReserveBytes + 2
 	if _, err := f.s.AdmitDropUpload(t.Context(), second.ID, f.a, other); err != nil {
 		t.Fatal("unrelated device charged against observed free floor", err)
@@ -590,5 +595,81 @@ func TestDropPreparationNormalizesTimestampWithoutLosingInstant(t *testing.T) {
 	u, err := f.s.ReadDropUpload(t.Context(), op.ID)
 	if err != nil || u.Preparation == nil || !u.Preparation.CreatedAt.Equal(p.CreatedAt) || !stored.CreatedAt.Equal(u.Preparation.CreatedAt) || u.Preparation.TTL != p.TTL {
 		t.Fatal("preparation timestamp or TTL did not round-trip", u, err)
+	}
+}
+
+// The gateway prerequisite is metadata-only here. The actual app release, store
+// inventory and plan are real and must retain their port during local drop work.
+func TestDropLocalPendingKeepsCommittedAppPort(t *testing.T) {
+	f := newDropFixture(t)
+	var gateway string
+	if err := f.s.db.QueryRowContext(t.Context(), "SELECT id FROM operations WHERE kind='drop_apply'").Scan(&gateway); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.CompleteTask(t.Context(), gateway, ops.Failed, ops.TaskOutcome{Error: result.Conflict}); err != nil {
+		t.Fatal(err)
+	}
+	input := fixture(t)
+	p, err := plan.Build(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.SavePlan(t.Context(), p, input.Desired); err != nil {
+		t.Fatal(err)
+	}
+	unit, err := quadlet.Render(input.Desired, p, *p.Image.ManifestDigest.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	site, err := caddy.CommittedSite(input.Desired, 20000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := caddy.Render(site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := Release{ID: "app-head", PlanID: p.Hash, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: []target.Unit{{Name: unit.Name(), Hash: unit.Hash()}}, CaddyFile: target.CaddyFile{Name: "hello.caddy", Hash: digest(route)}}
+	if err = f.s.CommitRelease(t.Context(), "hello", release); err != nil {
+		t.Fatal(err)
+	}
+	local := f.uploadOperation(t, "local", "local")
+	for _, state := range []ops.State{ops.Preflight, ops.RecoveryRequired} {
+		if state == ops.RecoveryRequired {
+			err = f.s.CompleteTask(t.Context(), local.ID, state, ops.TaskOutcome{Error: result.RecoveryRequired})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		inventory, err := f.s.InventoryState(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(inventory.Apps) != 1 || inventory.Apps[0].PortReservation == nil || inventory.Apps[0].PortReservation.Port != p.HostPort {
+			t.Fatal("local drop revoked app port", state, inventory)
+		}
+	}
+	global := f.plan(t, drop.GatewayDisable, "", "", 0, drop.ActionPayload{Gateway: &drop.GatewayInput{Revision: f.a.GatewayRevision, ConfigDigest: dropHash("e")}})
+	f.apply(t, global)
+	inventory, err := f.s.InventoryState(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inventory.Apps[0].PortReservation != nil {
+		t.Fatal("global gateway unknown lost its app fence")
+	}
+}
+
+func TestDropPromisesIncludeWorkspaceAndLeaseInodes(t *testing.T) {
+	f := newDropFixture(t)
+	bytes, inodes := dropUploadPromise(f.input())
+	if bytes != 2 || inodes != 11 {
+		t.Fatal("single file promise omits its workspace/leases", bytes, inodes)
+	}
+	in := f.input()
+	in.Format = "tar"
+	bytes, inodes = dropUploadPromise(in)
+	if bytes != (64<<20)+1 || inodes != 10010 {
+		t.Fatal("archive promise omits expansion or workspace", bytes, inodes)
 	}
 }

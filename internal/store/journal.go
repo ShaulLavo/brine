@@ -216,6 +216,11 @@ func appendEvent(ctx context.Context, tx *sql.Tx, id OpID, event Event) (uint64,
 	if err != nil {
 		return 0, err
 	}
+	if op.Kind.IsDrop() && event.Kind == "drop_upload" {
+		if err := validateStoredDropUploadEvent(ctx, tx, op, event); err != nil {
+			return 0, err
+		}
+	}
 	if op.Kind.IsDrop() && event.Kind == "drop_step" {
 		if err = validateStoredDropEvent(ctx, tx, op, event); err != nil {
 			return 0, err

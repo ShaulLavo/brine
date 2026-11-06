@@ -119,3 +119,14 @@ func (s *Store) AcknowledgeDropGatewayHead(ctx context.Context, generation uint6
 	})
 	return err
 }
+
+// Completion joins its retained acknowledged effect, not a later unrelated
+// publication. Current serving admission still uses readDropGatewayHead.
+func readDropGatewayEffectHead(ctx context.Context, q dataQuerier, generation uint64) (DropGatewayHead, error) {
+	var h DropGatewayHead
+	err := q.QueryRowContext(ctx, "SELECT generation,digest,revision,operation_id,state,COALESCE(ack_boot_id,'') FROM drop_gateway_heads WHERE generation=?", generation).Scan(&h.Generation, &h.Digest, &h.Revision, &h.OperationID, &h.State, &h.BootID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return h, ErrNotFound
+	}
+	return h, err
+}

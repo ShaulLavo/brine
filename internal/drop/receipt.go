@@ -10,6 +10,7 @@ const MaxReceiptBytes = 8 << 10
 // Receipt carries no capability bytes. Task composition must additionally bind
 // its kind, plan, operation and resolver family against protected store rows.
 type Receipt struct {
+	GrantID            GrantID       `json:"grant_id,omitempty"`
 	OperationID        OperationID   `json:"operation_id"`
 	PlanID             string        `json:"plan_id"`
 	RecoveryOf         OperationID   `json:"recovery_of,omitempty"`
@@ -30,6 +31,13 @@ func (r Receipt) valid() bool {
 		return false
 	}
 	if _, err := r.Action.ResourceClass(); err != nil {
+		return false
+	}
+	if r.Action == Share {
+		if !validRandomID(string(r.GrantID), 'g') {
+			return false
+		}
+	} else if r.GrantID != "" {
 		return false
 	}
 	if !r.validFamilyShape() {
@@ -81,7 +89,7 @@ func (r Receipt) MarshalJSON() ([]byte, error) {
 }
 
 func DecodeReceipt(raw []byte) (Receipt, error) {
-	value, err := decodeRecord[receiptWire](raw, MaxReceiptBytes, []string{"operation_id", "plan_id", "attempt_operation_id", "action", "manifest_generation"}, []string{"recovery_of", "incarnation", "name", "state", "visibility", "expires_at"})
+	value, err := decodeRecord[receiptWire](raw, MaxReceiptBytes, []string{"operation_id", "plan_id", "attempt_operation_id", "action", "manifest_generation"}, []string{"grant_id", "recovery_of", "incarnation", "name", "state", "visibility", "expires_at"})
 	if err != nil || !Receipt(value).valid() {
 		return Receipt{}, ErrRecord
 	}

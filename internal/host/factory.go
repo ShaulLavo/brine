@@ -96,6 +96,7 @@ func (f *ServerFactory) Build(ctx context.Context, op string) (*dispatch.Server,
 	server.NativeBackupResolution = runtime.NativeBackupResolution
 	server.NativeBackups = runtime.NativeBackups
 	server.SQLitePreparation = runtime.SQLitePreparation
+	server.Drops = runtime.Drops
 	server.ModulePublications = runtime.ModulePublications
 	server.NativeBackupStatus = runtime.NativeBackupStatus
 	server.NativeBackupPolicy = runtime.NativeBackupPolicy

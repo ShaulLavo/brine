@@ -53,6 +53,9 @@ func receiptFixture(t *testing.T, action Action) Receipt {
 	r := Receipt{OperationID: "Op_apply-1", PlanID: p.ID, AttemptOperationID: "Op_apply-1", Action: action, Incarnation: p.Incarnation, Name: p.Name, State: Live, Visibility: Private, ManifestGeneration: 1}
 	expires := p.CreatedAt.Add(24 * time.Hour)
 	r.ExpiresAt = &expires
+	if action == Share {
+		r.GrantID = "gaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	}
 	if action == Keep {
 		r.ExpiresAt = nil
 	}

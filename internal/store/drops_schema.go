@@ -33,7 +33,7 @@ CREATE TABLE drop_incarnations (
  state TEXT NOT NULL CHECK(state IN ('planned','live','disposing','disposed','abandoned','suspended')),
  state_version INTEGER NOT NULL CHECK(state_version>0),
  visibility TEXT NOT NULL CHECK(visibility IN ('private','public')), kind TEXT NOT NULL CHECK(kind='static'),
- created_ns INTEGER NOT NULL, window_ns INTEGER NOT NULL, last_visit_ns INTEGER NOT NULL,
+ created_ns INTEGER NOT NULL, window_ns INTEGER NOT NULL, last_visit_ns INTEGER,
  pinned INTEGER NOT NULL CHECK(pinned IN (0,1)), ttl_ns INTEGER NOT NULL CHECK(ttl_ns>0),
  expanded_bytes INTEGER NOT NULL CHECK(expanded_bytes BETWEEN 0 AND 67108864),
  files INTEGER NOT NULL CHECK(files BETWEEN 0 AND 10000));
@@ -45,7 +45,7 @@ CREATE TRIGGER drop_names_identity BEFORE UPDATE OF name,incarnation_id ON drop_
 CREATE TRIGGER drop_names_state BEFORE UPDATE OF state ON drop_names WHEN NOT EXISTS(SELECT 1 FROM drop_incarnations WHERE id=OLD.incarnation_id AND name=OLD.name AND state=NEW.state) BEGIN SELECT RAISE(ABORT,'drop name state mismatch'); END;
 CREATE TRIGGER drop_incarnations_retained BEFORE DELETE ON drop_incarnations BEGIN SELECT RAISE(ABORT,'retained drop incarnation'); END;
 CREATE TRIGGER drop_incarnations_identity BEFORE UPDATE OF id,name,upload_id,created_ns,kind,expanded_bytes,files,ttl_ns ON drop_incarnations BEGIN SELECT RAISE(ABORT,'immutable drop incarnation'); END;
-CREATE TRIGGER drop_incarnations_version BEFORE UPDATE ON drop_incarnations WHEN (NEW.state_version<>OLD.state_version+1 AND NOT (NEW.state_version=OLD.state_version AND NEW.state=OLD.state AND NEW.visibility=OLD.visibility AND NEW.pinned=OLD.pinned AND NEW.window_ns=OLD.window_ns)) OR NEW.window_ns<OLD.window_ns OR NEW.last_visit_ns<OLD.last_visit_ns OR (OLD.visibility='public' AND NEW.visibility<>'public') OR (OLD.visibility<>NEW.visibility AND (OLD.state<>'live' OR NEW.state<>'live')) OR (OLD.state IN ('disposed','abandoned')) BEGIN SELECT RAISE(ABORT,'stale or terminal drop incarnation'); END;
+CREATE TRIGGER drop_incarnations_version BEFORE UPDATE ON drop_incarnations WHEN (NEW.state_version<>OLD.state_version+1 AND NOT (NEW.state_version=OLD.state_version AND NEW.state=OLD.state AND NEW.visibility=OLD.visibility AND NEW.pinned=OLD.pinned AND NEW.window_ns=OLD.window_ns)) OR (NEW.last_visit_ns IS NOT NULL AND NEW.last_visit_ns<NEW.created_ns) OR NEW.window_ns<OLD.window_ns OR (OLD.last_visit_ns IS NOT NULL AND (NEW.last_visit_ns IS NULL OR NEW.last_visit_ns<OLD.last_visit_ns)) OR (OLD.visibility='public' AND NEW.visibility<>'public') OR (OLD.visibility<>NEW.visibility AND (OLD.state<>'live' OR NEW.state<>'live')) OR (OLD.state IN ('disposed','abandoned')) BEGIN SELECT RAISE(ABORT,'stale or terminal drop incarnation'); END;
 CREATE TRIGGER drop_incarnations_transition BEFORE UPDATE OF state ON drop_incarnations WHEN OLD.state<>NEW.state AND NOT (
  (OLD.state='planned' AND NEW.state IN ('live','abandoned')) OR
  (OLD.state='live' AND NEW.state IN ('disposing','suspended')) OR
@@ -60,7 +60,7 @@ CREATE TABLE drop_reservations (
 CREATE INDEX drop_reservation_filesystem ON drop_reservations(filesystem) WHERE released=0;
 CREATE TRIGGER drop_reservations_identity BEFORE UPDATE OF upload_id,filesystem,bytes,inodes ON drop_reservations BEGIN SELECT RAISE(ABORT,'immutable drop reservation'); END;
 CREATE TRIGGER drop_reservations_retained BEFORE DELETE ON drop_reservations BEGIN SELECT RAISE(ABORT,'retained drop reservation'); END;
-CREATE TRIGGER drop_reservations_release BEFORE UPDATE OF released ON drop_reservations WHEN OLD.released<>0 OR NEW.released<>1 OR NOT EXISTS(SELECT 1 FROM drop_uploads WHERE id=OLD.upload_id AND state='reaped' AND consumer_operation_id IS NULL) BEGIN SELECT RAISE(ABORT,'unsettled drop reservation'); END;
+CREATE TRIGGER drop_reservations_release BEFORE UPDATE OF released ON drop_reservations WHEN OLD.released<>0 OR NEW.released<>1 OR NOT EXISTS(SELECT 1 FROM drop_uploads WHERE id=OLD.upload_id AND state='reaped' AND consumer_operation_id IS NULL) AND NOT EXISTS(SELECT 1 FROM drop_incarnations d JOIN drop_disposals x ON x.incarnation_id=d.id WHERE d.upload_id=OLD.upload_id AND d.state='disposed' AND EXISTS(SELECT 1 FROM drop_effects e WHERE e.attempt_operation_id=x.attempt_operation_id AND e.step='absence') AND EXISTS(SELECT 1 FROM drop_effects e WHERE e.attempt_operation_id IN (SELECT a.operation_id FROM drop_attempts a WHERE a.attempt_operation_id=x.attempt_operation_id) AND e.step='drain')) BEGIN SELECT RAISE(ABORT,'unsettled drop reservation'); END;
 
 CREATE TABLE drop_grants (
  id TEXT PRIMARY KEY, incarnation_id TEXT NOT NULL REFERENCES drop_incarnations(id),
@@ -108,11 +108,49 @@ CREATE TRIGGER drop_attempts_monotone BEFORE UPDATE ON drop_attempts WHEN OLD.ad
 CREATE TRIGGER drop_attempt_input BEFORE INSERT ON drop_attempts WHEN NOT EXISTS (
  SELECT 1 FROM operations o JOIN drop_plans p ON p.id=o.secret_ref
  WHERE o.id=NEW.operation_id AND p.id=NEW.plan_id AND p.requester=o.requester AND p.resource_class=NEW.resource_class
- AND NEW.recovery_of=o.recovery_of AND NEW.is_resolver=(o.kind='drop_resolve') AND NEW.is_upload=(o.kind='drop_upload_prepare')
- AND ((o.kind='drop_upload_prepare' AND p.kind='upload') OR (o.kind IN ('drop_apply','drop_resolve') AND p.kind='apply'))
+ AND NEW.recovery_of=o.recovery_of AND NEW.is_resolver=(o.kind='drop_resolve') AND NEW.is_upload=(p.kind='upload')
+ AND ((o.kind='drop_upload_prepare' AND p.kind='upload') OR (o.kind='drop_apply' AND p.kind='apply') OR (o.kind='drop_resolve'))
  AND ((o.kind<>'drop_resolve' AND NEW.attempt_operation_id=o.id) OR (o.kind='drop_resolve' AND EXISTS (
  SELECT 1 FROM operations source JOIN drop_attempts a ON a.operation_id=source.id JOIN drop_attempts root ON root.operation_id=a.attempt_operation_id
- WHERE source.id=o.recovery_of AND source.kind IN ('drop_apply','drop_resolve') AND source.secret_ref=o.secret_ref AND source.requester=o.requester AND source.state='recovery_required' AND root.admitted=1 AND NEW.attempt_operation_id=root.operation_id))))
+ WHERE source.id=o.recovery_of AND source.kind IN ('drop_upload_prepare','drop_apply','drop_resolve') AND source.secret_ref=o.secret_ref AND source.requester=o.requester AND source.state='recovery_required' AND root.admitted=1 AND NEW.attempt_operation_id=root.operation_id))))
  OR EXISTS(SELECT 1 FROM drop_attempts a JOIN operations o ON o.id=a.operation_id WHERE a.attempt_operation_id=NEW.attempt_operation_id AND o.state='succeeded')
  BEGIN SELECT RAISE(ABORT,'drop operation input or family mismatch'); END;
+`
+
+// dropsExecutionSchema extends the local v36 candidate, not the frozen v35.
+const dropsExecutionSchema = `
+CREATE TABLE drop_materialized_usage(upload_id TEXT PRIMARY KEY REFERENCES drop_uploads(id),bytes INTEGER NOT NULL CHECK(bytes>=0),inodes INTEGER NOT NULL CHECK(inodes>0));
+CREATE TRIGGER drop_materialized_usage_bound BEFORE INSERT ON drop_materialized_usage WHEN NOT EXISTS(SELECT 1 FROM drop_reservations r JOIN drop_uploads u ON u.id=r.upload_id WHERE r.upload_id=NEW.upload_id AND r.released=0 AND u.state='prepared' AND NEW.bytes<=r.bytes AND NEW.inodes<=r.inodes) BEGIN SELECT RAISE(ABORT,'unqualified materialized usage'); END;
+CREATE TRIGGER drop_materialized_usage_immutable BEFORE UPDATE ON drop_materialized_usage BEGIN SELECT RAISE(ABORT,'immutable materialized usage'); END;
+CREATE TRIGGER drop_materialized_usage_retained BEFORE DELETE ON drop_materialized_usage BEGIN SELECT RAISE(ABORT,'retained materialized usage'); END;
+CREATE TABLE drop_reaps(upload_id TEXT PRIMARY KEY REFERENCES drop_uploads(id),attempt_operation_id TEXT NOT NULL REFERENCES operations(id));
+CREATE TRIGGER drop_reaps_immutable BEFORE UPDATE ON drop_reaps BEGIN SELECT RAISE(ABORT,'immutable drop reap'); END;
+CREATE TRIGGER drop_reaps_retained BEFORE DELETE ON drop_reaps BEGIN SELECT RAISE(ABORT,'retained drop reap'); END;
+CREATE TABLE drop_disposals (
+ attempt_operation_id TEXT PRIMARY KEY REFERENCES operations(id),incarnation_id TEXT NOT NULL REFERENCES drop_incarnations(id),deny_version INTEGER NOT NULL CHECK(deny_version>0));
+CREATE TRIGGER drop_disposals_immutable BEFORE UPDATE ON drop_disposals BEGIN SELECT RAISE(ABORT,'immutable disposal denial'); END;
+CREATE TRIGGER drop_disposals_retained BEFORE DELETE ON drop_disposals BEGIN SELECT RAISE(ABORT,'retained disposal denial'); END;
+CREATE TABLE drop_effects (
+ attempt_operation_id TEXT NOT NULL REFERENCES operations(id), step TEXT NOT NULL CHECK(step IN ('content','absence','drain')),
+ canonical BLOB NOT NULL CHECK(length(canonical)<=8192), digest TEXT NOT NULL, PRIMARY KEY(attempt_operation_id,step));
+CREATE TRIGGER drop_effects_immutable BEFORE UPDATE ON drop_effects BEGIN SELECT RAISE(ABORT,'immutable drop effect'); END;
+CREATE TRIGGER drop_effects_retained BEFORE DELETE ON drop_effects BEGIN SELECT RAISE(ABORT,'retained drop effect'); END;
+CREATE TABLE drop_upload_files (
+ upload_id TEXT PRIMARY KEY REFERENCES drop_uploads(id),
+ canonical BLOB NOT NULL CHECK(length(canonical)<=8192), digest TEXT NOT NULL);
+CREATE TRIGGER drop_upload_files_immutable BEFORE UPDATE ON drop_upload_files BEGIN SELECT RAISE(ABORT,'immutable upload file identity'); END;
+CREATE TRIGGER drop_upload_files_retained BEFORE DELETE ON drop_upload_files BEGIN SELECT RAISE(ABORT,'retained upload file identity'); END;
+CREATE TABLE drop_chunks (
+ upload_id TEXT NOT NULL REFERENCES drop_uploads(id), offset INTEGER NOT NULL CHECK(offset>=0),
+ length INTEGER NOT NULL CHECK(length BETWEEN 1 AND 1048576), digest TEXT NOT NULL,
+ committed INTEGER NOT NULL DEFAULT 0 CHECK(committed IN (0,1)),
+ PRIMARY KEY(upload_id,offset));
+CREATE TRIGGER drop_chunks_identity BEFORE UPDATE OF upload_id,offset,length,digest ON drop_chunks BEGIN SELECT RAISE(ABORT,'immutable chunk intent'); END;
+CREATE TRIGGER drop_chunks_monotone BEFORE UPDATE ON drop_chunks WHEN OLD.committed<>0 OR NEW.committed<>1 BEGIN SELECT RAISE(ABORT,'terminal chunk intent'); END;
+CREATE TRIGGER drop_chunks_retained BEFORE DELETE ON drop_chunks BEGIN SELECT RAISE(ABORT,'retained chunk intent'); END;
+CREATE TABLE drop_seals (
+ upload_id TEXT PRIMARY KEY REFERENCES drop_uploads(id),
+ canonical BLOB NOT NULL CHECK(length(canonical)<=4194304), digest TEXT NOT NULL);
+CREATE TRIGGER drop_seals_immutable BEFORE UPDATE ON drop_seals BEGIN SELECT RAISE(ABORT,'immutable prepared seal'); END;
+CREATE TRIGGER drop_seals_retained BEFORE DELETE ON drop_seals BEGIN SELECT RAISE(ABORT,'retained prepared seal'); END;
 `

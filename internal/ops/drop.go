@@ -54,7 +54,7 @@ func decodeDropStep(raw []byte) (DropStepPayload, error) {
 
 func validateDropEvent(op Operation, e Event) error {
 	p, err := decodeDropStep(e.Payload)
-	if err != nil || op.Kind == DropUploadPrepare || op.State != Preflight || p.PlanID != op.SecretRef || op.Kind == DropApply && p.AttemptOperationID != op.ID {
+	if err != nil || op.Kind == DropUploadPrepare || p.PlanID != op.SecretRef || op.Kind == DropApply && p.AttemptOperationID != op.ID {
 		return ErrInvalidEvent
 	}
 	return nil

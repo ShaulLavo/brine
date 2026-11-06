@@ -139,6 +139,9 @@ func ValidateEvent(e Event) error {
 	}
 	outcome := func(s string) bool { return slices.Contains([]string{"intent", "completed", "unknown"}, s) }
 	switch e.Kind {
+	case "drop_upload":
+		_, err := decodeDropUploadEvent(e.Payload)
+		return err
 	case "drop_step":
 		_, err := decodeDropStep(e.Payload)
 		return err

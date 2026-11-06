@@ -23,7 +23,8 @@ type DropIncarnation struct {
 
 func readDropIncarnation(ctx context.Context, q dataQuerier, id drop.IncarnationID) (DropIncarnation, error) {
 	var d DropIncarnation
-	var created, window, visit, ttl int64
+	var created, window, ttl int64
+	var visit sql.NullInt64
 	err := q.QueryRowContext(ctx, "SELECT id,name,upload_id,state,state_version,visibility,kind,created_ns,window_ns,last_visit_ns,pinned,ttl_ns,expanded_bytes,files FROM drop_incarnations WHERE id=?", id).Scan(&d.ID, &d.Name, &d.UploadID, &d.Lifetime.State, &d.StateVersion, &d.Visibility, &d.Kind, &created, &window, &visit, &d.Lifetime.Lifetime.Pinned, &ttl, &d.ExpandedBytes, &d.Files)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
@@ -32,8 +33,8 @@ func readDropIncarnation(ctx context.Context, q dataQuerier, id drop.Incarnation
 		return d, err
 	}
 	d.Lifetime.Lifetime.CreatedAt, d.Lifetime.Lifetime.WindowStart = time.Unix(0, created).UTC(), time.Unix(0, window).UTC()
-	if visit != 0 {
-		d.Lifetime.LastVisit = time.Unix(0, visit).UTC()
+	if visit.Valid {
+		d.Lifetime.LastVisit = time.Unix(0, visit.Int64).UTC()
 	}
 	d.Lifetime.TTL = time.Duration(ttl)
 	return d, nil
@@ -111,13 +112,20 @@ func (s *Store) BeginDropDisposal(ctx context.Context, operation string, version
 }
 
 func beginDropDisposal(ctx context.Context, tx *sql.Tx, operation string, version uint64, now time.Time) error {
-	p, _, err := admittedDropMutation(ctx, tx, operation)
+	p, attempt, err := admittedDropMutation(ctx, tx, operation)
 	if err != nil {
 		return err
 	}
 	d, err := readDropIncarnation(ctx, tx, p.Incarnation)
 	if err != nil {
 		return err
+	}
+	if d.Lifetime.State == drop.Disposing && d.StateVersion == version+1 {
+		var owner string
+		if err = tx.QueryRowContext(ctx, "SELECT attempt_operation_id FROM drop_disposals WHERE incarnation_id=? AND deny_version=?", d.ID, version+1).Scan(&owner); err != nil || owner != attempt.AttemptOperationID {
+			return ErrConflict
+		}
+		return nil
 	}
 	if p.StateVersion != version || d.StateVersion != version || d.Lifetime.State != drop.Live {
 		return ErrConflict
@@ -132,7 +140,7 @@ func beginDropDisposal(ctx context.Context, tx *sql.Tx, operation string, versio
 	if err = dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET state='disposing',state_version=state_version+1 WHERE id=? AND state_version=?", d.ID, version)); err != nil {
 		return err
 	}
-	if err = recordDropMutation(ctx, tx, operation, d.ID, version+1); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO drop_disposals VALUES(?,?,?)", attempt.AttemptOperationID, d.ID, version+1); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE drop_grants SET revoked=1 WHERE incarnation_id=? AND revoked=0", d.ID)

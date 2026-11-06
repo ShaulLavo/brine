@@ -11,6 +11,7 @@ import (
 )
 
 type Runtime struct {
+	Drops                    dispatch.DropOperations
 	CDN                      cdnoperator.Host
 	ModulePublications       dispatch.ModulePublicationOperations
 	Archives                 archive.Service

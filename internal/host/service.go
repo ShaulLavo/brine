@@ -26,6 +26,7 @@ type ImageResolver interface {
 	Resolve(context.Context, spec.ImageReference, target.Platform) (plan.Image, error)
 }
 type Service struct {
+	stateRoot           string
 	managedObserver     *managedEngineObserver
 	managedPreparation  apply.ManagedPreparation
 	managedLoggingFacts func(context.Context) ([]byte, string, string, error)
@@ -121,6 +122,9 @@ func (s Service) facts(ctx context.Context, app spec.App) (apply.Facts, error) {
 	if err != nil {
 		return out, err
 	}
+	if err = s.adjustDropCapacity(ctx, pol, &snap); err != nil {
+		return out, err
+	}
 	if d.SpacetimeDB != nil {
 		return s.managedFacts(ctx, d, pol, snap, state)
 	}
@@ -137,6 +141,11 @@ func (s Service) facts(ctx context.Context, app spec.App) (apply.Facts, error) {
 			}
 		}
 		snap.PersistentData = &observation
+		disk := snap.FreeDiskBytes
+		if err = s.adjustDropCapacity(ctx, pol, &snap); err != nil {
+			return out, err
+		}
+		snap.FreeDiskBytes = disk
 	}
 	out.Input = plan.Input{Desired: d, Snapshot: snap, State: state, Image: image}
 	out.Routing, err = managedRoutingFacts(ctx, state, pol, snap, s.managedAuthority, s.Store)
