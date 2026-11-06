@@ -106,8 +106,12 @@ func (s *Store) ActiveDataIncarnation(ctx context.Context, app string) (data.App
 // ReadPreparationEvidence retains measured root/mapping evidence after the
 // untouched-empty receipt has been consumed. It grants no empty-schema proof.
 func (s *Store) ReadPreparationEvidence(ctx context.Context, database data.DatabaseID) (*data.AllocationReceipt, error) {
+	return readPreparationEvidence(ctx, s.db, database)
+}
+
+func readPreparationEvidence(ctx context.Context, q dataQuerier, database data.DatabaseID) (*data.AllocationReceipt, error) {
 	var raw []byte
-	err := s.db.QueryRowContext(ctx, "SELECT canonical FROM data_allocations WHERE database_id=?", database).Scan(&raw)
+	err := q.QueryRowContext(ctx, "SELECT canonical FROM data_allocations WHERE database_id=?", database).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
