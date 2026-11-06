@@ -102,6 +102,9 @@ func (s *extraction) tarPayload(r io.Reader, h *tar.Header, kind byte) error {
 	return tarPadding(r, h.Size)
 }
 func decodeTarHeader(block []byte) (*tar.Header, byte, error) {
+	if !canonicalTarString(block[:100]) || (bytes.Equal(block[257:263], []byte("ustar\x00")) && !canonicalTarString(block[345:500])) {
+		return nil, 0, refuse("artifact.path")
+	}
 	kind := block[156]
 	if kind != tar.TypeReg && kind != 0 && kind != tar.TypeDir && kind != tar.TypeXHeader && kind != tar.TypeGNULongName {
 		return nil, kind, refuse("artifact.entry_type")
@@ -234,4 +237,9 @@ func zeroBlock(block []byte) bool {
 		}
 	}
 	return true
+}
+
+func canonicalTarString(field []byte) bool {
+	_, tail, found := bytes.Cut(field, []byte{0})
+	return !found || zeroBlock(tail)
 }

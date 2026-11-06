@@ -415,3 +415,11 @@ func TestContentChangesDigest(t *testing.T) {
 		t.Fatal("tree digest did not bind content and path")
 	}
 }
+
+func TestTarEmbeddedNULNameRefused(t *testing.T) {
+	data := archiveBytes(t, Tar, []fixtureEntry{{"safe", "x", 0}})
+	copy(data[:100], []byte("safe\x00hidden"))
+	fixTarChecksum(data)
+	_, _, err := runExtract(t, data, Tar, "", Limits{})
+	expectRefusal(t, err, "artifact.path")
+}
