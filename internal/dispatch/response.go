@@ -83,6 +83,8 @@ func DecodeResponse(data []byte, op string) (result.Envelope, error) {
 				return invalid()
 			}
 			value = r
+		case "readiness":
+			return decodeReadinessEnvelope(command, fields["data"])
 		case "sqlite_backup_status":
 			status, err := sqlitestatus.Decode(fields["data"])
 			if err != nil {
