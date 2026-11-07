@@ -77,8 +77,8 @@ func newSQLiteChangeBridgeFixtureAt(t *testing.T, root string) sqliteChangeBridg
 	r.service.Data = facts
 	ordinary := r.ordinary
 	preparation := r.runner.Executor.(Executor).Engine.PersistentData.(DataPreparation)
-	preparation.StateRoot, preparation.Home = r.stateRoot, t.TempDir()
-	if err = os.Chmod(preparation.Home, 0700); err != nil {
+	preparation.StateRoot, preparation.Home = r.stateRoot, filepath.Join(t.TempDir(), "home")
+	if err = os.Mkdir(preparation.Home, 0700); err != nil {
 		t.Fatal(err)
 	}
 	preparation.Permits = replicapermits.StorePermits{State: r.store, Configs: replication.DiskConfigs{}}
@@ -138,7 +138,7 @@ func newSQLiteChangeBridgeFixtureAt(t *testing.T, root string) sqliteChangeBridg
 		t.Fatal(err)
 	}
 	path := filepath.Join(string(permits[0].Database.Root), permits[0].Database.RelativeDirectory, string(permits[0].Database.Filename))
-	bytesBefore, err := os.ReadFile(path)
+	bytesBefore, err := readSQLiteChangeFixtureFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func newSQLiteChangeBridgeFixtureAt(t *testing.T, root string) sqliteChangeBridg
 	if err != nil || !slices.Contains(after, bridge.Definition) || len(after) != len(registered)+1 {
 		t.Fatal("bridge definition missing", after, err)
 	}
-	bytesAfter, err := os.ReadFile(path)
+	bytesAfter, err := readSQLiteChangeFixtureFile(path)
 	if err != nil || !slices.Equal(bytesBefore, bytesAfter) {
 		t.Fatal("bridge ran schema SQL", err)
 	}
@@ -228,4 +228,13 @@ func scanSQLiteChangeCatalog(t *testing.T, rows *sql.Rows) data.CatalogRow {
 		row.SQL = &text.String
 	}
 	return row
+}
+
+func readSQLiteChangeFixtureFile(path string) ([]byte, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(filepath.Base(path))
 }

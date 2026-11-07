@@ -13,13 +13,14 @@ import (
 )
 
 type SQLiteChangeState struct {
-	Database   data.SQLiteDatabaseBinding
-	Attempt    sqliteswap.Attempt
-	Manifest   sqliteswap.Manifest
-	Source     sqliteswap.BundleSeal
-	Candidate  *sqliteswap.CandidateSeal
-	Events     []sqliteswap.Event
-	Completion *sqliteswap.Receipt
+	CapacityChecks []SQLiteChangeCapacityCheck
+	Database       data.SQLiteDatabaseBinding
+	Attempt        sqliteswap.Attempt
+	Manifest       sqliteswap.Manifest
+	Source         sqliteswap.BundleSeal
+	Candidate      *sqliteswap.CandidateSeal
+	Events         []sqliteswap.Event
+	Completion     *sqliteswap.Receipt
 }
 
 func (s *Store) ReadSQLiteChangeAttempt(ctx context.Context, operation string) (SQLiteChangeState, error) {
@@ -76,6 +77,9 @@ func readSQLiteChangeAttempt(ctx context.Context, q dataQuerier, operation strin
 		return state, err
 	}
 	if err = checkSQLiteChangeConsumer(ctx, q, state, op); err != nil {
+		return state, err
+	}
+	if err = readSQLiteChangeCapacityChecks(ctx, q, &state); err != nil {
 		return state, err
 	}
 	if err = readSQLiteChangeCompletion(ctx, q, &state); err != nil {

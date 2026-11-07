@@ -72,3 +72,35 @@ func TestSQLiteChangeMigrationRollback(t *testing.T) {
 		t.Fatal("partial objects survived", count, err)
 	}
 }
+
+func TestSQLiteChangeV37RetainedRemovalHistory(t *testing.T) {
+	r := newRemovalFixture(t, false)
+	receipt := r.abandon(r.claim())
+	r.assertSuccess(receipt)
+	if err := r.guard.Close(); err != nil {
+		t.Fatal(err)
+	}
+	queries := []string{"SELECT * FROM operations ORDER BY id", "SELECT * FROM events ORDER BY operation_id,seq", "SELECT * FROM operation_outcomes ORDER BY operation_id", "SELECT * FROM data_sqlite_point_consumers ORDER BY preparation_id", "SELECT * FROM data_sqlite_consumer_completions ORDER BY preparation_id", "SELECT * FROM data_sqlite_archive_attempts ORDER BY archive_operation_id", "SELECT * FROM data_sqlite_archive_completions ORDER BY archive_id"}
+	before := dropRowsFingerprint(t, r.fx.s, queries)
+	makeExactV37ChangeFixture(t, r.fx.s)
+	dir := r.fx.s.dir
+	if err := r.fx.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenContext(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	if before != dropRowsFingerprint(t, reopened, queries) {
+		t.Fatal("v38 changed retained removal rows")
+	}
+	got, found, err := reopened.ReadSQLiteRetireSuccess(t.Context(), r.task)
+	if err != nil || !found || !sqliteSameJSON(got, receipt) {
+		t.Fatal("retained removal readback", err)
+	}
+	var broken int
+	if err = reopened.db.QueryRowContext(t.Context(), "SELECT count(*) FROM pragma_foreign_key_check").Scan(&broken); err != nil || broken != 0 {
+		t.Fatal("migration foreign keys", broken, err)
+	}
+}

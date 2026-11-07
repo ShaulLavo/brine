@@ -25,18 +25,22 @@ import (
 )
 
 type changeFixture struct {
-	t        *testing.T
-	fx       *prepFixture
-	pol      policy.Policy
-	manifest sqliteswap.Manifest
-	planID   string
-	op       ops.Operation
-	physical *changeSource
-	cap      *SQLiteChangeGuard
-	journal  *SQLiteChangeJournal
+	t         *testing.T
+	fx        *prepFixture
+	pol       policy.Policy
+	policyRaw []byte
+	manifest  sqliteswap.Manifest
+	planID    string
+	op        ops.Operation
+	physical  *changeSource
+	cap       *SQLiteChangeGuard
+	journal   *SQLiteChangeJournal
 }
 
 func newChangeFixture(t *testing.T) *changeFixture {
+	return newChangeFixtureExpiry(t, nil)
+}
+func newChangeFixtureExpiry(t *testing.T, sourceExpiry *time.Time) *changeFixture {
 	t.Helper()
 	fx := newPrepFixtureDelivery(t, false)
 	r := &changeFixture{t: t, fx: fx}
@@ -76,7 +80,9 @@ verified_at=%q
 freshness_seconds=86400
 no_object_expiration=true
 `, e.VerificationID, e.VerifiedAt)
-	r.pol, err = policy.Parse(append(raw, []byte(extra)...))
+	raw = append(raw, []byte(extra)...)
+	r.policyRaw = raw
+	r.pol, err = policy.Parse(r.policyRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +101,7 @@ no_object_expiration=true
 	in := fixture(t)
 	in.Desired = desired
 	fx.commitRelease(in, "change-bridge")
-	r.deliverSource()
+	r.deliverSourceUntil(sourceExpiry)
 	host := newPrepHost(fx, false)
 	observer := func(_ context.Context, b data.SQLiteDatabaseBinding, _ []data.SQLiteSchemaDefinition) data.SQLiteSchemaObservation {
 		return data.SQLiteSchemaObservation{DatabaseID: b.DatabaseID, State: data.VerifiedSchema, Marker: "v1", CatalogSHA256: strings.Repeat("d", 64), ObservedAt: time.Now().UTC()}
@@ -178,7 +184,9 @@ func (s *changeSource) RecheckSQLiteChange(_ context.Context, c SQLiteChangeChec
 	}
 	return o, nil
 }
-func (s *changeSource) Close() error { s.closed = true; return s.hold.Release() }
+func (s *changeSource) Close() error {
+	return s.hold.ReleaseSource(func() error { s.closed = true; return nil })
+}
 func (r *changeFixture) bind(op ops.Operation) {
 	r.t.Helper()
 	g, err := r.fx.s.AcquireSQLiteMutationGuard(r.t.Context(), r.manifest.Facts.DatabaseID)
@@ -265,7 +273,7 @@ func (j *sourceCredentialJournal) RecordReceipt(ctx context.Context, r backupcre
 	record.ReceivedAt = r.ReceivedAt
 	return j.state.SaveCredentialRecord(ctx, record)
 }
-func (r *changeFixture) deliverSource() {
+func (r *changeFixture) deliverSourceUntil(expiry *time.Time) uint64 {
 	r.t.Helper()
 	root := filepath.Join(r.fx.s.dir, "credentials")
 	if err := os.MkdirAll(root, 0700); err != nil {
@@ -289,16 +297,22 @@ func (r *changeFixture) deliverSource() {
 		b := scopes[0].Replica
 		return backupcredentials.Scope{TargetHash: "sha256:" + target, App: app, CredentialRef: b.Destination.CredentialRef, Destination: string(b.Destination.Reference), Binding: string(b.BindingID), Epoch: string(b.EpochID), PolicyHash: r.pol.Hash()}, nil
 	}}
-	plan, err := service.Plan(r.t.Context(), r.fx.app, nil)
+	plan, err := service.Plan(r.t.Context(), r.fx.app, expiry)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	packet, err := backupcredentials.DecodePacket([]byte(`{"access_key_id":"synthetic-source","secret_access_key":"synthetic-source-secret"}`))
+	rawPacket := `{"access_key_id":"synthetic-source","secret_access_key":"synthetic-source-secret"}`
+	if expiry != nil {
+		rawPacket = fmt.Sprintf(`{"access_key_id":"synthetic-source","secret_access_key":"synthetic-source-secret","expires_at":%q}`, expiry.Format(time.RFC3339Nano))
+	}
+	packet, err := backupcredentials.DecodePacket([]byte(rawPacket))
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	defer packet.Clear()
-	if _, err = service.Deliver(r.t.Context(), plan, packet); err != nil {
+	receipt, err := service.Deliver(r.t.Context(), plan, packet)
+	if err != nil {
 		r.t.Fatal(err)
 	}
+	return receipt.Version
 }

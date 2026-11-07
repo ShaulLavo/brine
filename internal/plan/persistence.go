@@ -35,92 +35,7 @@ func persistentEvidence(in Input, p *Plan, add func(ConflictCode, string)) {
 			continue
 		}
 		seenDeclarations[declaration.Name] = true
-		field := "databases." + string(declaration.Name)
-		var fact *target.PersistentDatabase
-		for i := range *facts.Value {
-			candidate := &(*facts.Value)[i]
-			if candidate.Database.Name == declaration.Name {
-				fact = candidate
-			}
-		}
-		if fact == nil {
-			add(UnknownFacts, field)
-			continue
-		}
-		b := fact.Database
-
-		reviewedDefinitions, err := reviewedDatabaseDefinitions(in, b.Name, fact.Definitions)
-		if err != nil {
-			add(SchemaIncompatible, field+".definitions")
-		}
-
-		if b.Root != declaration.PersistentRoot || b.MountPath != declaration.MountPath || b.Filename != declaration.Filename || !slices.Contains(in.Desired.PersistentRoots, b.Root) {
-			add(PersistentRootDenied, field)
-			continue
-		}
-		if !fact.Root.Admits(b.Root, in.Desired.MinimumFreeDiskBytes) {
-			add(InsufficientDisk, field+".root")
-		}
-		if in.Desired.Runtime == nil || fact.Mapping.Status != target.KnownStatus || fact.Mapping.Value == nil || !fact.Mapping.Value.Admits(*in.Desired.Runtime, fact.Root) {
-			add(DataMappingUnknown, field+".mapping")
-		}
-		var destination *data.Destination
-		for i := range in.Desired.BackupDestinations {
-			if in.Desired.BackupDestinations[i].Reference == declaration.BackupDestination {
-				destination = &in.Desired.BackupDestinations[i]
-			}
-		}
-		protectedRetention := false
-		for _, e := range in.Desired.BackupRetention {
-			if fact.Retention.Value != nil && e == *fact.Retention.Value {
-				protectedRetention = true
-			}
-		}
-		if !protectedRetention || destination == nil || fact.Retention.Status != target.KnownStatus || fact.Retention.Value == nil || !fact.Retention.Value.Admits(*destination, fact.Schema.ObservedAt) {
-			add(BackupRetentionUnknown, field+".retention")
-		}
-		if fact.Credentials.Status != target.KnownStatus || fact.Credentials.Value == nil || !fact.Credentials.Value.Admits(b.ReplicaBindingID, in.Desired.PolicyHash, fact.Schema.ObservedAt, time.Minute) || destination == nil || fact.Credentials.Value.Destination != declaration.BackupDestination || fact.Credentials.Value.Reference != destination.CredentialRef {
-			add(BackupCredentialUnknown, field+".credentials")
-		} else {
-			p.DataCredentials = append(p.DataCredentials, *fact.Credentials.Value)
-		}
-		if fact.Fenced && p.Lifecycle != ReviseReplica {
-			add(DataFenced, field)
-		}
-		if fact.Schema.State == data.Unknown {
-			add(SchemaStateUnknown, field+".schema")
-		} else {
-			compatible := false
-			sets := 0
-			for _, c := range in.Desired.SchemaCompatibility {
-				if c.Database == b.Name {
-					sets++
-					compatible = completeCompatibility(b.Name, fact.Schema, c, reviewedDefinitions)
-				}
-			}
-			if !compatible || sets != 1 {
-				add(SchemaIncompatible, field+".schema")
-			}
-			// Automatic compensation may restore only a writer accepting CURRENT data.
-			for _, release := range in.State.Releases {
-				if release.App != string(in.Desired.Name) {
-					continue
-				}
-				oldCompatible := false
-				for _, c := range release.Desired.SchemaCompatibility {
-					if c.Database == b.Name {
-						oldCompatible = completeCompatibility(b.Name, fact.Schema, c, reviewedDefinitions)
-					}
-				}
-				if !oldCompatible {
-					add(SchemaRollbackIncompatible, field+".schema")
-				}
-			}
-		}
-		observed := fact.Schema
-		observed.ObservedAt = time.Time{} // Clock is retained in frozen inputs, not decision hash material.
-		p.DataSchemas = append(p.DataSchemas, observed)
-		p.DataMounts = append(p.DataMounts, data.Mount{Database: b, HostPath: filepath.Join(string(b.Root), b.RelativeDirectory), ContainerPath: b.MountPath, BindingID: b.ReplicaBindingID})
+		persistentDatabaseEvidence(in, p, add, declaration, *facts.Value)
 	}
 }
 
@@ -155,4 +70,95 @@ func reviewedDatabaseDefinitions(in Input, name data.DatabaseName, retained []da
 		}
 	}
 	return data.MergeSQLiteSchemaDefinitions(retained, proposed, in.Desired.SchemaArtifacts)
+}
+
+func persistentDatabaseEvidence(in Input, p *Plan, add func(ConflictCode, string), declaration data.SQLiteDatabase, facts []target.PersistentDatabase) {
+	field := "databases." + string(declaration.Name)
+	var fact *target.PersistentDatabase
+	for i := range facts {
+		candidate := &facts[i]
+		if candidate.Database.Name == declaration.Name {
+			fact = candidate
+		}
+	}
+	if fact == nil {
+		add(UnknownFacts, field)
+		return
+	}
+	b := fact.Database
+
+	reviewedDefinitions, err := reviewedDatabaseDefinitions(in, b.Name, fact.Definitions)
+	if err != nil {
+		add(SchemaIncompatible, field+".definitions")
+	}
+
+	if b.Root != declaration.PersistentRoot || b.MountPath != declaration.MountPath || b.Filename != declaration.Filename || !slices.Contains(in.Desired.PersistentRoots, b.Root) {
+		add(PersistentRootDenied, field)
+		return
+	}
+	if !fact.Root.Admits(b.Root, in.Desired.MinimumFreeDiskBytes) {
+		add(InsufficientDisk, field+".root")
+	}
+	if in.Desired.Runtime == nil || fact.Mapping.Status != target.KnownStatus || fact.Mapping.Value == nil || !fact.Mapping.Value.Admits(*in.Desired.Runtime, fact.Root) {
+		add(DataMappingUnknown, field+".mapping")
+	}
+	var destination *data.Destination
+	for i := range in.Desired.BackupDestinations {
+		if in.Desired.BackupDestinations[i].Reference == declaration.BackupDestination {
+			destination = &in.Desired.BackupDestinations[i]
+		}
+	}
+	protectedRetention := false
+	for _, e := range in.Desired.BackupRetention {
+		if fact.Retention.Value != nil && e == *fact.Retention.Value {
+			protectedRetention = true
+		}
+	}
+	if !protectedRetention || destination == nil || fact.Retention.Status != target.KnownStatus || fact.Retention.Value == nil || !fact.Retention.Value.Admits(*destination, fact.Schema.ObservedAt) {
+		add(BackupRetentionUnknown, field+".retention")
+	}
+	if fact.Credentials.Status != target.KnownStatus || fact.Credentials.Value == nil || !fact.Credentials.Value.Admits(b.ReplicaBindingID, in.Desired.PolicyHash, fact.Schema.ObservedAt, time.Minute) || destination == nil || fact.Credentials.Value.Destination != declaration.BackupDestination || fact.Credentials.Value.Reference != destination.CredentialRef {
+		add(BackupCredentialUnknown, field+".credentials")
+	} else {
+		p.DataCredentials = append(p.DataCredentials, *fact.Credentials.Value)
+	}
+	if fact.Fenced && p.Lifecycle != ReviseReplica {
+		add(DataFenced, field)
+	}
+	persistentSchemaEvidence(in, fact, reviewedDefinitions, field, add)
+
+	observed := fact.Schema
+	observed.ObservedAt = time.Time{} // Clock is retained in frozen inputs, not decision hash material.
+	p.DataSchemas = append(p.DataSchemas, observed)
+	p.DataMounts = append(p.DataMounts, data.Mount{Database: b, HostPath: filepath.Join(string(b.Root), b.RelativeDirectory), ContainerPath: b.MountPath, BindingID: b.ReplicaBindingID})
+}
+
+func persistentSchemaEvidence(in Input, fact *target.PersistentDatabase, definitions []data.SQLiteSchemaDefinition, field string, add func(ConflictCode, string)) {
+	if fact.Schema.State == data.Unknown {
+		add(SchemaStateUnknown, field+".schema")
+		return
+	}
+	if !persistentCompatibility(fact, in.Desired.SchemaCompatibility, definitions) {
+		add(SchemaIncompatible, field+".schema")
+	}
+	for _, release := range in.State.Releases {
+		if release.App != string(in.Desired.Name) {
+			continue
+		}
+		if !persistentCompatibility(fact, release.Desired.SchemaCompatibility, definitions) {
+			add(SchemaRollbackIncompatible, field+".schema")
+		}
+	}
+}
+func persistentCompatibility(fact *target.PersistentDatabase, sets []data.SQLiteSchemaCompatibility, definitions []data.SQLiteSchemaDefinition) bool {
+	count := 0
+	compatible := false
+	for _, c := range sets {
+		if c.Database != fact.Database.Name {
+			continue
+		}
+		count++
+		compatible = completeCompatibility(fact.Database.Name, fact.Schema, c, definitions)
+	}
+	return count == 1 && compatible
 }

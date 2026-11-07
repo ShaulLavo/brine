@@ -84,22 +84,27 @@ func appendSQLiteChangeConsumerBranch(ctx context.Context, tx *sql.Tx, name, bra
 	if err := tx.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", name).Scan(&original); err != nil {
 		return err
 	}
-	at := strings.Index(original, "WHEN NOT (")
-	if at < 0 {
-		return &IntegrityError{}
+	updated, err := sqliteChangeConsumerDDL(original, branch)
+	if err != nil {
+		return err
 	}
-	tail := original[at+len("WHEN NOT "):]
-	end := strings.Index(tail, "\n OR EXISTS")
-	if end < 0 {
-		end = strings.Index(tail, "\nBEGIN")
-	}
-	if end < 0 {
-		return &IntegrityError{}
-	}
-	updated := original[:at] + "WHEN NOT (" + tail[:end] + " OR EXISTS (" + branch + "))" + tail[end:]
-	_, err := tx.ExecContext(ctx, "DROP TRIGGER "+name+"; "+updated)
+	_, err = tx.ExecContext(ctx, "DROP TRIGGER "+name+"; "+updated)
 	return err
 }
+func sqliteChangeConsumerDDL(original, branch string) (string, error) {
+	head, predicate, found := strings.Cut(original, "WHEN NOT ")
+	if !found || !strings.HasPrefix(predicate, "(") {
+		return "", &IntegrityError{}
+	}
+	for _, separator := range []string{"\n OR EXISTS", "\nBEGIN"} {
+		guard, rest, found := strings.Cut(predicate, separator)
+		if found {
+			return head + "WHEN NOT (" + guard + " OR EXISTS (" + branch + "))" + separator + rest, nil
+		}
+	}
+	return "", &IntegrityError{}
+}
+
 func extendSQLiteChangePreparationEpoch(ctx context.Context, tx *sql.Tx) error {
 	var ddl string
 	if err := tx.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE name='data_sqlite_preparations_fence'").Scan(&ddl); err != nil {
@@ -120,9 +125,10 @@ CREATE TABLE data_sqlite_change_plans(id TEXT PRIMARY KEY, kind TEXT NOT NULL CH
 CREATE TABLE data_sqlite_change_inputs(id TEXT PRIMARY KEY CHECK(length(id)=64), app TEXT NOT NULL, plan_id TEXT NOT NULL REFERENCES data_sqlite_change_plans(id), original_operation_id TEXT NOT NULL, disposition TEXT NOT NULL CHECK(disposition IN ('','continue','abandon')), canonical BLOB NOT NULL CHECK(length(canonical)<=4096), CHECK((original_operation_id='')=(disposition='')));
 CREATE TABLE data_sqlite_change_attempts(operation_id TEXT PRIMARY KEY REFERENCES operations(id), plan_id TEXT NOT NULL UNIQUE REFERENCES data_sqlite_change_plans(id), preparation_id TEXT NOT NULL UNIQUE REFERENCES data_sqlite_preparations(id), binding_id TEXT NOT NULL REFERENCES data_replica_bindings(id), source_epoch_id TEXT NOT NULL, new_epoch_id TEXT NOT NULL UNIQUE, canonical BLOB NOT NULL CHECK(length(canonical)<=4096));
 CREATE TABLE data_sqlite_epochs(epoch_id TEXT PRIMARY KEY, binding_id TEXT NOT NULL REFERENCES data_replica_bindings(id), predecessor TEXT NOT NULL, operation_id TEXT NOT NULL UNIQUE REFERENCES data_sqlite_change_attempts(operation_id), endpoint TEXT NOT NULL, bucket TEXT NOT NULL, prefix TEXT NOT NULL, UNIQUE(endpoint,bucket,prefix), CHECK(epoch_id<>predecessor));
-CREATE TABLE data_sqlite_change_constructions(operation_id TEXT NOT NULL REFERENCES data_sqlite_change_attempts(operation_id),sha256 TEXT NOT NULL CHECK(length(sha256)=64),canonical BLOB NOT NULL CHECK(length(canonical)<=4096),PRIMARY KEY(operation_id,sha256));
+CREATE TABLE data_sqlite_change_constructions(operation_id TEXT NOT NULL UNIQUE REFERENCES data_sqlite_change_attempts(operation_id),sha256 TEXT NOT NULL CHECK(length(sha256)=64),canonical BLOB NOT NULL CHECK(length(canonical)<=4096),PRIMARY KEY(operation_id,sha256));
 CREATE TABLE data_sqlite_change_construction_disposals(operation_id TEXT NOT NULL,construction_sha256 TEXT NOT NULL,proof_sha256 TEXT NOT NULL,PRIMARY KEY(operation_id,construction_sha256),FOREIGN KEY(operation_id,construction_sha256) REFERENCES data_sqlite_change_constructions(operation_id,sha256),FOREIGN KEY(operation_id,proof_sha256) REFERENCES data_sqlite_change_proofs(operation_id,sha256));
 CREATE TABLE data_sqlite_change_proofs(operation_id TEXT NOT NULL REFERENCES data_sqlite_change_attempts(operation_id), sha256 TEXT NOT NULL CHECK(length(sha256)=64), canonical BLOB NOT NULL CHECK(length(canonical)<=65536), PRIMARY KEY(operation_id,sha256));
+CREATE TABLE data_sqlite_change_capacity_checks(operation_id TEXT NOT NULL,sequence INTEGER NOT NULL,stage TEXT NOT NULL,sha256 TEXT NOT NULL CHECK(length(sha256)=64),canonical BLOB NOT NULL CHECK(length(canonical)<=8192),PRIMARY KEY(operation_id,sequence),UNIQUE(operation_id,sha256),FOREIGN KEY(operation_id,sequence) REFERENCES data_sqlite_change_events(operation_id,sequence));
 CREATE TABLE data_sqlite_change_events(operation_id TEXT NOT NULL REFERENCES data_sqlite_change_attempts(operation_id), sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 32), stage TEXT NOT NULL CHECK(stage IN ('claimed','stage_intent','staged','preserve_intent','preserved','promote_intent','promoted','units_intent','units_installed','completed','abandon_intent','revert_intent','reverted','abandoned')), sha256 TEXT NOT NULL CHECK(length(sha256)=64), previous_sha256 TEXT NOT NULL CHECK(length(previous_sha256)=64), canonical BLOB NOT NULL CHECK(length(canonical)<=4096), PRIMARY KEY(operation_id,sequence));
 CREATE TABLE data_sqlite_epoch_access(id TEXT PRIMARY KEY CHECK(length(id)=64), plan_id TEXT NOT NULL REFERENCES data_sqlite_change_plans(id), binding_id TEXT NOT NULL REFERENCES data_replica_bindings(id), epoch_id TEXT NOT NULL, receipt_id TEXT NOT NULL REFERENCES data_credential_records(id), canonical BLOB NOT NULL CHECK(length(canonical)<=8192));
 CREATE TABLE data_sqlite_epoch_activations(epoch_id TEXT PRIMARY KEY REFERENCES data_sqlite_epochs(epoch_id), binding_id TEXT NOT NULL REFERENCES data_replica_bindings(id), version INTEGER NOT NULL, access_id TEXT NOT NULL REFERENCES data_sqlite_epoch_access(id), canonical BLOB NOT NULL CHECK(length(canonical)<=65536), FOREIGN KEY(binding_id,version) REFERENCES data_replica_commits(binding_id,version));
@@ -167,7 +173,7 @@ const sqliteChangeConsumerSQL = `SELECT 1 FROM data_sqlite_change_attempts a JOI
 const sqliteChangeCompletionSQL = `SELECT 1 FROM data_sqlite_change_attempts a JOIN data_sqlite_change_completions done ON done.attempt_operation_id=a.operation_id JOIN data_sqlite_preparations p ON p.id=a.preparation_id JOIN data_sqlite_point_consumers c ON c.preparation_id=p.id JOIN operations o ON o.id=done.completing_operation_id JOIN operation_outcomes result ON result.operation_id=o.id
  WHERE a.preparation_id=NEW.preparation_id AND NEW.operation_id=a.operation_id AND p.fence_id=NEW.fence_id AND c.operation_id=a.operation_id AND c.kind='reviewed_mutation' AND o.state='succeeded' AND json_extract(result.canonical,'$.receipt.attempt_operation_id')=a.operation_id AND json_extract(result.canonical,'$.receipt.operation_id')=o.id AND json_extract(result.canonical,'$.receipt.outcome')=done.outcome`
 
-var sqliteChangeTables = []string{"data_sqlite_change_reviews", "data_sqlite_change_plans", "data_sqlite_change_inputs", "data_sqlite_change_attempts", "data_sqlite_epochs", "data_sqlite_change_proofs", "data_sqlite_change_events", "data_sqlite_epoch_access", "data_sqlite_epoch_activations", "data_sqlite_change_completions", "data_sqlite_change_resolutions", "data_sqlite_change_settlements", "data_sqlite_change_completion_authorizations", "data_sqlite_change_constructions", "data_sqlite_change_construction_disposals"}
+var sqliteChangeTables = []string{"data_sqlite_change_reviews", "data_sqlite_change_plans", "data_sqlite_change_inputs", "data_sqlite_change_attempts", "data_sqlite_epochs", "data_sqlite_change_proofs", "data_sqlite_change_events", "data_sqlite_epoch_access", "data_sqlite_epoch_activations", "data_sqlite_change_completions", "data_sqlite_change_resolutions", "data_sqlite_change_settlements", "data_sqlite_change_completion_authorizations", "data_sqlite_change_constructions", "data_sqlite_change_construction_disposals", "data_sqlite_change_capacity_checks"}
 
 const sqliteChangeExclusionSQL = `
 CREATE UNIQUE INDEX data_sqlite_change_unresolved_source ON operations(recovery_of) WHERE kind='sqlite_change_resolve' AND state NOT IN ('failed','recovery_required','succeeded');

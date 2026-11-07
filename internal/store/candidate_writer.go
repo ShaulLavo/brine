@@ -94,34 +94,45 @@ func candidateSchema(ctx context.Context, tx *sql.Tx, s *Store, id data.AppIncar
 		if binding.IncarnationID != id || binding.Root != declaration.PersistentRoot || binding.MountPath != declaration.MountPath || binding.Filename != declaration.Filename || permit.Replica.Destination.Reference != declaration.BackupDestination || (!allowHeld && permit.FenceState == "held") {
 			return WriterSchema{}, ErrConflict
 		}
-		complete := false
-		for _, c := range desired.SchemaCompatibility {
-			if c.Database == binding.Name {
-				if complete || c.Startup != "preserve" || len(c.Accepts) == 0 {
-					return WriterSchema{}, ErrConflict
-				}
-				complete = true
-				for _, marker := range c.Accepts {
-					if registry[[2]string{string(binding.Name), marker}] == "" {
-						return WriterSchema{}, ErrConflict
-					}
-				}
-			}
-		}
-		if !complete {
+		if !candidateSchemaCompatibility(desired.SchemaCompatibility, binding.Name, registry) {
 			return WriterSchema{}, ErrConflict
 		}
 		receipt, err := readAllocation(ctx, tx, database)
 		if err != nil {
 			return WriterSchema{}, err
 		}
+		if receipt != nil && receipt.IncarnationID != id {
+			return WriterSchema{}, ErrConflict
+		}
 		if receipt != nil {
-			if receipt.IncarnationID != id {
-				return WriterSchema{}, ErrConflict
-			}
 			out.Allocations[database] = *receipt
 		}
 		out.Bindings = append(out.Bindings, binding)
 	}
 	return out, nil
+}
+
+func candidateSchemaCompatibility(sets []data.SQLiteSchemaCompatibility, name data.DatabaseName, registry map[[2]string]string) bool {
+	found := false
+	for _, c := range sets {
+		if c.Database != name {
+			continue
+		}
+		if found || c.Startup != "preserve" || len(c.Accepts) == 0 {
+			return false
+		}
+		found = true
+		if !candidateMarkersRegistered(c.Accepts, name, registry) {
+			return false
+		}
+	}
+	return found
+}
+func candidateMarkersRegistered(markers []string, name data.DatabaseName, registry map[[2]string]string) bool {
+	for _, marker := range markers {
+		if registry[[2]string{string(name), marker}] == "" {
+			return false
+		}
+	}
+	return true
 }

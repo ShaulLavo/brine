@@ -87,7 +87,7 @@ func TestSQLiteChangeDelayedCompletionExtendsRetention(t *testing.T) {
 	r.fx.s.changeClock = func() time.Time { return at }
 	r.physical.observation.NewPrefix.Probe.ObservedAt = at
 	next := r.installCandidate()
-	receipt, err := r.journal.Complete(t.Context(), next, r.physical.observation.NewPrefix.AccessID)
+	receipt, err := r.journal.Complete(t.Context(), next, SQLiteChangeCompletionAccess{EpochAccessID: r.physical.observation.NewPrefix.AccessID, SourceCredentialVersion: 1})
 	if err != nil {
 		t.Fatal("delayed complete", err)
 	}

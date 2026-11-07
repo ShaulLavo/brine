@@ -158,5 +158,9 @@ func currentSQLiteChangeAuthority(pol policy.Policy, m sqliteswap.Manifest, c sq
 	if err != nil {
 		return sqliteprep.Retention{}, err
 	}
-	return sqliteprep.Retention{EvidenceSHA256: sqliteHash(encoded), ObservedAt: verified.UTC(), FreshUntil: verified.UTC().Add(time.Duration(evidence.FreshnessSeconds) * time.Second), RetainUntil: sqliteRetainIndefinitely}, nil
+	freshness := evidence.FreshnessSeconds
+	if freshness > 30*24*3600 {
+		return sqliteprep.Retention{}, ErrConflict
+	}
+	return sqliteprep.Retention{EvidenceSHA256: sqliteHash(encoded), ObservedAt: verified.UTC(), FreshUntil: verified.UTC().Add(time.Duration(freshness) * time.Second), RetainUntil: sqliteRetainIndefinitely}, nil
 }

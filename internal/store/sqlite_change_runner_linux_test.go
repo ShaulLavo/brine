@@ -15,6 +15,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/restore"
 	"github.com/ShaulLavo/brine/internal/sqliteswap"
+	"github.com/ShaulLavo/brine/internal/systemd"
 )
 
 func (r *changeFixture) queued() ops.Operation {
@@ -159,4 +160,59 @@ func (r *changeFixture) claimRunnerIf(ctx context.Context, current ops.Operation
 	r.bindRunner(current)
 	_, err := r.journal.Claim(ctx)
 	return err
+}
+
+type changeTestLauncher struct {
+	id      string
+	failure error
+}
+
+func (l *changeTestLauncher) Launch(_ context.Context, id systemd.OperationID) error {
+	l.id = id.String()
+	return l.failure
+}
+func TestSQLiteChangeKnownLaunchFailureAndLaterClaim(t *testing.T) {
+	r := newChangeFixture(t)
+	input := r.op.SecretRef
+	if err := r.fx.s.FailUnclaimedSQLiteChange(t.Context(), r.op, "local_uncertainty"); err != nil {
+		t.Fatal(err)
+	}
+	prefix := r.physical.observation.NewPrefix
+	if err := r.cap.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.physical.guard.Release(); err != nil {
+		t.Fatal(err)
+	}
+	launcher := &changeTestLauncher{failure: errPrepFault}
+	service := jobs.Service{Store: r.fx.s, Launcher: launcher, Requester: prepRequester}
+	intent := ops.Intent{Kind: ops.SQLiteMigrate, App: r.fx.app, SecretRef: input}
+	if _, err := service.Submit(t.Context(), intent, "known-launch-failure"); err == nil {
+		t.Fatal("launcher failure not reported")
+	}
+	failed := launcher.id
+	status, err := service.Operation(t.Context(), failed, 0)
+	if err != nil || status.Operation.State != ops.Failed || status.Outcome != nil {
+		t.Fatal("known launch failure lost", status, err)
+	}
+	launcher.failure = nil
+	accepted, err := service.Submit(t.Context(), intent, "genuine-launch-retry")
+	if err != nil || accepted.OperationID == failed {
+		t.Fatal("launch failure consumed input", err)
+	}
+	if err = r.fx.s.TransitionOperation(t.Context(), accepted.OperationID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	current, err := r.fx.s.GetOperation(t.Context(), accepted.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.bind(current)
+	r.physical.observation.NewPrefix = prefix
+	if _, err = r.journal.Claim(t.Context()); err != nil {
+		t.Fatal("later genuine claim", err)
+	}
+	if _, err = r.fx.s.ReadSQLiteChangeOutcome(t.Context(), failed); err != nil {
+		t.Fatal("later claim invalidated launch history", err)
+	}
 }

@@ -23,7 +23,7 @@ type sqliteChangeCompletionAuthorization struct {
 	RecoverUntil            time.Time            `json:"recover_until"`
 }
 
-func (j *SQLiteChangeJournal) admitCompletion(ctx context.Context, tx *sql.Tx, state SQLiteChangeState, o SQLiteChangeObservation, next data.ReplicaBinding, accessID string, deadline, now time.Time) (sqliteChangeCompletionAuthorization, error) {
+func (j *SQLiteChangeJournal) admitCompletion(ctx context.Context, tx *sql.Tx, state SQLiteChangeState, o SQLiteChangeObservation, next data.ReplicaBinding, access SQLiteChangeCompletionAccess, deadline, now time.Time) (sqliteChangeCompletionAuthorization, error) {
 	var auth sqliteChangeCompletionAuthorization
 	m := state.Manifest
 	prep, err := readSQLitePreparationCore(ctx, tx, state.Attempt.PreparationID)
@@ -43,9 +43,9 @@ func (j *SQLiteChangeJournal) admitCompletion(ctx context.Context, tx *sql.Tx, s
 	if err != nil {
 		return auth, err
 	}
-	source, err := readSQLiteCredential(ctx, tx, m.Facts.App, c.permit.Replica, c.scope.CredentialVersion)
-	if err != nil || source.Requester != m.Requester.String() || source.TargetHash != "sha256:"+m.Facts.TargetSHA256 || source.PolicyHash != "sha256:"+m.Facts.PolicySHA256 || source.ExpiresAt != nil && !deadline.Before(*source.ExpiresAt) {
-		return auth, errors.Join(ErrConflict, err)
+	source, err := readSQLiteChangeCompletionSource(ctx, tx, state, access.SourceCredentialVersion, c.scope.PolicySHA256, deadline, now)
+	if err != nil {
+		return auth, err
 	}
 	if !now.Before(retention.FreshUntil) || deadline.After(retention.RetainUntil) {
 		return auth, ErrConflict
@@ -53,10 +53,10 @@ func (j *SQLiteChangeJournal) admitCompletion(ctx context.Context, tx *sql.Tx, s
 	if sqliteswap.Classify(o.Layout, o.Locations) != sqliteswap.TargetLive || !o.ConstructionAbsent || o.Durability != SQLiteChangeSynced || o.UnitSHA256 != next.UnitSHA256 {
 		return auth, ErrConflict
 	}
-	if err = j.admitEpoch(ctx, tx, state, next, accessID, now); err != nil {
+	if err = j.admitEpoch(ctx, tx, state, next, access.EpochAccessID, now); err != nil {
 		return auth, err
 	}
-	auth = sqliteChangeCompletionAuthorization{AttemptOperationID: state.Attempt.OperationID, PolicySHA256: c.scope.PolicySHA256, Retention: retention, SourceCredentialID: source.ID, SourceCredentialVersion: source.Version, EpochAccessID: accessID, CompletedAt: now, RecoverUntil: deadline}
+	auth = sqliteChangeCompletionAuthorization{AttemptOperationID: state.Attempt.OperationID, PolicySHA256: c.scope.PolicySHA256, Retention: retention, SourceCredentialID: source.ID, SourceCredentialVersion: source.Version, EpochAccessID: access.EpochAccessID, CompletedAt: now, RecoverUntil: deadline}
 	return auth, nil
 }
 func insertSQLiteChangeCompletionAuthorization(ctx context.Context, tx *sql.Tx, a sqliteChangeCompletionAuthorization) (string, error) {
@@ -83,13 +83,9 @@ func checkSQLiteChangeCompletionAuthorization(ctx context.Context, q dataQuerier
 	if r.RecoverUntil.Before(minimum) {
 		return &IntegrityError{}
 	}
-	var delivered []byte
-	if err = q.QueryRowContext(ctx, "SELECT canonical FROM data_credential_records WHERE id=? AND kind='receipt'", auth.SourceCredentialID).Scan(&delivered); err != nil {
-		return err
-	}
-	var source CredentialRecord
-	if json.Unmarshal(delivered, &source) != nil || source.ID != auth.SourceCredentialID || source.Version != auth.SourceCredentialVersion || source.BindingID != state.Attempt.BindingID || source.EpochID != state.Attempt.SourceEpochID || source.App != state.Manifest.Facts.App || source.Requester != state.Manifest.Requester.String() || source.TargetHash != "sha256:"+state.Manifest.Facts.TargetSHA256 || source.PolicyHash != "sha256:"+state.Manifest.Facts.PolicySHA256 || source.ExpiresAt != nil && !r.RecoverUntil.Before(*source.ExpiresAt) {
-		return &IntegrityError{}
+	source, err := readSQLiteChangeCompletionSource(ctx, q, state, auth.SourceCredentialVersion, auth.PolicySHA256, r.RecoverUntil, r.CompletedAt)
+	if err != nil || source.ID != auth.SourceCredentialID {
+		return errors.Join(&IntegrityError{}, err)
 	}
 	access, record, err := readSQLiteEpochAccess(ctx, q, auth.EpochAccessID)
 	if err != nil || access.PlanID != state.Attempt.PlanID || access.EpochID != state.Attempt.NewEpochID || !epochAccessFresh(access, record, r.CompletedAt) {

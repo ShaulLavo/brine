@@ -202,11 +202,11 @@ func (g *SQLiteChangeGuard) commit(ctx context.Context, tx *sql.Tx, stage sqlite
 	if err != nil {
 		return err
 	}
-	before, after := changeProof(expected, stage), changeProof(observed, stage)
-	after.ObservedAt = before.ObservedAt
-	after.Schema.ObservedAt = before.Schema.ObservedAt
-	if !sqliteSameJSON(before, after) || !expected.Stopped.Matches(observed.Stopped) || !g.live(g.store) {
+	if !sqliteSameJSON(stableSQLiteChangeProof(expected), stableSQLiteChangeProof(observed)) || !expected.Stopped.Matches(observed.Stopped) || !g.live(g.store) {
 		return ErrConflict
+	}
+	if err = g.admitFinalCapacity(ctx, tx, stage, observed); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -287,16 +287,30 @@ func cloneSQLiteChangeParent(parent sqliteswap.Parent) sqliteswap.Parent {
 }
 
 func (g *SQLiteChangeGuard) classifiable(o SQLiteChangeObservation, stage sqliteswap.Stage) bool {
-	if o.Construction != nil && o.Construction.Validate(g.filename) != nil {
+	layout := sqliteswap.Classify(o.Layout, o.Locations)
+	if o.Construction == nil {
+		return layout != sqliteswap.Conflict
+	}
+	c := o.Construction
+	if c.Validate(g.filename) != nil {
 		return false
 	}
-	if sqliteswap.Classify(o.Layout, o.Locations) != sqliteswap.Conflict {
-		return true
-	}
-	eligible := stage == sqliteswap.StageIntent || stage == sqliteswap.AbandonIntent || stage == sqliteswap.Abandoned || stage == sqliteswap.Claimed && g.operation != g.attempt
-	if !eligible || o.Candidate != nil || o.Construction == nil || o.Construction.State == sqliteswap.ConstructionSealed || !sqliteswap.OriginalLiveWithoutStaging(o.Layout, o.Locations) {
+	eligible := stage == sqliteswap.StageIntent || stage == sqliteswap.Staged || stage == sqliteswap.AbandonIntent || stage == sqliteswap.Abandoned || stage == sqliteswap.Claimed && g.operation != g.attempt
+	if !eligible {
 		return false
 	}
-	r := o.Construction.Record
-	return r.OperationID == g.attempt && r.DatabaseID == g.guard.database && r.BudgetSHA256 == changeBudgetHash(g.budget) && r.StagedParent == o.Layout.StagedParent.Directory && r.StagedDirectory.Device == o.Source.Directory.Device && r.StagedDirectory.MountID == o.Source.Directory.MountID
+	if c.State == sqliteswap.ConstructionSealed {
+		return stage == sqliteswap.Staged && layout == sqliteswap.OriginalLive
+	}
+	if o.Candidate != nil || !sqliteswap.OriginalLiveWithoutStaging(o.Layout, o.Locations) {
+		return false
+	}
+	r := c.Record
+	if r.OperationID != g.attempt || r.DatabaseID != g.guard.database || r.BudgetSHA256 != changeBudgetHash(g.budget) || r.StagedParent != o.Layout.StagedParent.Directory || r.StagedDirectory.Device != o.Source.Directory.Device || r.StagedDirectory.MountID != o.Source.Directory.MountID {
+		return false
+	}
+	if c.State == sqliteswap.ConstructionDisposed {
+		return layout == sqliteswap.OriginalLive
+	}
+	return layout == sqliteswap.Conflict
 }

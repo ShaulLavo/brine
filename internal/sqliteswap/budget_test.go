@@ -20,7 +20,7 @@ func TestBudgetClosedCountsAndCheckedSums(t *testing.T) {
 		t.Fatal("wrong reviewed resource bounds", b)
 	}
 	free, err := b.RequiredFreeBytes()
-	if err != nil || free != uint64(b.CandidateBytes+b.JournalBytes+b.ConstructionBytes)+b.FreeFloorBytes {
+	if err != nil || free != 3*(1<<20)+12288+32768+8192 {
 		t.Fatal(free, err)
 	}
 	if _, ok := checkedFileSum(math.MaxInt64, 1); ok {
@@ -66,13 +66,13 @@ func TestColdDirectoryCountsIncludeMissingParents(t *testing.T) {
 		seen[path] = true
 	}
 	b := budgetFixture(t)
-	if uint32(len(seen)) != b.CreatedDirectories {
+	if len(seen) != 7 || b.CreatedDirectories != 7 {
 		t.Fatal("cold creation omitted a parent")
 	}
 	// Input leaf removal precedes the preserved original entering this namespace.
 	afterInputRemoval := len(seen) - 1
 	afterPreserve := afterInputRemoval + 1
-	if uint32(afterPreserve) != b.PeakOwnedDirectories {
+	if afterPreserve != 7 || b.PeakOwnedDirectories != 7 {
 		t.Fatal("cold peak omitted the original or retained an input leaf")
 	}
 }

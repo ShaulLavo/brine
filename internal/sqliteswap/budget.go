@@ -62,7 +62,7 @@ func (b ResourceBudget) Validate() error {
 		return ErrRecord
 	}
 	files, fileOK := checkedFileSum(b.CandidateBytes, b.JournalBytes, b.ConstructionBytes)
-	if !fileOK {
+	if !fileOK || files < 0 || files > 3*MaxResourceBytes {
 		return ErrRecord
 	}
 	_, ok = checkedResourceSum(uint64(files), b.FreeFloorBytes)
@@ -76,7 +76,7 @@ func (b ResourceBudget) RequiredFreeBytes() (uint64, error) {
 		return 0, ErrRecord
 	}
 	files, fileOK := checkedFileSum(b.CandidateBytes, b.JournalBytes, b.ConstructionBytes)
-	if !fileOK {
+	if !fileOK || files < 0 || files > 3*MaxResourceBytes {
 		return 0, ErrRecord
 	}
 	total, ok := checkedResourceSum(uint64(files), b.FreeFloorBytes)

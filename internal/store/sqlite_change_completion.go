@@ -12,13 +12,19 @@ import (
 	"github.com/ShaulLavo/brine/internal/sqliteswap"
 )
 
-func (j *SQLiteChangeJournal) Complete(ctx context.Context, next data.ReplicaBinding, accessID string) (sqliteswap.Receipt, error) {
-	return j.finish(ctx, sqliteswap.Completed, next, accessID)
+// SQLiteChangeCompletionAccess contains selectors, never authorization values.
+type SQLiteChangeCompletionAccess struct {
+	EpochAccessID           string
+	SourceCredentialVersion uint64
+}
+
+func (j *SQLiteChangeJournal) Complete(ctx context.Context, next data.ReplicaBinding, access SQLiteChangeCompletionAccess) (sqliteswap.Receipt, error) {
+	return j.finish(ctx, sqliteswap.Completed, next, access)
 }
 func (j *SQLiteChangeJournal) Abandon(ctx context.Context) (sqliteswap.Receipt, error) {
-	return j.finish(ctx, sqliteswap.Abandoned, data.ReplicaBinding{}, "")
+	return j.finish(ctx, sqliteswap.Abandoned, data.ReplicaBinding{}, SQLiteChangeCompletionAccess{})
 }
-func (j *SQLiteChangeJournal) finish(ctx context.Context, stage sqliteswap.Stage, next data.ReplicaBinding, accessID string) (sqliteswap.Receipt, error) {
+func (j *SQLiteChangeJournal) finish(ctx context.Context, stage sqliteswap.Stage, next data.ReplicaBinding, access SQLiteChangeCompletionAccess) (sqliteswap.Receipt, error) {
 	if !j.held.live(j.store) {
 		return sqliteswap.Receipt{}, ErrConflict
 	}
@@ -36,13 +42,13 @@ func (j *SQLiteChangeJournal) finish(ctx context.Context, stage sqliteswap.Stage
 	if err != nil {
 		return sqliteswap.Receipt{}, err
 	}
-	receipt, err := j.finishTx(ctx, tx, state, o, stage, next, accessID)
+	receipt, err := j.finishTx(ctx, tx, state, o, stage, next, access)
 	if err != nil {
 		return receipt, err
 	}
 	return receipt, j.held.commit(ctx, tx, stage, o)
 }
-func (j *SQLiteChangeJournal) finishTx(ctx context.Context, tx *sql.Tx, state SQLiteChangeState, o SQLiteChangeObservation, stage sqliteswap.Stage, next data.ReplicaBinding, accessID string) (sqliteswap.Receipt, error) {
+func (j *SQLiteChangeJournal) finishTx(ctx context.Context, tx *sql.Tx, state SQLiteChangeState, o SQLiteChangeObservation, stage sqliteswap.Stage, next data.ReplicaBinding, access SQLiteChangeCompletionAccess) (sqliteswap.Receipt, error) {
 	a, m := state.Attempt, state.Manifest
 	op, _, err := readSQLiteChangeOperation(ctx, tx, j.held.operation)
 	if err != nil {
@@ -56,7 +62,7 @@ func (j *SQLiteChangeJournal) finishTx(ctx context.Context, tx *sql.Tx, state SQ
 		if deadline.After(recoverUntil) {
 			recoverUntil = deadline
 		}
-		auth, err := j.admitCompletion(ctx, tx, state, o, next, accessID, recoverUntil, now)
+		auth, err := j.admitCompletion(ctx, tx, state, o, next, access, recoverUntil, now)
 		if err != nil {
 			return sqliteswap.Receipt{}, err
 		}
@@ -84,7 +90,7 @@ func (j *SQLiteChangeJournal) finishTx(ctx context.Context, tx *sql.Tx, state SQ
 		return receipt, err
 	}
 	if stage == sqliteswap.Completed {
-		if err = j.activateEpoch(ctx, tx, state, o, next, accessID); err != nil {
+		if err = j.activateEpoch(ctx, tx, state, o, next, access.EpochAccessID); err != nil {
 			return receipt, err
 		}
 	}

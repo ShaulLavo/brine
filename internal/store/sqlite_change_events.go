@@ -188,7 +188,7 @@ func readSQLiteChangeEventProof(ctx context.Context, q dataQuerier, state *SQLit
 	}
 	if proof.Construction != nil {
 		view := *state
-		view.Events = state.Events[:int(e.Sequence())-1]
+		view.Events = state.Events[:e.Sequence()-1]
 		observed := SQLiteChangeObservation{Construction: proof.Construction, Candidate: proof.Candidate}
 		if err = qualifySQLiteConstruction(ctx, q, view, observed, e.Stage(), true); err != nil {
 			return err

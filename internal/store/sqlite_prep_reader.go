@@ -129,8 +129,8 @@ func readSQLitePreparedSource(ctx context.Context, tx *sql.Tx, app, database, id
 	return out, err
 }
 
-// readSQLiteRetainedReplica requires the active incarnation's current binding
-// to be the retained source's binding, epoch, destination and prefix.
+// readSQLiteRetainedReplica joins the recorded source epoch and config, even
+// after activation moves the current pointer to a later epoch.
 func readSQLiteRetainedReplica(ctx context.Context, tx *sql.Tx, scope sqliteprep.Scope) (data.ReplicaBinding, error) {
 	if err := checkSQLiteTaskDatabase(ctx, tx, scope.App, scope.DatabaseID); err != nil {
 		if retiredErr := readSQLiteRetiredScope(ctx, tx, scope); retiredErr != nil {

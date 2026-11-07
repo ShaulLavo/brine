@@ -184,3 +184,49 @@ func TestSQLiteChangeConstructionNoResurrection(t *testing.T) {
 		t.Fatal("disposed ownership resurrected")
 	}
 }
+
+func TestSQLiteChangeConstructionBudgetCannotBeReused(t *testing.T) {
+	r := newChangeFixture(t)
+	if _, err := r.journal.Claim(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	original := r.beginConstruction()
+	if _, err := r.journal.RecordConstruction(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.disposeConstruction()
+	replacement := cloneSQLiteChangeObservation(SQLiteChangeObservation{Construction: &original}).Construction
+	replacement.Record.StagedDirectory.Inode += 100
+	replacement.StagedDirectory = replacement.Record.StagedDirectory
+	replacement.Record.InputDirectory.Inode += 100
+	replacement.InputDirectory = replacement.Record.InputDirectory
+	for i := range replacement.Record.Members {
+		replacement.Record.Members[i].Inode += 100
+		replacement.Members[i].Member = replacement.Record.Members[i]
+	}
+	raw, err := sqliteswap.EncodeConstructionRecord(replacement.Record, r.fx.reserved.Database.Filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement.RecordSHA256 = sqliteHash(raw)
+	r.physical.observation.Construction = replacement
+	r.physical.observation.Locations.Staged = sqliteswap.LocationObservation{}
+	if _, err = r.journal.RecordConstruction(t.Context()); err == nil {
+		t.Fatal("second construction spent the cumulative namespace budget again")
+	}
+}
+
+func TestSQLiteChangeConstructionCannotSupplyClaimObservation(t *testing.T) {
+	r := newChangeFixture(t)
+	if _, err := r.journal.Claim(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.beginConstruction()
+	r.physical.observation.Locations.Staged = sqliteswap.ObserveAbsent(r.physical.observation.Layout.StagedParent)
+	if _, err := r.cap.check(t.Context(), sqliteswap.Claimed); err == nil {
+		t.Fatal("construction value supplied claim authority")
+	}
+	if _, err := r.journal.RecordConstruction(t.Context()); err == nil {
+		t.Fatal("present construction also classified absent")
+	}
+}

@@ -101,36 +101,8 @@ func (s *Store) CreateOperation(ctx context.Context, intent ops.Intent, requeste
 		return Operation{}, false, err
 	}
 	if intent.Kind == ops.Resolve {
-		payload, _ := json.Marshal(ops.ResolutionPayload{OperationID: intent.RecoveryOf})
-		if _, err = appendEvent(ctx, tx, id, Event{Kind: "resolution", Payload: payload}); err != nil {
+		if err = adoptResolutionHistory(ctx, tx, id, intent.RecoveryOf); err != nil {
 			return Operation{}, false, err
-		}
-		rows, e := tx.QueryContext(ctx, "SELECT kind,state,payload FROM events WHERE operation_id=? AND kind IN ('step','secret_version') ORDER BY seq", intent.RecoveryOf)
-		if e != nil {
-			return Operation{}, false, e
-		}
-		var adopted []Event
-		for rows.Next() {
-			var event Event
-			if e = rows.Scan(&event.Kind, &event.State, &event.Payload); e != nil {
-				rows.Close()
-				return Operation{}, false, e
-			}
-			adopted = append(adopted, event)
-			if len(adopted) > 4096 {
-				rows.Close()
-				return Operation{}, false, ErrInvalid
-			}
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return Operation{}, false, e
-		}
-		for _, event := range adopted {
-			if _, e = appendEvent(ctx, tx, id, event); e != nil {
-				return Operation{}, false, e
-			}
 		}
 	}
 	return op, false, tx.Commit()
@@ -346,4 +318,37 @@ func (s *Store) FindDeploymentOperation(ctx context.Context, requester string, k
 		}
 	}
 	return id, rows.Err()
+}
+
+func adoptResolutionHistory(ctx context.Context, tx *sql.Tx, id, original string) error {
+	var err error
+	payload, _ := json.Marshal(ops.ResolutionPayload{OperationID: original})
+	if _, err = appendEvent(ctx, tx, id, Event{Kind: "resolution", Payload: payload}); err != nil {
+		return err
+	}
+	rows, e := tx.QueryContext(ctx, "SELECT kind,state,payload FROM events WHERE operation_id=? AND kind IN ('step','secret_version') ORDER BY seq", original)
+	if e != nil {
+		return e
+	}
+	var adopted []Event
+	for rows.Next() {
+		var event Event
+		if e = rows.Scan(&event.Kind, &event.State, &event.Payload); e != nil {
+			return errors.Join(e, rows.Close())
+		}
+		adopted = append(adopted, event)
+		if len(adopted) > 4096 {
+			return errors.Join(ErrInvalid, rows.Close())
+		}
+	}
+	e = errors.Join(rows.Err(), rows.Close())
+	if e != nil {
+		return e
+	}
+	for _, event := range adopted {
+		if _, e = appendEvent(ctx, tx, id, event); e != nil {
+			return e
+		}
+	}
+	return nil
 }

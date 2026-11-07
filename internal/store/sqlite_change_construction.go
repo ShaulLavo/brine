@@ -58,7 +58,11 @@ func (j *SQLiteChangeJournal) recordConstruction(ctx context.Context, disposed b
 	if err != nil {
 		return "", err
 	}
-	return id, g.commit(ctx, tx, sqliteswap.StageIntent, o)
+	commitStage := sqliteswap.StageIntent
+	if disposed || state.Events[len(state.Events)-1].Stage() == sqliteswap.AbandonIntent {
+		commitStage = sqliteswap.AbandonIntent
+	}
+	return id, g.commit(ctx, tx, commitStage, o)
 }
 func joinSQLiteConstruction(state SQLiteChangeState, o sqliteswap.ConstructionObservation, filename data.DatabaseFilename) error {
 	if state.Completion != nil || state.Candidate != nil {
@@ -110,7 +114,7 @@ func insertSQLiteConstruction(ctx context.Context, tx *sql.Tx, state SQLiteChang
 		return "", errors.Join(ErrConflict, err)
 	}
 	var count int
-	err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_sqlite_change_constructions c WHERE c.operation_id=? AND c.sha256<>? AND NOT EXISTS(SELECT 1 FROM data_sqlite_change_construction_disposals d WHERE d.operation_id=c.operation_id AND d.construction_sha256=c.sha256)", state.Attempt.OperationID, sha).Scan(&count)
+	err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_sqlite_change_constructions c WHERE c.operation_id=? AND c.sha256<>?", state.Attempt.OperationID, sha).Scan(&count)
 	if err != nil || count != 0 {
 		return "", errors.Join(ErrConflict, err)
 	}

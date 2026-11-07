@@ -109,7 +109,7 @@ func TestSQLiteChangeEpochActivationAndOverlay(t *testing.T) {
 	if err = r.fx.s.CommitReplicaBinding(t.Context(), next); err == nil {
 		t.Fatal("legacy commit changed epoch")
 	}
-	receipt, err := r.journal.Complete(t.Context(), next, r.physical.observation.NewPrefix.AccessID)
+	receipt, err := r.journal.Complete(t.Context(), next, SQLiteChangeCompletionAccess{EpochAccessID: r.physical.observation.NewPrefix.AccessID, SourceCredentialVersion: 1})
 	if err != nil {
 		t.Fatal("forward completion", err)
 	}
@@ -129,11 +129,35 @@ func TestSQLiteChangeEpochActivationAndOverlay(t *testing.T) {
 	if err != nil || readback == nil {
 		t.Fatal("lost completion readback", err)
 	}
-	if _, err = r.journal.Complete(t.Context(), next, r.physical.observation.NewPrefix.AccessID); err == nil {
+	if _, err = r.journal.Complete(t.Context(), next, SQLiteChangeCompletionAccess{EpochAccessID: r.physical.observation.NewPrefix.AccessID, SourceCredentialVersion: 1}); err == nil {
 		t.Fatal("second activation accepted")
 	}
 	credential, err := r.fx.s.CredentialReceipt(t.Context(), next.BindingID, next.CredentialVersion)
 	if err != nil || credential.EpochID != next.EpochID || credential.ChangeReviewID != r.planID {
 		t.Fatal("qualified delivery", err)
+	}
+}
+
+func TestSQLiteChangeEpochMovedPredecessorRefuses(t *testing.T) {
+	r := newChangeFixture(t)
+	if _, err := r.journal.Claim(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	next := r.installCandidate()
+	if _, err := r.fx.s.db.ExecContext(t.Context(), "DROP TRIGGER data_sqlite_epochs_no_update; UPDATE data_sqlite_epochs SET predecessor=? WHERE epoch_id=?", prepID("e"), r.manifest.NewEpoch); err != nil {
+		t.Fatal(err)
+	}
+	state, err := r.fx.s.ReadSQLiteChangeAttempt(t.Context(), r.op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = r.journal.admitEpoch(t.Context(), r.fx.s.db, state, next, r.physical.observation.NewPrefix.AccessID, r.fx.s.changeNow()); err == nil {
+		t.Fatal("moved predecessor passed admission")
+	}
+	if _, err = r.journal.Complete(t.Context(), next, SQLiteChangeCompletionAccess{EpochAccessID: r.physical.observation.NewPrefix.AccessID, SourceCredentialVersion: 1}); err == nil {
+		t.Fatal("moved predecessor activated")
+	}
+	if r.fx.count("SELECT count(*) FROM data_sqlite_change_completions") != 0 {
+		t.Fatal("predecessor refusal settled")
 	}
 }
