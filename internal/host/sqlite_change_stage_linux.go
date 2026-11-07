@@ -107,9 +107,6 @@ func (s *sqliteChangeSource) stageMigrationLocked(ctx context.Context, m data.Ad
 	if err = private.construction.cleanup(); err != nil {
 		return err
 	}
-	if err = s.removeEmptyLeaf(s.inputPath()); err != nil {
-		return err
-	}
 	if !result.ChildDrained || result.Code != "staged" || result.Schema.State != data.VerifiedSchema || result.Schema.Marker != m.Destination.Marker || result.Schema.CatalogSHA256 != m.Destination.CatalogSHA256 {
 		return errors.Join(errSQLiteSwap, construction.cleanup())
 	}
@@ -143,7 +140,15 @@ func (s *sqliteChangeSource) stageMigrationLocked(ctx context.Context, m data.Ad
 	if err = s.sourceHandles(); err != nil {
 		return err
 	}
-	return s.retainCandidate(ctx, dir, candidate, result.Schema)
+	if err = s.retainCandidate(ctx, dir, candidate, result.Schema); err != nil {
+		return err
+	}
+	s.synced = ""
+	if err = s.removeEmptyLeaf(s.inputPath()); err != nil {
+		return err
+	}
+	s.synced = sqliteswap.OriginalLive
+	return nil
 }
 func (s *sqliteChangeSource) reserveStage(_ *os.File) error {
 	observed, err := s.observeBudget()

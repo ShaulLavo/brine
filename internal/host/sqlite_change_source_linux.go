@@ -259,16 +259,21 @@ func (s *sqliteChangeSource) constructionAbsent() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	entries, err := sqliteSwapNames(op, 3)
+	entries, err := sqliteSwapNames(op, 4)
 	if err != nil {
 		return false, err
 	}
+	metadataPresent := false
 	for _, name := range entries {
-		if name != "staged" && name != "preserved" {
-			return false, nil
+		switch name {
+		case "staged", "preserved":
+		case "input", sqliteChangeConstructionName:
+			metadataPresent = true
+		default:
+			return false, errSQLiteSwap
 		}
 	}
-	return true, nil
+	return !metadataPresent, nil
 }
 
 func (s *sqliteChangeSource) Close() error {
