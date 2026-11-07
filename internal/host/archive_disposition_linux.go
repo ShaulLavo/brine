@@ -276,10 +276,10 @@ func (h archiveHost) archiveRouteState(ctx context.Context, p archive.Plan) (bef
 	if err != nil {
 		return before, err
 	}
-	before.Sites, err = selectCommittedCaddySites(committed, before.Files)
-	if err != nil {
+	if _, err = selectCommittedCaddySites(committed, before.Files); err != nil {
 		return before, err
 	}
+	before.Sites = committed.Sites
 	if before.Files[release.CaddyFile.Name] != release.CaddyFile.Hash {
 		return before, archive.ErrRefused
 	}
