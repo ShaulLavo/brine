@@ -14,22 +14,25 @@ import (
 )
 
 type sqliteChangeProof struct {
-	LiveParent         sqliteswap.Parent            `json:"live_parent"`
-	StagedParent       sqliteswap.Parent            `json:"staged_parent"`
-	PreservedParent    sqliteswap.Parent            `json:"preserved_parent"`
-	Stage              sqliteswap.Stage             `json:"stage"`
-	Layout             sqliteswap.LayoutState       `json:"layout"`
-	Source             sqliteswap.BundleSeal        `json:"source"`
-	Candidate          *sqliteswap.CandidateSeal    `json:"candidate"`
-	Schema             data.SQLiteSchemaObservation `json:"schema"`
-	Durability         SQLiteChangeDurability       `json:"durability"`
-	ConstructionAbsent bool                         `json:"construction_absent"`
-	UnitSHA256         string                       `json:"unit_sha256"`
-	ObservedAt         time.Time                    `json:"observed_at"`
+	Construction       *sqliteswap.ConstructionObservation `json:"construction,omitempty"`
+	Budget             *SQLiteChangeBudgetObservation      `json:"budget,omitempty"`
+	NewPrefix          *SQLiteChangePrefixObservation      `json:"new_prefix,omitempty"`
+	LiveParent         sqliteswap.Parent                   `json:"live_parent"`
+	StagedParent       sqliteswap.Parent                   `json:"staged_parent"`
+	PreservedParent    sqliteswap.Parent                   `json:"preserved_parent"`
+	Stage              sqliteswap.Stage                    `json:"stage"`
+	Layout             sqliteswap.LayoutState              `json:"layout"`
+	Source             sqliteswap.BundleSeal               `json:"source"`
+	Candidate          *sqliteswap.CandidateSeal           `json:"candidate"`
+	Schema             data.SQLiteSchemaObservation        `json:"schema"`
+	Durability         SQLiteChangeDurability              `json:"durability"`
+	ConstructionAbsent bool                                `json:"construction_absent"`
+	UnitSHA256         string                              `json:"unit_sha256"`
+	ObservedAt         time.Time                           `json:"observed_at"`
 }
 
 func changeProof(o SQLiteChangeObservation, stage sqliteswap.Stage) sqliteChangeProof {
-	return sqliteChangeProof{LiveParent: o.Layout.LiveParent, StagedParent: o.Layout.StagedParent, PreservedParent: o.Layout.PreservedParent, Stage: stage, Layout: sqliteswap.Classify(o.Layout, o.Locations), Source: o.Source, Candidate: o.Candidate, Schema: o.CandidateSchema, Durability: o.Durability, ConstructionAbsent: o.ConstructionAbsent, UnitSHA256: o.UnitSHA256, ObservedAt: o.ObservedAt}
+	return sqliteChangeProof{Construction: o.Construction, Budget: o.Budget, NewPrefix: o.NewPrefix, LiveParent: o.Layout.LiveParent, StagedParent: o.Layout.StagedParent, PreservedParent: o.Layout.PreservedParent, Stage: stage, Layout: sqliteswap.Classify(o.Layout, o.Locations), Source: o.Source, Candidate: o.Candidate, Schema: o.CandidateSchema, Durability: o.Durability, ConstructionAbsent: o.ConstructionAbsent, UnitSHA256: o.UnitSHA256, ObservedAt: o.ObservedAt}
 }
 func (j *SQLiteChangeJournal) Intent(ctx context.Context, intent sqliteswap.Stage) (sqliteswap.Event, error) {
 	return j.append(ctx, intent, true)
@@ -54,7 +57,7 @@ func (j *SQLiteChangeJournal) append(ctx context.Context, stage sqliteswap.Stage
 		return sqliteswap.Event{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	state, err := j.appendable(ctx, tx)
+	state, err := j.appendable(ctx, tx, stage)
 	if err != nil {
 		return sqliteswap.Event{}, err
 	}
@@ -66,9 +69,12 @@ func (j *SQLiteChangeJournal) append(ctx context.Context, stage sqliteswap.Stage
 	last := state.Events[len(state.Events)-1]
 	var e sqliteswap.Event
 	if intent && stage != sqliteswap.AbandonIntent {
-		e, err = sqliteswap.RecordIntent(state.Attempt, last, stage, sqliteNow())
+		if err = validateSQLiteChangeIntent(state, o, stage); err != nil {
+			return e, err
+		}
+		e, err = sqliteswap.RecordIntent(state.Attempt, last, stage, j.store.changeNow())
 	} else {
-		e, err = settleSQLiteChangeEvent(ctx, tx, state, o, stage)
+		e, err = settleSQLiteChangeEvent(ctx, tx, state, o, stage, j.store.changeNow())
 	}
 	if err != nil {
 		return e, err
@@ -78,7 +84,7 @@ func (j *SQLiteChangeJournal) append(ctx context.Context, stage sqliteswap.Stage
 	}
 	return e, j.held.commit(ctx, tx, stage, o)
 }
-func (j *SQLiteChangeJournal) appendable(ctx context.Context, q dataQuerier) (SQLiteChangeState, error) {
+func (j *SQLiteChangeJournal) appendable(ctx context.Context, q dataQuerier, stage sqliteswap.Stage) (SQLiteChangeState, error) {
 	state, err := readSQLiteChangeAttempt(ctx, q, j.held.attempt)
 	if err != nil || state.Completion != nil {
 		return state, errors.Join(ErrConflict, err)
@@ -88,6 +94,9 @@ func (j *SQLiteChangeJournal) appendable(ctx context.Context, q dataQuerier) (SQ
 		return state, errors.Join(ErrConflict, err)
 	}
 	if op.ID != state.Attempt.OperationID {
+		if (in.Disposition == sqliteswap.Abandon) != sqliteChangeAbandonStage(stage) {
+			return state, ErrConflict
+		}
 		if err = checkSQLiteChangeResolver(ctx, q, op, in, state.Attempt.OperationID); err != nil {
 			return state, err
 		}
@@ -98,11 +107,15 @@ func (j *SQLiteChangeJournal) appendable(ctx context.Context, q dataQuerier) (SQ
 	}
 	return state, nil
 }
-func settleSQLiteChangeEvent(ctx context.Context, tx *sql.Tx, state SQLiteChangeState, o SQLiteChangeObservation, stage sqliteswap.Stage) (sqliteswap.Event, error) {
+func settleSQLiteChangeEvent(ctx context.Context, tx *sql.Tx, state SQLiteChangeState, o SQLiteChangeObservation, stage sqliteswap.Stage, now time.Time) (sqliteswap.Event, error) {
 	if stage == sqliteswap.Staged && (o.Candidate == nil || !o.Locations.Staged.IsCandidate(o.Layout.StagedParent, *o.Candidate)) {
 		return sqliteswap.Event{}, ErrConflict
 	}
+	if err := qualifySQLiteConstruction(ctx, tx, state, o, stage, false); err != nil {
+		return sqliteswap.Event{}, err
+	}
 	proof := changeProof(o, stage)
+	proof.Layout = constructionEffectiveLayout(o)
 	if err := validateSQLiteChangeProof(state, proof); err != nil {
 		return sqliteswap.Event{}, err
 	}
@@ -116,12 +129,15 @@ func settleSQLiteChangeEvent(ctx context.Context, tx *sql.Tx, state SQLiteChange
 	}
 	last := state.Events[len(state.Events)-1]
 	if stage == sqliteswap.AbandonIntent {
-		return sqliteswap.RecordAbandon(state.Attempt, last, proof.Layout, sha, sqliteNow())
+		return sqliteswap.RecordAbandon(state.Attempt, last, proof.Layout, sha, now)
 	}
-	return sqliteswap.Settle(state.Attempt, last, stage, sha, proof.Layout, sqliteNow())
+	return sqliteswap.Settle(state.Attempt, last, stage, sha, proof.Layout, now)
 }
 func validateSQLiteChangeProof(state SQLiteChangeState, p sqliteChangeProof) error {
 	if p.Source != state.Source || p.Layout == sqliteswap.Conflict || p.Source.Validate() != nil || p.ObservedAt.IsZero() {
+		return ErrConflict
+	}
+	if state.Candidate != nil && p.Candidate != nil && *state.Candidate != *p.Candidate {
 		return ErrConflict
 	}
 	if p.Stage == sqliteswap.AbandonIntent {
@@ -166,6 +182,18 @@ func readSQLiteChangeEventProof(ctx context.Context, q dataQuerier, state *SQLit
 	if len(raw) > 65536 || json.Unmarshal(raw, &proof) != nil || sqliteHash(raw) != e.ProofSHA256() || proof.Stage != e.Stage() || proof.Layout != e.Layout() || validateSQLiteChangeProof(*state, proof) != nil {
 		return &IntegrityError{}
 	}
+	canonical, err := json.Marshal(proof)
+	if err != nil || string(canonical) != string(raw) {
+		return &IntegrityError{}
+	}
+	if proof.Construction != nil {
+		view := *state
+		view.Events = state.Events[:int(e.Sequence())-1]
+		observed := SQLiteChangeObservation{Construction: proof.Construction, Candidate: proof.Candidate}
+		if err = qualifySQLiteConstruction(ctx, q, view, observed, e.Stage(), true); err != nil {
+			return err
+		}
+	}
 	if proof.Stage == sqliteswap.Staged {
 		state.Candidate = proof.Candidate
 	}
@@ -173,24 +201,60 @@ func readSQLiteChangeEventProof(ctx context.Context, q dataQuerier, state *SQLit
 }
 
 func (j *SQLiteChangeJournal) checkForward(ctx context.Context, tx *sql.Tx, state SQLiteChangeState, o SQLiteChangeObservation, stage sqliteswap.Stage) error {
-	now := sqliteNow()
+	now := j.store.changeNow()
 	prep, err := readSQLitePreparationCore(ctx, tx, state.Attempt.PreparationID)
 	if err != nil || prep.point == nil || !prep.point.Stopped.Matches(o.Stopped) {
 		return errors.Join(ErrConflict, err)
 	}
 	c, err := readSQLiteCurrent(ctx, tx, sqliteprep.Input{App: state.Manifest.Facts.App, DatabaseID: state.Manifest.Facts.DatabaseID}, now)
-	if err != nil || c.authorization != nil {
-		return errors.Join(ErrConflict, err, c.authorization)
+	if err != nil {
+		return err
 	}
 	facts, _, err := projectSQLiteChangeFacts(ctx, tx, c, prep, now)
+	facts.Facts.PolicySHA256 = state.Manifest.Facts.PolicySHA256
 	if err != nil || facts.Facts != state.Manifest.Facts {
 		return errors.Join(ErrConflict, err)
 	}
-	if err = validateSQLiteChangeAuthority(j.held.policy, state.Manifest, c, now); err != nil {
+	if _, err = currentSQLiteChangeAuthority(j.held.policy, state.Manifest, c, now); err != nil {
+		return err
+	}
+	if err = admitSQLiteChangeBudget(state.Manifest, o, stage); err != nil {
 		return err
 	}
 	if stage == sqliteswap.PreserveIntent {
 		return checkSQLiteChangePrefix(ctx, tx, state.Manifest, o.NewPrefix, now)
+	}
+	return nil
+}
+
+func sqliteChangeAbandonStage(stage sqliteswap.Stage) bool {
+	return stage == sqliteswap.AbandonIntent || stage == sqliteswap.RevertIntent || stage == sqliteswap.Reverted || stage == sqliteswap.Abandoned
+}
+
+func validateSQLiteChangeIntent(state SQLiteChangeState, o SQLiteChangeObservation, stage sqliteswap.Stage) error {
+	layout := sqliteswap.Classify(o.Layout, o.Locations)
+	if o.Source != state.Source || state.Candidate != nil && !sameChangeCandidate(state.Candidate, o.Candidate) {
+		return ErrConflict
+	}
+	switch stage {
+	case sqliteswap.StageIntent:
+		if layout != sqliteswap.OriginalLive || o.Candidate != nil {
+			return ErrConflict
+		}
+	case sqliteswap.PreserveIntent:
+		if layout != sqliteswap.OriginalLive || o.Candidate == nil || !o.Locations.Staged.IsCandidate(o.Layout.StagedParent, *o.Candidate) {
+			return ErrConflict
+		}
+	case sqliteswap.PromoteIntent, sqliteswap.RevertIntent:
+		if layout != sqliteswap.OriginalPreserved {
+			return ErrConflict
+		}
+	case sqliteswap.UnitsIntent:
+		if layout != sqliteswap.TargetLive {
+			return ErrConflict
+		}
+	default:
+		return ErrConflict
 	}
 	return nil
 }

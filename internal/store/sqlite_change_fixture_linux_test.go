@@ -108,7 +108,11 @@ no_object_expiration=true
 		t.Fatal("facts", err)
 	}
 	requester, _ := datainit.ParseRequester(prepRequester)
-	review := sqliteswap.Review{Artifact: []byte("CREATE TABLE notes(id INTEGER);"), Migration: data.AdditiveMigration{Database: "main", Source: desired.SchemaDefinitions[0], Destination: dest, Statements: []string{"CREATE TABLE notes ( id INTEGER )"}, Classes: []data.StatementClass{data.CreateTable}, Catalog: []data.CatalogRow{}}}
+	budget, err := sqliteswap.NewResourceBudget(sqliteswap.ResourceLimits{SourceBytes: 12288, InputDBBytes: 8192, InputWALBytes: 4096, PrivateSHMBytes: 1 << 20, CandidateBytes: 1 << 20, JournalBytes: 1 << 20, ConstructionBytes: 12288 + (1 << 20) + 8192, MemoryBytes: 64 << 20, FreeFloorBytes: r.pol.MinimumFreeDiskBytes()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := sqliteswap.Review{BudgetSHA256: changeBudgetHash(budget), Artifact: []byte("CREATE TABLE notes(id INTEGER);"), Migration: data.AdditiveMigration{Database: "main", Source: desired.SchemaDefinitions[0], Destination: dest, Statements: []string{"CREATE TABLE notes ( id INTEGER )"}, Classes: []data.StatementClass{data.CreateTable}, Catalog: []data.CatalogRow{}}}
 	reviewed, err := sqliteswap.EncodeReview(review)
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +125,7 @@ no_object_expiration=true
 		t.Fatal(err)
 	}
 	declaration, _ := sqliteswap.CanonicalSHA256(desired.SchemaCompatibility)
-	r.manifest = sqliteswap.Manifest{Purpose: sqliteswap.MigrateSchema, Requester: requester, Facts: facts.Facts, Safety: facts.Safety, Review: sqliteswap.ReviewRef{SHA256: hex.EncodeToString(sum[:]), Size: len(reviewed)}, Source: review.Migration.Source, Destination: dest, Compatible: []sqliteswap.ReleaseRef{{ReleaseID: facts.Facts.ReleaseID, DeclarationSHA256: declaration}}, Bounds: bounds, NewEpoch: data.ReplicaEpochID(epoch), NewPrefix: prefix, RetentionSHA256: facts.Scope.Retention.EvidenceSHA256, IssuedAt: time.Now().UTC(), ExpiresAt: facts.Safety.ExpiresAt}
+	r.manifest = sqliteswap.Manifest{Budget: budget, Purpose: sqliteswap.MigrateSchema, Requester: requester, Facts: facts.Facts, Safety: facts.Safety, Review: sqliteswap.ReviewRef{SHA256: hex.EncodeToString(sum[:]), Size: len(reviewed)}, Source: review.Migration.Source, Destination: dest, Compatible: []sqliteswap.ReleaseRef{{ReleaseID: facts.Facts.ReleaseID, DeclarationSHA256: declaration}}, Bounds: bounds, NewEpoch: data.ReplicaEpochID(epoch), NewPrefix: prefix, RetentionSHA256: facts.Scope.Retention.EvidenceSHA256, IssuedAt: time.Now().UTC(), ExpiresAt: facts.Safety.ExpiresAt}
 	r.planID, err = fx.s.SaveSQLiteChangePlan(t.Context(), r.manifest, review)
 	if err != nil {
 		t.Fatal("save plan", err)
@@ -197,7 +201,7 @@ func (r *changeFixture) bind(op ops.Operation) {
 	staged := sqliteswap.Parent{Absence: &sqliteswap.ParentAbsence{Ancestor: ancestor, OperationID: attempt, DatabaseID: r.manifest.Facts.DatabaseID, Branch: sqliteswap.StagingBranch, From: sqliteswap.MissingChanges}}
 	preserved := sqliteswap.Parent{Absence: &sqliteswap.ParentAbsence{Ancestor: ancestor, OperationID: attempt, DatabaseID: r.manifest.Facts.DatabaseID, Branch: sqliteswap.PreservingBranch, From: sqliteswap.MissingChanges}}
 	layout := sqliteswap.Layout{OperationID: attempt, DatabaseID: r.manifest.Facts.DatabaseID, Source: source, LiveParent: sqliteswap.Parent{Directory: live}, StagedParent: staged, PreservedParent: preserved}
-	r.physical = &changeSource{now: r.fx.s.changeNow, hold: hold, guard: g, observation: SQLiteChangeObservation{Stopped: r.fx.bundle, Source: source, Layout: layout, Locations: sqliteswap.LayoutObservation{Live: sqliteswap.ObserveBundle(layout.LiveParent, source), Staged: sqliteswap.ObserveAbsent(staged), Preserved: sqliteswap.ObserveAbsent(preserved)}, Host: sqliteprep.Observation{Replica: sqliteprep.Stopped, WritersStopped: true, JobsAbsent: true, Owned: true, Schema: data.SQLiteSchemaObservation{DatabaseID: r.manifest.Facts.DatabaseID, State: data.VerifiedSchema, Marker: r.manifest.Source.Marker, CatalogSHA256: r.manifest.Source.CatalogSHA256, ObservedAt: time.Now().UTC()}}}}
+	r.physical = &changeSource{now: r.fx.s.changeNow, hold: hold, guard: g, observation: SQLiteChangeObservation{Budget: &SQLiteChangeBudgetObservation{Device: r.fx.location.Device, MountID: r.fx.location.MountID, Budget: r.manifest.Budget, FreeBytes: 4 << 30, FreeInodes: 1000, AvailableMemoryBytes: 1 << 30}, Stopped: r.fx.bundle, Source: source, Layout: layout, Locations: sqliteswap.LayoutObservation{Live: sqliteswap.ObserveBundle(layout.LiveParent, source), Staged: sqliteswap.ObserveAbsent(staged), Preserved: sqliteswap.ObserveAbsent(preserved)}, Host: sqliteprep.Observation{Replica: sqliteprep.Stopped, WritersStopped: true, JobsAbsent: true, Owned: true, Schema: data.SQLiteSchemaObservation{DatabaseID: r.manifest.Facts.DatabaseID, State: data.VerifiedSchema, Marker: r.manifest.Source.Marker, CatalogSHA256: r.manifest.Source.CatalogSHA256, ObservedAt: time.Now().UTC()}}}}
 	r.cap, err = r.fx.s.BindSQLiteChangeSource(r.t.Context(), op.ID, g, r.physical, r.pol, r.manifest.Facts.TargetSHA256)
 	if err != nil {
 		r.t.Fatal("bind", err)

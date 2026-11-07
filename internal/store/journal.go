@@ -41,6 +41,15 @@ func (s *Store) CreateOperation(ctx context.Context, intent ops.Intent, requeste
 	if !errors.Is(err, ErrNotFound) {
 		return Operation{}, false, err
 	}
+	if intent.Kind == ops.SQLiteMigrate {
+		prior, found, err := findSQLiteChangeAcceptance(ctx, tx, intent, requester)
+		if err != nil {
+			return Operation{}, false, err
+		}
+		if found {
+			return prior, true, tx.Commit()
+		}
+	}
 	app := intent.App
 	var planID any
 	if intent.Kind == ops.Deploy || intent.Kind == ops.Resolve && intent.PlanID != "" {

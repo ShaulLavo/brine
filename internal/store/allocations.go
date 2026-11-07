@@ -52,7 +52,7 @@ func (s *Store) RecordAllocation(ctx context.Context, receipt data.AllocationRec
 	return tx.Commit()
 }
 func readAllocation(ctx context.Context, q dataQuerier, database data.DatabaseID) (*data.AllocationReceipt, error) {
-	return readAllocationRecord(ctx, q, "SELECT canonical FROM data_allocations a WHERE database_id=? AND NOT EXISTS(SELECT 1 FROM data_writer_history h WHERE h.database_id=a.database_id)", database)
+	return readAllocationRecord(ctx, q, "SELECT canonical FROM data_allocations a WHERE database_id=? AND NOT EXISTS(SELECT 1 FROM data_writer_history h WHERE h.database_id=a.database_id) AND NOT EXISTS(SELECT 1 FROM data_sqlite_epoch_activations e JOIN data_replica_bindings b ON b.id=e.binding_id WHERE b.database_id=a.database_id)", database)
 }
 
 // readAllocationRecord decodes one canonical allocation receipt row.
@@ -115,5 +115,5 @@ func (s *Store) ReadPreparationEvidence(ctx context.Context, database data.Datab
 }
 
 func readPreparationEvidence(ctx context.Context, q dataQuerier, database data.DatabaseID) (*data.AllocationReceipt, error) {
-	return readAllocationRecord(ctx, q, "SELECT canonical FROM data_allocations WHERE database_id=?", database)
+	return readCurrentSQLiteAllocation(ctx, q, database)
 }

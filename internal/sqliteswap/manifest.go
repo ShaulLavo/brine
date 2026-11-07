@@ -15,8 +15,9 @@ const ArtifactLimit = 1 << 20
 const ReviewChunkLimit = 128 << 10
 
 type Review struct {
-	Artifact  []byte                 `json:"artifact"`
-	Migration data.AdditiveMigration `json:"migration"`
+	BudgetSHA256 string                 `json:"budget_sha256"`
+	Artifact     []byte                 `json:"artifact"`
+	Migration    data.AdditiveMigration `json:"migration"`
 }
 
 type ReviewRef struct {
@@ -26,6 +27,7 @@ type ReviewRef struct {
 
 // Manifest contains no executable SQL. Its review is stored independently.
 type Manifest struct {
+	Budget          ResourceBudget              `json:"budget"`
 	Purpose         Purpose                     `json:"purpose"`
 	Requester       datainit.Requester          `json:"requester"`
 	Facts           Facts                       `json:"facts"`
@@ -43,7 +45,7 @@ type Manifest struct {
 }
 
 func EncodeReview(r Review) ([]byte, error) {
-	if len(r.Artifact) == 0 || len(r.Artifact) > ArtifactLimit || len(r.Migration.Statements) == 0 || len(r.Migration.Statements) > 128 {
+	if !digest(r.BudgetSHA256) || len(r.Artifact) == 0 || len(r.Artifact) > ArtifactLimit || len(r.Migration.Statements) == 0 || len(r.Migration.Statements) > 128 {
 		return nil, ErrRecord
 	}
 	raw, err := json.Marshal(r)
@@ -66,7 +68,7 @@ func DecodeReview(raw []byte) (Review, error) {
 }
 
 func (m Manifest) Validate() error {
-	if m.Purpose != MigrateSchema || m.Facts.Validate() != nil || m.Safety.Validate() != nil || !digest(m.Review.SHA256) || m.Review.Size <= 0 || m.Review.Size > ReviewLimit || !m.Bounds.Valid() || !data.ValidID(string(m.NewEpoch)) || m.NewEpoch == m.Facts.EpochID || m.NewPrefix == "" || !digest(m.RetentionSHA256) {
+	if m.Budget.Validate() != nil || m.Purpose != MigrateSchema || m.Facts.Validate() != nil || m.Safety.Validate() != nil || !digest(m.Review.SHA256) || m.Review.Size <= 0 || m.Review.Size > ReviewLimit || !m.Bounds.Valid() || !data.ValidID(string(m.NewEpoch)) || m.NewEpoch == m.Facts.EpochID || m.NewPrefix == "" || !digest(m.RetentionSHA256) {
 		return ErrRecord
 	}
 	if !m.Requester.Valid() {

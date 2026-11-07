@@ -115,3 +115,16 @@ func Classify(l Layout, o LayoutObservation) LayoutState {
 func (o LocationObservation) IsCandidate(parent Parent, candidate CandidateSeal) bool {
 	return o.target(parent, &candidate)
 }
+
+// OriginalLiveWithoutStaging checks only the untouched live and preserved
+// locations. It does not classify construction, cleanup or unknown staging.
+func OriginalLiveWithoutStaging(l Layout, o LayoutObservation) bool {
+	return l.Validate() == nil && o.Live.original(l.LiveParent, l.Source) && o.Preserved.absent(l.PreservedParent)
+}
+func (o LocationObservation) Snapshot() LocationObservation {
+	if o.parent.Absence != nil {
+		absence := *o.parent.Absence
+		o.parent.Absence = &absence
+	}
+	return o
+}

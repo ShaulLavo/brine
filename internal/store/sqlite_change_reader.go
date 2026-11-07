@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
 	"github.com/ShaulLavo/brine/internal/sqliteswap"
 )
 
 type SQLiteChangeState struct {
+	Database   data.SQLiteDatabaseBinding
 	Attempt    sqliteswap.Attempt
 	Manifest   sqliteswap.Manifest
 	Source     sqliteswap.BundleSeal
@@ -51,6 +53,13 @@ func readSQLiteChangeAttempt(ctx context.Context, q dataQuerier, operation strin
 	state.Manifest, err = readSQLiteChangePlan(ctx, q, a.PlanID)
 	if err != nil {
 		return state, err
+	}
+	var database []byte
+	if err = q.QueryRowContext(ctx, "SELECT canonical FROM data_databases WHERE id=?", state.Manifest.Facts.DatabaseID).Scan(&database); err != nil {
+		return state, err
+	}
+	if json.Unmarshal(database, &state.Database) != nil || state.Database.DatabaseID != state.Manifest.Facts.DatabaseID || state.Database.IncarnationID != state.Manifest.Facts.IncarnationID || state.Database.ReplicaBindingID != a.BindingID || state.Database.Name != state.Manifest.Source.Database {
+		return state, &IntegrityError{}
 	}
 	op, input, err := readSQLiteChangeOperation(ctx, q, operation)
 	if err != nil || op.Kind != ops.SQLiteMigrate || input.PlanID != a.PlanID || op.State != ops.Preflight && op.State != ops.RecoveryRequired && op.State != ops.Succeeded {

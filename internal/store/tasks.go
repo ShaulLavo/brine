@@ -89,6 +89,9 @@ func (s *Store) ReadTaskOutcome(ctx context.Context, id string) (*ops.TaskOutcom
 	if err != nil {
 		return nil, err
 	}
+	if op.Kind == ops.SQLiteMigrate || op.Kind == ops.SQLiteChangeResolve {
+		return readSQLiteChangeOutcomeTx(ctx, tx, id)
+	}
 	if isSQLiteRetireKind(op.Kind) {
 		in, err := readSQLiteRetireInput(ctx, tx, op)
 		if err != nil {

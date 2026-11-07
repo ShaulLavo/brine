@@ -16,6 +16,13 @@ func (p sqlitePreparation) validateConsumer(ctx context.Context, q dataQuerier, 
 		return &IntegrityError{}
 	}
 	if c.Kind == sqliteprep.ReviewedConsumer {
+		var kind ops.Kind
+		if err := q.QueryRowContext(ctx, "SELECT kind FROM operations WHERE id=?", c.OperationID).Scan(&kind); err != nil {
+			return err
+		}
+		if kind == ops.SQLiteMigrate {
+			return p.validateSQLiteChangeConsumer(ctx, q, c)
+		}
 		return p.validateArchiveConsumer(ctx, q, c)
 	}
 	kind := sqliteprep.PrepareTask
@@ -95,4 +102,20 @@ func (p sqlitePreparation) validateConsumerPoint(c sqliteprep.Consumer, r sqlite
 		return &IntegrityError{}
 	}
 	return nil
+}
+
+func (p sqlitePreparation) validateSQLiteChangeConsumer(ctx context.Context, q dataQuerier, c sqliteprep.Consumer) error {
+	state, err := readSQLiteChangeAttempt(ctx, q, c.OperationID)
+	if err != nil || state.Attempt.PreparationID != p.intent.Input.PreparationID {
+		return errors.Join(&IntegrityError{}, err)
+	}
+	digest, err := sqliteprep.Fingerprint(c)
+	if err != nil || digest != state.Attempt.ConsumerSHA256 {
+		return &IntegrityError{}
+	}
+	expected := data.FenceHeld
+	if state.Completion != nil {
+		expected = data.FenceReleased
+	}
+	return checkSQLiteFence(ctx, q, p.intent.Fence, expected)
 }

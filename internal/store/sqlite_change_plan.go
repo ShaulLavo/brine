@@ -18,7 +18,7 @@ func (s *Store) SaveSQLiteChangePlan(ctx context.Context, manifest sqliteswap.Ma
 		return "", ErrInvalid
 	}
 	reviewed, err := sqliteswap.EncodeReview(review)
-	if err != nil || sqliteHash(reviewed) != manifest.Review.SHA256 || len(reviewed) != manifest.Review.Size || review.Migration.Source != manifest.Source || review.Migration.Destination != manifest.Destination {
+	if err != nil || sqliteHash(reviewed) != manifest.Review.SHA256 || len(reviewed) != manifest.Review.Size || review.Migration.Source != manifest.Source || review.Migration.Destination != manifest.Destination || review.BudgetSHA256 != changeBudgetHash(manifest.Budget) {
 		return "", ErrInvalid
 	}
 	id := "sha256:" + sqliteHash(raw)
@@ -63,7 +63,7 @@ func readSQLiteChangePlan(ctx context.Context, q dataQuerier, id string) (sqlite
 		return m, err
 	}
 	r, err := sqliteswap.DecodeReview(reviewed)
-	if err != nil || sqliteHash(reviewed) != review || len(reviewed) != m.Review.Size || r.Migration.Source != m.Source || r.Migration.Destination != m.Destination {
+	if err != nil || sqliteHash(reviewed) != review || len(reviewed) != m.Review.Size || r.Migration.Source != m.Source || r.Migration.Destination != m.Destination || r.BudgetSHA256 != changeBudgetHash(m.Budget) {
 		return m, &IntegrityError{}
 	}
 	return m, nil
@@ -125,4 +125,12 @@ func readSQLiteChangeOperation(ctx context.Context, q dataQuerier, id string) (o
 
 func changePlanID(id string) bool {
 	return len(id) == 71 && strings.HasPrefix(id, "sha256:") && data.ValidCatalogHash(id[7:])
+}
+
+func changeBudgetHash(b sqliteswap.ResourceBudget) string {
+	sha, err := b.SHA256()
+	if err != nil {
+		return ""
+	}
+	return sha
 }

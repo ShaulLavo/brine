@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
@@ -41,7 +42,7 @@ func (j *SQLiteChangeJournal) admitEpoch(ctx context.Context, q dataQuerier, sta
 		return errors.Join(ErrConflict, err)
 	}
 	var epoch, predecessor, operation string
-	if err = q.QueryRowContext(ctx, "SELECT epoch_id,predecessor,operation_id FROM data_sqlite_epochs WHERE epoch_id=? AND binding_id=?", next.EpochID, next.BindingID).Scan(&epoch, &predecessor, &operation); err != nil || predecessor != string(p.Replica.EpochID) && predecessor != string(state.Attempt.SourceEpochID) || operation != state.Attempt.OperationID {
+	if err = q.QueryRowContext(ctx, "SELECT epoch_id,predecessor,operation_id FROM data_sqlite_epochs WHERE epoch_id=? AND binding_id=?", next.EpochID, next.BindingID).Scan(&epoch, &predecessor, &operation); err != nil || predecessor != string(state.Attempt.SourceEpochID) || operation != state.Attempt.OperationID {
 		return errors.Join(ErrConflict, err)
 	}
 	var count int
@@ -144,4 +145,23 @@ func readCurrentSQLiteAllocation(ctx context.Context, q dataQuerier, database da
 }
 func (s *Store) ReadCurrentSQLiteAllocation(ctx context.Context, database data.DatabaseID) (*data.AllocationReceipt, error) {
 	return readCurrentSQLiteAllocation(ctx, s.db, database)
+}
+
+func checkSQLiteEpochDestinationOwner(ctx context.Context, q dataQuerier, endpoint, bucket, prefix string, owner data.ReplicaBindingID) (resultErr error) {
+	rows, err := q.QueryContext(ctx, "SELECT binding_id,prefix FROM data_sqlite_epochs WHERE endpoint=? AND bucket=?", endpoint, bucket)
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
+	for rows.Next() {
+		var binding data.ReplicaBindingID
+		var existing string
+		if err = rows.Scan(&binding, &existing); err != nil {
+			return err
+		}
+		if binding != owner && (strings.HasPrefix(prefix, existing) || strings.HasPrefix(existing, prefix)) {
+			return ErrConflict
+		}
+	}
+	return rows.Err()
 }

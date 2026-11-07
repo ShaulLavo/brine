@@ -16,6 +16,13 @@ func (s *Store) ReadSQLiteChangeOutcome(ctx context.Context, id string) (*ops.Ta
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	outcome, err := readSQLiteChangeOutcomeTx(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	return outcome, tx.Commit()
+}
+func readSQLiteChangeOutcomeTx(ctx context.Context, tx *sql.Tx, id string) (*ops.TaskOutcome, error) {
 	op, in, err := readSQLiteChangeOperation(ctx, tx, id)
 	if err != nil {
 		return nil, err
@@ -24,12 +31,12 @@ func (s *Store) ReadSQLiteChangeOutcome(ctx context.Context, id string) (*ops.Ta
 	err = tx.QueryRowContext(ctx, "SELECT canonical FROM operation_outcomes WHERE operation_id=?", id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		if !op.State.IsTerminal() {
-			return nil, tx.Commit()
+			return nil, nil
 		}
 		if err = checkSQLiteChangeLaunchFailure(ctx, tx, op); err != nil {
 			return nil, err
 		}
-		return nil, tx.Commit()
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
@@ -45,7 +52,7 @@ func (s *Store) ReadSQLiteChangeOutcome(ctx context.Context, id string) (*ops.Ta
 	} else if err = checkSQLiteChangeSettlement(ctx, tx, op); err != nil {
 		return nil, err
 	}
-	return &outcome, tx.Commit()
+	return &outcome, nil
 }
 func checkSQLiteChangeSuccess(ctx context.Context, q dataQuerier, op ops.Operation, in sqliteswap.Input, outcome ops.TaskOutcome) error {
 	attempt := op.ID
@@ -146,4 +153,22 @@ func (s *Store) settleSQLiteChange(ctx context.Context, expected ops.Operation, 
 		return err
 	}
 	return tx.Commit()
+}
+
+func findSQLiteChangeAcceptance(ctx context.Context, q dataQuerier, intent ops.Intent, requester string) (ops.Operation, bool, error) {
+	prior, err := scanOperation(q.QueryRowContext(ctx, "SELECT id,COALESCE(plan_id,''),requester,idempotency_key,state,created_at,updated_at,kind,app,secret_ref,recovery_of FROM operations WHERE kind='sqlite_migrate' AND secret_ref=? AND state<>'failed'", intent.SecretRef))
+	if errors.Is(err, ErrNotFound) {
+		return ops.Operation{}, false, nil
+	}
+	if err != nil {
+		return prior, false, err
+	}
+	if prior.Requester != requester || prior.App != intent.App {
+		return prior, false, ErrConflict
+	}
+	_, in, err := readSQLiteChangeOperation(ctx, q, prior.ID)
+	if err != nil || in.PlanID == "" {
+		return prior, false, errors.Join(ErrConflict, err)
+	}
+	return prior, true, nil
 }

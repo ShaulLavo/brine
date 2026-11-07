@@ -51,20 +51,24 @@ func DecodeInput(raw []byte) (Input, error) {
 }
 
 type Receipt struct {
-	AttemptOperationID string    `json:"attempt_operation_id"`
-	OperationID        string    `json:"operation_id"`
-	InputSHA256        string    `json:"input_sha256"`
-	PlanID             string    `json:"plan_id"`
-	Outcome            Stage     `json:"outcome"`
-	EventSHA256        string    `json:"event_sha256"`
-	RecoverUntil       time.Time `json:"recover_until"`
-	CompletedAt        time.Time `json:"completed_at"`
-	NoEffect           bool      `json:"no_effect"`
+	AuthorizationSHA256 string    `json:"authorization_sha256,omitempty"`
+	AttemptOperationID  string    `json:"attempt_operation_id"`
+	OperationID         string    `json:"operation_id"`
+	InputSHA256         string    `json:"input_sha256"`
+	PlanID              string    `json:"plan_id"`
+	Outcome             Stage     `json:"outcome"`
+	EventSHA256         string    `json:"event_sha256"`
+	RecoverUntil        time.Time `json:"recover_until"`
+	CompletedAt         time.Time `json:"completed_at"`
+	NoEffect            bool      `json:"no_effect"`
 }
 
 func (r Receipt) Validate() error {
 	in := Input{App: "sqlite-change", PlanID: r.PlanID}
 	if in.Validate() != nil || !operationID.MatchString(r.AttemptOperationID) || !operationID.MatchString(r.OperationID) || !digest(r.InputSHA256) || !terminal(r.Outcome) || !digest(r.EventSHA256) || !utc(r.CompletedAt) || !utc(r.RecoverUntil) {
+		return ErrRecord
+	}
+	if (r.Outcome == Completed && !digest(r.AuthorizationSHA256)) || (r.Outcome == Abandoned && r.AuthorizationSHA256 != "") {
 		return ErrRecord
 	}
 	if r.NoEffect && r.AttemptOperationID == r.OperationID {

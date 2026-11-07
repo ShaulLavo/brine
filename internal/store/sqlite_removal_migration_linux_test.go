@@ -67,14 +67,14 @@ func checkSQLiteRemovalMigrationFloor(t *testing.T, floor int) {
 	if err = s.db.QueryRowContext(t.Context(), "SELECT count(*) FROM pragma_foreign_key_check").Scan(&broken); err != nil || broken != 0 {
 		t.Fatal(broken, err)
 	}
-	if err = s.db.QueryRowContext(t.Context(), "SELECT version FROM schema_version").Scan(&latest); err != nil || latest != 37 {
+	if err = s.db.QueryRowContext(t.Context(), "SELECT version FROM schema_version").Scan(&latest); err != nil || latest != SchemaVersion {
 		t.Fatal(latest, err)
 	}
 	if _, err = s.ReadSQLiteTaskOutcome(t.Context(), task.OperationID); err != nil {
 		t.Fatal("007 completed abandonment unreadable", err)
 	}
 	var triggers string
-	if err = s.db.QueryRowContext(t.Context(), "SELECT group_concat(name,',') FROM (SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='operations' ORDER BY name)").Scan(&triggers); err != nil || triggers != "cdn_reserved_app,legal_transition,operation_identity" {
+	if err = s.db.QueryRowContext(t.Context(), "SELECT group_concat(name,',') FROM (SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='operations' ORDER BY name)").Scan(&triggers); err != nil || triggers != "cdn_reserved_app,data_sqlite_change_activation_exclusion,legal_transition,operation_identity" {
 		t.Fatal(triggers, err)
 	}
 	var retainedDropTransitions int

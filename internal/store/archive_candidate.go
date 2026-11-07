@@ -126,15 +126,14 @@ func readArchiveCandidateDatabase(ctx context.Context, q dataQuerier, incarnatio
 			return archive.Database{}, archiveFenceConflict(removal)
 		}
 	}
-	var allocation data.AllocationReceipt
+
+	allocation, err := readCurrentSQLiteAllocation(ctx, q, id)
+	if err != nil || allocation == nil || allocation.IncarnationID != incarnation {
+		return archive.Database{}, errors.Join(&IntegrityError{}, err)
+	}
 	var raw []byte
-	if err = q.QueryRowContext(ctx, "SELECT canonical FROM data_allocations WHERE database_id=?", id).Scan(&raw); err != nil {
-		return archive.Database{}, err
-	}
-	if len(raw) > 4096 || json.Unmarshal(raw, &allocation) != nil || !allocation.Valid() || allocation.DatabaseID != id || allocation.IncarnationID != incarnation {
-		return archive.Database{}, &IntegrityError{}
-	}
-	database := archive.SQLiteDatabase{Binding: permit.Database, Allocation: &allocation, Definitions: []data.SQLiteSchemaDefinition{}, Invariants: []data.RestoreInvariant{}, Epochs: []data.ReplicaBinding{}, Retention: []data.RetentionEvidence{}}
+
+	database := archive.SQLiteDatabase{Binding: permit.Database, Allocation: allocation, Definitions: []data.SQLiteSchemaDefinition{}, Invariants: []data.RestoreInvariant{}, Epochs: []data.ReplicaBinding{}, Retention: []data.RetentionEvidence{}}
 	var written int
 	if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_writer_history WHERE database_id=? UNION ALL SELECT 1 FROM data_writer_starts WHERE incarnation_id=?)`, id, incarnation).Scan(&written); err != nil {
 		return archive.Database{}, err

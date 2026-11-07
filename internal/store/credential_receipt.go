@@ -27,6 +27,9 @@ func (s *Store) CredentialReceipt(ctx context.Context, binding data.ReplicaBindi
 	if len(raw) > 8192 || json.Unmarshal(raw, &record) != nil || record.Kind != "receipt" || record.BindingID != binding || record.Version == 0 || record.ReceivedAt.IsZero() || (version != 0 && record.Version != version) {
 		return CredentialRecord{}, &IntegrityError{}
 	}
+	if err = validateSQLiteCredentialAssociation(ctx, s.db, record); err != nil {
+		return CredentialRecord{}, err
+	}
 	return record, nil
 }
 
@@ -47,6 +50,9 @@ func (s *Store) CredentialReceiptForReference(ctx context.Context, ref string, v
 	var record CredentialRecord
 	if len(raw) > 8192 || json.Unmarshal(raw, &record) != nil || record.CredentialRef != ref || record.Version != version || record.Kind != "receipt" || record.ReceivedAt.IsZero() {
 		return CredentialRecord{}, &IntegrityError{}
+	}
+	if err = validateSQLiteCredentialAssociation(ctx, s.db, record); err != nil {
+		return CredentialRecord{}, err
 	}
 	return record, nil
 }

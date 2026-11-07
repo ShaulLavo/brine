@@ -9,7 +9,6 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/ops"
-	"github.com/ShaulLavo/brine/internal/sqliteprep"
 	"github.com/ShaulLavo/brine/internal/sqliteswap"
 )
 
@@ -33,7 +32,7 @@ func (j *SQLiteChangeJournal) finish(ctx context.Context, stage sqliteswap.Stage
 		return sqliteswap.Receipt{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	state, err := j.appendable(ctx, tx)
+	state, err := j.appendable(ctx, tx, stage)
 	if err != nil {
 		return sqliteswap.Receipt{}, err
 	}
@@ -49,28 +48,34 @@ func (j *SQLiteChangeJournal) finishTx(ctx context.Context, tx *sql.Tx, state SQ
 	if err != nil {
 		return sqliteswap.Receipt{}, err
 	}
-	now := sqliteNow()
+	now := j.store.changeNow()
+	authorizationSHA := ""
 	recoverUntil := a.ClaimedAt.Add(time.Duration(m.Bounds.RecoveryWindowSeconds) * time.Second)
 	if stage == sqliteswap.Completed {
 		deadline := now.Add(time.Duration(m.Bounds.RecoveryWindowSeconds) * time.Second)
 		if deadline.After(recoverUntil) {
 			recoverUntil = deadline
 		}
-		if err = j.admitCompletion(ctx, tx, state, o, next, accessID, recoverUntil, now); err != nil {
+		auth, err := j.admitCompletion(ctx, tx, state, o, next, accessID, recoverUntil, now)
+		if err != nil {
+			return sqliteswap.Receipt{}, err
+		}
+		authorizationSHA, err = insertSQLiteChangeCompletionAuthorization(ctx, tx, auth)
+		if err != nil {
 			return sqliteswap.Receipt{}, err
 		}
 	}
 	if stage == sqliteswap.Abandoned && (!o.ConstructionAbsent || sqliteswap.Classify(o.Layout, o.Locations) != sqliteswap.OriginalLive) {
 		return sqliteswap.Receipt{}, ErrConflict
 	}
-	e, err := settleSQLiteChangeEvent(ctx, tx, state, o, stage)
+	e, err := settleSQLiteChangeEvent(ctx, tx, state, o, stage, now)
 	if err != nil {
 		return sqliteswap.Receipt{}, err
 	}
 	if err = insertSQLiteChangeEvent(ctx, tx, a, e); err != nil {
 		return sqliteswap.Receipt{}, err
 	}
-	receipt := sqliteswap.Receipt{AttemptOperationID: a.OperationID, OperationID: op.ID, InputSHA256: op.SecretRef, PlanID: a.PlanID, Outcome: stage, EventSHA256: e.SHA256(), RecoverUntil: recoverUntil, CompletedAt: now}
+	receipt := sqliteswap.Receipt{AuthorizationSHA256: authorizationSHA, AttemptOperationID: a.OperationID, OperationID: op.ID, InputSHA256: op.SecretRef, PlanID: a.PlanID, Outcome: stage, EventSHA256: e.SHA256(), RecoverUntil: recoverUntil, CompletedAt: now}
 	raw, err := sqliteswap.EncodeReceipt(receipt)
 	if err != nil {
 		return receipt, err
@@ -98,31 +103,6 @@ func (j *SQLiteChangeJournal) finishTx(ctx context.Context, tx *sql.Tx, state SQ
 		return receipt, errors.Join(ErrConflict, err)
 	}
 	return receipt, nil
-}
-func (j *SQLiteChangeJournal) admitCompletion(ctx context.Context, tx *sql.Tx, state SQLiteChangeState, o SQLiteChangeObservation, next data.ReplicaBinding, accessID string, deadline, now time.Time) error {
-	m := state.Manifest
-	prep, err := readSQLitePreparationCore(ctx, tx, state.Attempt.PreparationID)
-	if err != nil || prep.point == nil || !prep.point.Stopped.Matches(o.Stopped) {
-		return errors.Join(ErrConflict, err)
-	}
-	c, err := readSQLiteCurrent(ctx, tx, sqliteprep.Input{App: m.Facts.App, DatabaseID: m.Facts.DatabaseID}, now)
-	if err != nil || c.authorization != nil {
-		return errors.Join(ErrConflict, err, c.authorization)
-	}
-	current, _, err := projectSQLiteChangeFacts(ctx, tx, c, prep, now)
-	if err != nil || current.Facts != m.Facts || !sqliteSameJSON(current.Safety, m.Safety) {
-		return errors.Join(ErrConflict, err)
-	}
-	if err = validateSQLiteChangeAuthority(j.held.policy, m, c, now); err != nil {
-		return err
-	}
-	if !now.Before(c.scope.Retention.FreshUntil) || deadline.After(c.scope.Retention.RetainUntil) || !deadline.Before(c.expires) {
-		return ErrConflict
-	}
-	if sqliteswap.Classify(o.Layout, o.Locations) != sqliteswap.TargetLive || !o.ConstructionAbsent || o.Durability != SQLiteChangeSynced || o.UnitSHA256 != next.UnitSHA256 {
-		return ErrConflict
-	}
-	return j.admitEpoch(ctx, tx, state, next, accessID, now)
 }
 func readSQLiteChangeCompletion(ctx context.Context, q dataQuerier, state *SQLiteChangeState) error {
 	var operation string
@@ -166,6 +146,9 @@ func readSQLiteChangeCompletion(ctx context.Context, q dataQuerier, state *SQLit
 		return errors.Join(&IntegrityError{}, err)
 	}
 	if outcome == sqliteswap.Completed {
+		if err = checkSQLiteChangeCompletionAuthorization(ctx, q, *state, r); err != nil {
+			return err
+		}
 		if err = checkSQLiteChangeActivation(ctx, q, *state); err != nil {
 			return err
 		}
@@ -210,6 +193,13 @@ func (j *SQLiteChangeJournal) ClaimResolution(ctx context.Context) error {
 	if err != nil || original.State != ops.RecoveryRequired || original.Requester != op.Requester || original.App != op.App || prior.PlanID != in.PlanID || op.RecoveryOf != original.ID {
 		return errors.Join(ErrConflict, err)
 	}
+	state, readErr := readSQLiteChangeAttempt(ctx, tx, g.attempt)
+	if readErr != nil || state.Source != observation.Source || state.Candidate != nil && !sameChangeCandidate(state.Candidate, observation.Candidate) {
+		return errors.Join(ErrConflict, readErr)
+	}
+	if observation.Construction != nil && joinSQLiteConstruction(state, *observation.Construction, g.filename) != nil {
+		return ErrConflict
+	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_change_resolutions VALUES(?,?,?,?) ON CONFLICT(operation_id) DO NOTHING", op.ID, original.ID, in.Disposition, op.SecretRef); err != nil {
 		return err
 	}
@@ -217,4 +207,42 @@ func (j *SQLiteChangeJournal) ClaimResolution(ctx context.Context) error {
 		return err
 	}
 	return g.commit(ctx, tx, sqliteswap.Claimed, observation)
+}
+
+func (j *SQLiteChangeJournal) ResolveSettled(ctx context.Context) (sqliteswap.Receipt, error) {
+	g := j.held
+	if !g.live(j.store) || g.operation == g.attempt {
+		return sqliteswap.Receipt{}, ErrConflict
+	}
+	observation, err := g.check(ctx, sqliteswap.Claimed)
+	if err != nil {
+		return sqliteswap.Receipt{}, err
+	}
+	tx, cancel, err := j.store.beginWrite(ctx)
+	defer cancel()
+	if err != nil {
+		return sqliteswap.Receipt{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	op, in, err := readSQLiteChangeOperation(ctx, tx, g.operation)
+	if err != nil || op.State != ops.Preflight {
+		return sqliteswap.Receipt{}, errors.Join(ErrConflict, err)
+	}
+	if err = checkSQLiteChangeResolver(ctx, tx, op, in, g.attempt); err != nil {
+		return sqliteswap.Receipt{}, err
+	}
+	state, err := readSQLiteChangeAttempt(ctx, tx, g.attempt)
+	if err != nil || state.Completion == nil {
+		return sqliteswap.Receipt{}, errors.Join(ErrConflict, err)
+	}
+	receipt := *state.Completion
+	receipt.OperationID, receipt.InputSHA256, receipt.CompletedAt, receipt.NoEffect = op.ID, op.SecretRef, j.store.changeNow(), true
+	raw, err := sqliteswap.EncodeReceipt(receipt)
+	if err != nil {
+		return receipt, err
+	}
+	if err = completeTaskTx(ctx, tx, op.ID, ops.Succeeded, ops.TaskOutcome{Receipt: raw}); err != nil {
+		return receipt, err
+	}
+	return receipt, g.commit(ctx, tx, sqliteswap.Claimed, observation)
 }

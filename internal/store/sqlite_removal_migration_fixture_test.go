@@ -9,6 +9,7 @@ import (
 
 func makeExactV36RemovalFixture(t *testing.T, s *Store) {
 	t.Helper()
+	makeExactV37ChangeFixture(t, s)
 	var exists, count int
 	if err := s.db.QueryRowContext(t.Context(), "SELECT count(*) FROM sqlite_master WHERE name='data_sqlite_archive_attempts'").Scan(&exists); err != nil {
 		t.Fatal(err)
@@ -44,6 +45,8 @@ func frozenRemovalSQL(t *testing.T, file, start, end string) string {
 		raw, err = os.ReadFile("migration_v35.go")
 	case "migration_v36.go":
 		raw, err = os.ReadFile("migration_v36.go")
+	case "migration_v37.go":
+		raw, err = os.ReadFile("migration_v37.go")
 	default:
 		t.Fatal("not a frozen migration fixture")
 	}

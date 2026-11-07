@@ -184,6 +184,9 @@ func checkDestinationOwner(ctx context.Context, q dataQuerier, endpoint, bucket,
 	if err = rows.Close(); err != nil {
 		return err
 	}
+	if err = checkSQLiteEpochDestinationOwner(ctx, q, endpoint, bucket, prefix, owner); err != nil {
+		return err
+	}
 	return checkNativeDestinationOwner(ctx, q, endpoint, bucket, prefix, owner)
 }
 func (s *Store) CheckReplicaDestinationOwner(ctx context.Context, endpoint, bucket, prefix string, owner data.ReplicaBindingID) error {
@@ -245,9 +248,11 @@ func readReplicaPermit(ctx context.Context, q dataQuerier, id data.DatabaseID) (
 		p.FenceState = "released"
 	}
 	p.DestinationOwnership = "local"
-	// A committed binding is the only settled source state until live restore
-	// introduces a separately journaled replacement transition.
-	p.SourceSettled = p.Replica.Committed
+	var unsettled int
+	if err = q.QueryRowContext(ctx, "SELECT count(*) FROM data_sqlite_change_attempts a WHERE a.binding_id=? AND NOT EXISTS(SELECT 1 FROM data_sqlite_change_completions c WHERE c.attempt_operation_id=a.operation_id)", p.Replica.BindingID).Scan(&unsettled); err != nil {
+		return p, err
+	}
+	p.SourceSettled = p.Replica.Committed && unsettled == 0
 	return p, nil
 }
 
@@ -503,7 +508,7 @@ type CredentialRecord struct {
 }
 
 func (s *Store) SaveCredentialRecord(ctx context.Context, r CredentialRecord) error {
-	if r.Requester == "" || len(r.Requester) > 256 || !data.ValidID(r.ID) || !data.ValidID(string(r.BindingID)) || !data.ValidID(string(r.EpochID)) || (r.Kind != "plan" && r.Kind != "receipt") || r.PlanID == "" || !digestPattern.MatchString(r.PolicyHash) || !digestPattern.MatchString(r.PlanHash) || !digestPattern.MatchString(r.TargetHash) || (r.Kind == "receipt" && (r.Version == 0 || r.ReceivedAt.IsZero())) {
+	if r.ChangeReviewID != "" || r.RemotePrefix != "" || r.Requester == "" || len(r.Requester) > 256 || !data.ValidID(r.ID) || !data.ValidID(string(r.BindingID)) || !data.ValidID(string(r.EpochID)) || (r.Kind != "plan" && r.Kind != "receipt") || r.PlanID == "" || !digestPattern.MatchString(r.PolicyHash) || !digestPattern.MatchString(r.PlanHash) || !digestPattern.MatchString(r.TargetHash) || (r.Kind == "receipt" && (r.Version == 0 || r.ReceivedAt.IsZero())) {
 		return ErrInvalid
 	}
 	var database data.DatabaseID

@@ -141,7 +141,19 @@ func readSQLiteRetainedReplica(ctx context.Context, tx *sql.Tx, scope sqliteprep
 	if err != nil {
 		return data.ReplicaBinding{}, err
 	}
-	r := permit.Replica
+
+	var retained []byte
+	err = tx.QueryRowContext(ctx, `SELECT canonical FROM (
+ SELECT 0 AS version,canonical FROM data_replica_bindings WHERE id=?
+ UNION ALL SELECT version,canonical FROM data_replica_commits WHERE binding_id=?)
+ WHERE json_extract(canonical,'$.epoch_id')=? AND json_extract(canonical,'$.config_sha256')=? ORDER BY version DESC LIMIT 1`, scope.BindingID, scope.BindingID, scope.EpochID, scope.ConfigSHA256).Scan(&retained)
+	if err != nil {
+		return data.ReplicaBinding{}, err
+	}
+	var r data.ReplicaBinding
+	if json.Unmarshal(retained, &r) != nil {
+		return r, &IntegrityError{}
+	}
 	destination, err := json.Marshal(r.Destination)
 	if err != nil || permit.Database.IncarnationID != scope.IncarnationID || permit.Database.Name != scope.DatabaseName || r.BindingID != scope.BindingID || r.EpochID != scope.EpochID || sqliteHash(destination) != scope.TargetSHA256 || strings.TrimSuffix(r.RemotePrefix, "/")+"/" != scope.RemotePrefix {
 		return data.ReplicaBinding{}, ErrConflict

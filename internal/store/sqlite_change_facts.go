@@ -55,10 +55,12 @@ func readSQLiteChangeFacts(ctx context.Context, q *sql.Tx, app string, database 
 }
 func projectSQLiteChangeFacts(ctx context.Context, q *sql.Tx, c sqliteCurrent, prep sqlitePreparation, now time.Time) (SQLiteChangeFacts, sqliteCurrent, error) {
 	out := SQLiteChangeFacts{Scope: c.scope, Replica: c.permit.Replica, Prepared: *prep.point}
-	scope, err := sqliteTaskScope(c, sqliteprep.PrepareTask, &prep.intent.Scope, nil, now)
+	schema, err := c.schema(&prep.intent.Scope, nil, now)
 	if err != nil {
 		return out, c, err
 	}
+	scope := c.scope
+	scope.Schema = schema
 	out.Scope = scope
 	f := sqliteswap.Facts{App: scope.App, IncarnationID: scope.IncarnationID, DatabaseID: scope.DatabaseID, BindingID: scope.BindingID, EpochID: scope.EpochID, PolicySHA256: scope.PolicySHA256, GenerationID: string(scope.IncarnationID)}
 	var release string
@@ -98,6 +100,9 @@ func projectSQLiteChangeFacts(ctx context.Context, q *sql.Tx, c sqliteCurrent, p
 const sqliteControlGenerationSQL = "SELECT (SELECT COUNT(*) FROM releases)+(SELECT COUNT(*) FROM app_removals)+(SELECT COUNT(*) FROM data_archive_retirements)+(SELECT COUNT(*) FROM data_engine_preparations)+(SELECT COUNT(*) FROM data_engine_desired_states)+(SELECT COUNT(*) FROM data_engine_route_states)"
 
 func validateSQLiteChangeAuthority(pol policy.Policy, m sqliteswap.Manifest, c sqliteCurrent, now time.Time) error {
+	if m.Budget.FreeFloorBytes < pol.MinimumFreeDiskBytes() {
+		return &sqliteswap.Refusal{Code: "insufficient_disk"}
+	}
 	if err := validateSQLiteChangePolicy(pol, m); err != nil {
 		return err
 	}
@@ -122,4 +127,36 @@ func (s *Store) changeNow() time.Time {
 		return s.changeClock().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func currentSQLiteChangeAuthority(pol policy.Policy, m sqliteswap.Manifest, c sqliteCurrent, now time.Time) (sqliteprep.Retention, error) {
+	if m.Budget.FreeFloorBytes < pol.MinimumFreeDiskBytes() {
+		return sqliteprep.Retention{}, ErrConflict
+	}
+	bounds, ok := pol.SQLiteChangeBounds()
+	raw, err := pol.CanonicalBytes()
+	if err != nil || !ok || bounds != m.Bounds || "sha256:"+sqliteHash(raw) != pol.Hash() || pol.Hash() != "sha256:"+c.scope.PolicySHA256 {
+		return sqliteprep.Retention{}, ErrConflict
+	}
+	allowed := false
+	for _, root := range pol.PersistentRoots() {
+		allowed = allowed || root == string(c.permit.Database.Root)
+	}
+	destination, ok := pol.BackupDestination(c.permit.Replica.Destination.Reference)
+	if !allowed || !ok || destination != c.permit.Replica.Destination {
+		return sqliteprep.Retention{}, ErrConflict
+	}
+	evidence, ok := pol.BackupRetention(destination.Reference)
+	if !ok || !evidence.Admits(destination, now) {
+		return sqliteprep.Retention{}, ErrConflict
+	}
+	verified, err := time.Parse(time.RFC3339Nano, evidence.VerifiedAt)
+	if err != nil {
+		return sqliteprep.Retention{}, err
+	}
+	encoded, err := json.Marshal(evidence)
+	if err != nil {
+		return sqliteprep.Retention{}, err
+	}
+	return sqliteprep.Retention{EvidenceSHA256: sqliteHash(encoded), ObservedAt: verified.UTC(), FreshUntil: verified.UTC().Add(time.Duration(evidence.FreshnessSeconds) * time.Second), RetainUntil: sqliteRetainIndefinitely}, nil
 }

@@ -62,13 +62,16 @@ func (j *SQLiteChangeJournal) claimTx(ctx context.Context, tx *sql.Tx, o SQLiteC
 	if err != nil {
 		return sqliteswap.Attempt{}, err
 	}
-	now := sqliteNow()
+	now := j.store.changeNow()
 	if !now.Before(m.ExpiresAt) || now.Before(m.IssuedAt) {
 		return sqliteswap.Attempt{}, &sqliteswap.Refusal{Code: "plan_stale"}
 	}
 	facts, c, err := readSQLiteChangeFacts(ctx, tx, m.Facts.App, m.Facts.DatabaseID, now)
 	if err != nil || facts.Facts != m.Facts || !sqliteSameJSON(facts.Safety, m.Safety) || !facts.Prepared.Stopped.Matches(o.Stopped) {
 		return sqliteswap.Attempt{}, errors.Join(ErrConflict, err)
+	}
+	if err = admitSQLiteChangeBudget(m, o, sqliteswap.Claimed); err != nil {
+		return sqliteswap.Attempt{}, err
 	}
 	if err = validateSQLiteChangeAuthority(g.policy, m, c, now); err != nil {
 		return sqliteswap.Attempt{}, err

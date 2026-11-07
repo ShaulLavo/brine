@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/restore"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
@@ -40,7 +42,18 @@ type SQLiteChangePrefixObservation struct {
 	Probe    restore.RemoteProbe
 }
 
+type SQLiteChangeBudgetObservation struct {
+	Device               uint64
+	MountID              uint64
+	Budget               sqliteswap.ResourceBudget
+	FreeBytes            uint64
+	FreeInodes           uint64
+	AvailableMemoryBytes uint64
+}
+
 type SQLiteChangeObservation struct {
+	Budget             *SQLiteChangeBudgetObservation
+	Construction       *sqliteswap.ConstructionObservation
 	NewPrefix          *SQLiteChangePrefixObservation
 	Check              SQLiteChangeCheck
 	ObservedAt         time.Time
@@ -76,6 +89,8 @@ type SQLiteChangeGuard struct {
 	planID    string
 	policy    policy.Policy
 	target    string
+	filename  data.DatabaseFilename
+	budget    sqliteswap.ResourceBudget
 	closed    atomic.Bool
 }
 
@@ -97,14 +112,24 @@ func (s *Store) BindSQLiteChangeSource(ctx context.Context, operation string, gu
 	if err != nil || m.Facts.DatabaseID != guard.database || m.Facts.BindingID != guard.binding {
 		return nil, errors.Join(ErrConflict, err)
 	}
-	if validateSQLiteChangePolicy(pol, m) != nil || target != m.Facts.TargetSHA256 {
+	policyOK := validateSQLiteChangePolicy(pol, m) == nil
+	if op.Kind == ops.SQLiteChangeResolve {
+		raw, parsedErr := pol.CanonicalBytes()
+		bounds, present := pol.SQLiteChangeBounds()
+		policyOK = parsedErr == nil && "sha256:"+sqliteHash(raw) == pol.Hash() && (in.Disposition == sqliteswap.Abandon || present && bounds == m.Bounds)
+	}
+	if !policyOK || target != m.Facts.TargetSHA256 {
 		return nil, ErrConflict
+	}
+	permit, err := readReplicaPermit(ctx, s.db, m.Facts.DatabaseID)
+	if err != nil {
+		return nil, err
 	}
 	attempt := operation
 	if in.OriginalOperationID != "" {
 		attempt = in.OriginalOperationID
 	}
-	return &SQLiteChangeGuard{store: s, guard: guard, hold: hold, source: source, operation: operation, attempt: attempt, planID: in.PlanID, policy: pol, target: target}, nil
+	return &SQLiteChangeGuard{store: s, guard: guard, hold: hold, source: source, operation: operation, attempt: attempt, planID: in.PlanID, policy: pol, target: target, filename: permit.Database.Filename, budget: m.Budget}, nil
 }
 func guardDatabase(g *SQLiteMutationGuard) data.DatabaseID {
 	if g == nil {
@@ -121,16 +146,28 @@ func (g *SQLiteChangeGuard) check(ctx context.Context, stage sqliteswap.Stage) (
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.guard == nil {
+		return SQLiteChangeObservation{}, ErrConflict
+	}
+	g.guard.commitMu.Lock()
+	defer g.guard.commitMu.Unlock()
+	return g.observe(ctx, stage)
+}
+func (g *SQLiteChangeGuard) observe(ctx context.Context, stage sqliteswap.Stage) (SQLiteChangeObservation, error) {
+	if err := ctx.Err(); err != nil {
+		return SQLiteChangeObservation{}, err
+	}
 	if !g.live(g.store) {
 		return SQLiteChangeObservation{}, ErrConflict
 	}
 	check := SQLiteChangeCheck{OperationID: g.operation, AttemptOperationID: g.attempt, PlanID: g.planID, Stage: stage}
 	observed, err := g.source.RecheckSQLiteChange(ctx, check)
+	observed = cloneSQLiteChangeObservation(observed)
 	if err != nil || observed.Check != check || observed.Source.Validate() != nil || observed.Stopped.Validate() != nil || observed.Layout.OperationID != g.attempt || observed.Layout.DatabaseID != g.guard.database || observed.Layout.Source != observed.Source || observed.Layout.Validate() != nil || !observed.Host.Owned || !observed.Host.JobsAbsent || !observed.Host.WritersStopped || observed.Host.Replica != sqliteprep.Stopped || !g.live(g.store) {
 		return observed, errors.Join(ErrConflict, err)
 	}
-	now := sqliteNow()
-	if observed.ObservedAt.IsZero() || observed.ObservedAt.Location() != time.UTC || observed.ObservedAt.After(now) || now.Sub(observed.ObservedAt) > time.Minute || sqliteswap.Classify(observed.Layout, observed.Locations) == sqliteswap.Conflict {
+	now := g.store.changeNow()
+	if observed.ObservedAt.IsZero() || observed.ObservedAt.Location() != time.UTC || observed.ObservedAt.After(now) || now.Sub(observed.ObservedAt) > time.Minute || !g.classifiable(observed, stage) {
 		return observed, ErrConflict
 	}
 	if !sameChangeCandidate(observed.Candidate, observed.Layout.Candidate) || !changeSourceMatches(observed.Source, observed.Stopped) {
@@ -151,25 +188,29 @@ func changeMemberMatches(s sqliteswap.MemberSeal, m sqliteprep.Member) bool {
 	return s.Kind == sqliteswap.Regular && s.Device == m.Device && s.Inode == m.Inode && s.UID == m.UID && s.GID == m.GID && s.Mode == m.Mode && s.Links == m.Links && s.Size == m.Size && s.MtimeNS == m.MtimeNS
 }
 func (g *SQLiteChangeGuard) commit(ctx context.Context, tx *sql.Tx, stage sqliteswap.Stage, expected SQLiteChangeObservation) error {
-	observed, err := g.check(ctx, stage)
-	if err != nil {
-		return err
-	}
-	before, after := changeProof(expected, stage), changeProof(observed, stage)
-	after.ObservedAt = before.ObservedAt
-	after.Schema.ObservedAt = before.Schema.ObservedAt
-	if !sqliteSameJSON(before, after) || !expected.Stopped.Matches(observed.Stopped) {
+	if g == nil || g.guard == nil {
 		return ErrConflict
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.guard.commitMu.Lock()
 	defer g.guard.commitMu.Unlock()
-	if !g.live(g.store) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	observed, err := g.observe(ctx, stage)
+	if err != nil {
+		return err
+	}
+	before, after := changeProof(expected, stage), changeProof(observed, stage)
+	after.ObservedAt = before.ObservedAt
+	after.Schema.ObservedAt = before.Schema.ObservedAt
+	if !sqliteSameJSON(before, after) || !expected.Stopped.Matches(observed.Stopped) || !g.live(g.store) {
 		return ErrConflict
 	}
 	return tx.Commit()
 }
+
 func (g *SQLiteChangeGuard) Close() error {
 	if g == nil {
 		return nil
@@ -193,7 +234,7 @@ func validateSQLiteChangePolicy(p policy.Policy, m sqliteswap.Manifest) error {
 		return ErrConflict
 	}
 	bounds, ok := p.SQLiteChangeBounds()
-	if !ok || bounds != m.Bounds {
+	if !ok || bounds != m.Bounds || m.Budget.FreeFloorBytes < p.MinimumFreeDiskBytes() {
 		return &sqliteswap.Refusal{Code: "migration_bounds_required"}
 	}
 	return nil
@@ -204,4 +245,58 @@ func sameChangeCandidate(a, b *sqliteswap.CandidateSeal) bool {
 		return a == nil && b == nil
 	}
 	return *a == *b
+}
+
+func cloneSQLiteChangeObservation(o SQLiteChangeObservation) SQLiteChangeObservation {
+	if o.Budget != nil {
+		budget := *o.Budget
+		o.Budget = &budget
+	}
+	if o.Construction != nil {
+		construction := *o.Construction
+		construction.Record.Members = slices.Clone(construction.Record.Members)
+		construction.Members = slices.Clone(construction.Members)
+		o.Construction = &construction
+	}
+	o.Locations.Live = o.Locations.Live.Snapshot()
+	o.Locations.Staged = o.Locations.Staged.Snapshot()
+	o.Locations.Preserved = o.Locations.Preserved.Snapshot()
+	if o.Candidate != nil {
+		candidate := *o.Candidate
+		o.Candidate = &candidate
+	}
+	if o.Layout.Candidate != nil {
+		candidate := *o.Layout.Candidate
+		o.Layout.Candidate = &candidate
+	}
+	if o.NewPrefix != nil {
+		prefix := *o.NewPrefix
+		o.NewPrefix = &prefix
+	}
+	o.Layout.LiveParent = cloneSQLiteChangeParent(o.Layout.LiveParent)
+	o.Layout.StagedParent = cloneSQLiteChangeParent(o.Layout.StagedParent)
+	o.Layout.PreservedParent = cloneSQLiteChangeParent(o.Layout.PreservedParent)
+	return o
+}
+func cloneSQLiteChangeParent(parent sqliteswap.Parent) sqliteswap.Parent {
+	if parent.Absence != nil {
+		absence := *parent.Absence
+		parent.Absence = &absence
+	}
+	return parent
+}
+
+func (g *SQLiteChangeGuard) classifiable(o SQLiteChangeObservation, stage sqliteswap.Stage) bool {
+	if o.Construction != nil && o.Construction.Validate(g.filename) != nil {
+		return false
+	}
+	if sqliteswap.Classify(o.Layout, o.Locations) != sqliteswap.Conflict {
+		return true
+	}
+	eligible := stage == sqliteswap.StageIntent || stage == sqliteswap.AbandonIntent || stage == sqliteswap.Abandoned || stage == sqliteswap.Claimed && g.operation != g.attempt
+	if !eligible || o.Candidate != nil || o.Construction == nil || o.Construction.State == sqliteswap.ConstructionSealed || !sqliteswap.OriginalLiveWithoutStaging(o.Layout, o.Locations) {
+		return false
+	}
+	r := o.Construction.Record
+	return r.OperationID == g.attempt && r.DatabaseID == g.guard.database && r.BudgetSHA256 == changeBudgetHash(g.budget) && r.StagedParent == o.Layout.StagedParent.Directory && r.StagedDirectory.Device == o.Source.Directory.Device && r.StagedDirectory.MountID == o.Source.Directory.MountID
 }
