@@ -155,6 +155,7 @@ type changeSource struct {
 	guard       *SQLiteMutationGuard
 	observation SQLiteChangeObservation
 	closed      bool
+	now         func() time.Time
 	onCheck     func()
 }
 
@@ -168,6 +169,9 @@ func (s *changeSource) RecheckSQLiteChange(_ context.Context, c SQLiteChangeChec
 	}
 	o := s.observation
 	o.Check, o.ObservedAt = c, time.Now().UTC()
+	if s.now != nil {
+		o.ObservedAt = s.now()
+	}
 	return o, nil
 }
 func (s *changeSource) Close() error { s.closed = true; return s.hold.Release() }
@@ -193,7 +197,7 @@ func (r *changeFixture) bind(op ops.Operation) {
 	staged := sqliteswap.Parent{Absence: &sqliteswap.ParentAbsence{Ancestor: ancestor, OperationID: attempt, DatabaseID: r.manifest.Facts.DatabaseID, Branch: sqliteswap.StagingBranch, From: sqliteswap.MissingChanges}}
 	preserved := sqliteswap.Parent{Absence: &sqliteswap.ParentAbsence{Ancestor: ancestor, OperationID: attempt, DatabaseID: r.manifest.Facts.DatabaseID, Branch: sqliteswap.PreservingBranch, From: sqliteswap.MissingChanges}}
 	layout := sqliteswap.Layout{OperationID: attempt, DatabaseID: r.manifest.Facts.DatabaseID, Source: source, LiveParent: sqliteswap.Parent{Directory: live}, StagedParent: staged, PreservedParent: preserved}
-	r.physical = &changeSource{hold: hold, guard: g, observation: SQLiteChangeObservation{Stopped: r.fx.bundle, Source: source, Layout: layout, Locations: sqliteswap.LayoutObservation{Live: sqliteswap.ObserveBundle(layout.LiveParent, source), Staged: sqliteswap.ObserveAbsent(staged), Preserved: sqliteswap.ObserveAbsent(preserved)}, Host: sqliteprep.Observation{Replica: sqliteprep.Stopped, WritersStopped: true, JobsAbsent: true, Owned: true, Schema: data.SQLiteSchemaObservation{DatabaseID: r.manifest.Facts.DatabaseID, State: data.VerifiedSchema, Marker: r.manifest.Source.Marker, CatalogSHA256: r.manifest.Source.CatalogSHA256, ObservedAt: time.Now().UTC()}}}}
+	r.physical = &changeSource{now: r.fx.s.changeNow, hold: hold, guard: g, observation: SQLiteChangeObservation{Stopped: r.fx.bundle, Source: source, Layout: layout, Locations: sqliteswap.LayoutObservation{Live: sqliteswap.ObserveBundle(layout.LiveParent, source), Staged: sqliteswap.ObserveAbsent(staged), Preserved: sqliteswap.ObserveAbsent(preserved)}, Host: sqliteprep.Observation{Replica: sqliteprep.Stopped, WritersStopped: true, JobsAbsent: true, Owned: true, Schema: data.SQLiteSchemaObservation{DatabaseID: r.manifest.Facts.DatabaseID, State: data.VerifiedSchema, Marker: r.manifest.Source.Marker, CatalogSHA256: r.manifest.Source.CatalogSHA256, ObservedAt: time.Now().UTC()}}}}
 	r.cap, err = r.fx.s.BindSQLiteChangeSource(r.t.Context(), op.ID, g, r.physical, r.pol, r.manifest.Facts.TargetSHA256)
 	if err != nil {
 		r.t.Fatal("bind", err)

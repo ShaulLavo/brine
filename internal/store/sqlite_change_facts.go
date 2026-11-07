@@ -28,7 +28,7 @@ func (s *Store) ReadSQLiteChangeFacts(ctx context.Context, app string, database 
 		return SQLiteChangeFacts{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	facts, _, err := readSQLiteChangeFacts(ctx, tx, app, database, sqliteNow())
+	facts, _, err := readSQLiteChangeFacts(ctx, tx, app, database, s.changeNow())
 	if err != nil {
 		return facts, err
 	}
@@ -115,4 +115,11 @@ func validateSQLiteChangeAuthority(pol policy.Policy, m sqliteswap.Manifest, c s
 		return ErrConflict
 	}
 	return nil
+}
+
+func (s *Store) changeNow() time.Time {
+	if s.changeClock != nil {
+		return s.changeClock().UTC()
+	}
+	return time.Now().UTC()
 }

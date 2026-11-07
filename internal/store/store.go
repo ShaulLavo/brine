@@ -60,6 +60,7 @@ type StateConflictError = ops.StateConflictError
 var ErrStateConflict = ops.ErrStateConflict
 
 type Store struct {
+	changeClock                func() time.Time
 	removalClock               func() time.Time
 	db                         *sql.DB
 	dir                        string

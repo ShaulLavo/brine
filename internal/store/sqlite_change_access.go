@@ -51,7 +51,7 @@ func (j *SQLiteChangeCredentialJournal) Scope(ctx context.Context, app string) (
 		return backupcredentials.Scope{}, errors.Join(ErrConflict, err)
 	}
 	p, err := readReplicaPermit(ctx, j.store.db, m.Facts.DatabaseID)
-	if err != nil || p.Replica.BindingID != m.Facts.BindingID || p.Replica.EpochID != m.Facts.EpochID || !sqliteNow().Before(m.ExpiresAt) {
+	if err != nil || p.Replica.BindingID != m.Facts.BindingID || p.Replica.EpochID != m.Facts.EpochID || !j.store.changeNow().Before(m.ExpiresAt) {
 		return backupcredentials.Scope{}, errors.Join(ErrConflict, err)
 	}
 	return backupcredentials.Scope{ChangeReviewID: j.planID, RemotePrefix: m.NewPrefix, TargetHash: "sha256:" + j.target, App: app, CredentialRef: p.Replica.Destination.CredentialRef, Destination: string(p.Replica.Destination.Reference), Binding: string(m.Facts.BindingID), Epoch: string(m.NewEpoch), PolicyHash: j.policy.Hash()}, nil
@@ -160,6 +160,10 @@ func readSQLiteEpochAccess(ctx context.Context, q dataQuerier, id string) (SQLit
 	if len(raw) > 8192 || json.Unmarshal(raw, &a) != nil || sqliteHash(raw) != id || a.PlanID != plan || a.BindingID != binding || a.EpochID != epoch || a.ReceiptID != receipt {
 		return a, r, &IntegrityError{}
 	}
+	canonical, err := json.Marshal(a)
+	if err != nil || !bytes.Equal(canonical, raw) {
+		return a, r, &IntegrityError{}
+	}
 	m, err := readSQLiteChangePlan(ctx, q, plan)
 	if err != nil || m.Review.SHA256 != a.ReviewSHA256 || m.Facts.BindingID != a.BindingID || m.NewEpoch != a.EpochID || m.NewPrefix != a.Prefix || m.Requester.String() != a.Requester || m.Facts.App != a.App || m.Facts.PolicySHA256 != a.PolicySHA256 || m.Facts.TargetSHA256 != a.TargetSHA256 {
 		return a, r, errors.Join(&IntegrityError{}, err)
@@ -169,6 +173,9 @@ func readSQLiteEpochAccess(ctx context.Context, q dataQuerier, id string) (SQLit
 	}
 	if json.Unmarshal(delivery, &r) != nil || r.ID != a.ReceiptID || r.Kind != "receipt" || r.ChangeReviewID != a.PlanID || r.RemotePrefix != a.Prefix || r.Requester != a.Requester || r.App != a.App || r.BindingID != a.BindingID || r.EpochID != a.EpochID || r.Version != a.Version || r.CredentialRef != a.Destination.CredentialRef || r.Destination != a.Destination.Reference || r.PolicyHash != "sha256:"+a.PolicySHA256 || strings.TrimPrefix(r.TargetHash, "sha256:") != a.TargetSHA256 {
 		return a, r, &IntegrityError{}
+	}
+	if err = checkSQLiteAccessDelivery(ctx, q, a, r, delivery, m); err != nil {
+		return a, r, err
 	}
 	return a, r, nil
 }
@@ -192,4 +199,56 @@ func changeManifestHash(m sqliteswap.Manifest) string {
 		return ""
 	}
 	return sqliteHash(raw)
+}
+
+func validateSQLiteCredentialAssociation(ctx context.Context, q dataQuerier, r CredentialRecord) error {
+	if r.ChangeReviewID == "" && r.RemotePrefix == "" {
+		return nil
+	}
+	if !changePlanID(r.ChangeReviewID) || r.RemotePrefix == "" {
+		return &IntegrityError{}
+	}
+	activation, err := readSQLiteEpochActivation(ctx, q, r.EpochID)
+	if err != nil || activation.BindingID != r.BindingID {
+		return errors.Join(ErrConflict, err)
+	}
+	access, delivery, err := readSQLiteEpochAccess(ctx, q, activation.AccessID)
+	if err != nil || access.PlanID != r.ChangeReviewID || access.Prefix != r.RemotePrefix || delivery.ID != r.ID {
+		return errors.Join(ErrConflict, err)
+	}
+	return nil
+}
+
+func checkSQLiteAccessDelivery(ctx context.Context, q dataQuerier, a SQLiteEpochAccess, r CredentialRecord, raw []byte, m sqliteswap.Manifest) error {
+	canonical, err := json.Marshal(r)
+	if err != nil || !bytes.Equal(canonical, raw) || r.Version == 0 || r.ReceivedAt.IsZero() || r.ReceivedAt.Location() != time.UTC || r.PlanHash != r.PlanID || !backupcredentials.ValidPlanID(r.PlanID) {
+		return &IntegrityError{}
+	}
+	var bound []byte
+	if err = q.QueryRowContext(ctx, "SELECT canonical FROM data_replica_bindings WHERE id=? AND database_id=?", a.BindingID, m.Facts.DatabaseID).Scan(&bound); err != nil {
+		return err
+	}
+	var binding data.ReplicaBinding
+	if json.Unmarshal(bound, &binding) != nil || binding.Destination != a.Destination || binding.BindingID != a.BindingID || binding.DatabaseID != m.Facts.DatabaseID {
+		return &IntegrityError{}
+	}
+	prefix, err := data.RemotePrefix(binding.Destination.BasePrefix, m.Facts.IncarnationID, m.Facts.DatabaseID, a.EpochID)
+	if err != nil || prefix != a.Prefix {
+		return &IntegrityError{}
+	}
+	var planned []byte
+	err = q.QueryRowContext(ctx, "SELECT canonical FROM data_credential_records WHERE id=? AND binding_id=? AND kind='plan'", changeCredentialID("plan", r.PlanID), r.BindingID).Scan(&planned)
+	if err != nil {
+		return err
+	}
+	var original CredentialRecord
+	if json.Unmarshal(planned, &original) != nil {
+		return &IntegrityError{}
+	}
+	expected := r
+	expected.ID, expected.Kind, expected.ReceivedAt = original.ID, "plan", time.Time{}
+	if !sqliteSameJSON(expected, original) {
+		return &IntegrityError{}
+	}
+	return nil
 }
