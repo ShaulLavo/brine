@@ -52,6 +52,10 @@ func (p ArtifactPublisher) ReplaceService(ctx context.Context, a Artifacts, befo
 		return ErrPublish
 	}
 	if bytes.Equal(raw, a.Service) {
+		exists, err := p.checkFile(ctx, dir, name, a.Service)
+		if err != nil || !exists {
+			return ErrPublish
+		}
 		return p.fsync(ctx, dir)
 	}
 	sum := sha256.Sum256(raw)
