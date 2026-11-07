@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/sqliteswap"
 )
 
 type sqliteEpochActivation struct {
@@ -78,13 +79,33 @@ func (j *SQLiteChangeJournal) activateEpoch(ctx context.Context, tx *sql.Tx, sta
 	return err
 }
 func checkSQLiteChangeActivation(ctx context.Context, q dataQuerier, state SQLiteChangeState) error {
-	a, err := readSQLiteEpochActivation(ctx, q, state.Attempt.NewEpochID)
-	if err != nil || a.AttemptOperationID != state.Attempt.OperationID || a.BindingID != state.Attempt.BindingID || state.Candidate == nil || a.Allocation.DirectoryDevice != state.Candidate.Directory.Device || a.Allocation.DirectoryInode != state.Candidate.Directory.Inode {
-		return errors.Join(&IntegrityError{}, err)
+	a, err := readSQLiteEpochActivationRecord(ctx, q, state.Attempt.NewEpochID)
+	if err != nil {
+		return err
+	}
+	return qualifySQLiteActivationAllocation(a, state)
+}
+func readSQLiteEpochActivation(ctx context.Context, q dataQuerier, epoch data.ReplicaEpochID) (sqliteEpochActivation, error) {
+	a, err := readSQLiteEpochActivationRecord(ctx, q, epoch)
+	if err != nil {
+		return a, err
+	}
+	state, err := readSQLiteChangeAttemptHistory(ctx, q, a.AttemptOperationID)
+	if err != nil {
+		return a, err
+	}
+	if err = readSQLiteChangeCompletionEvidence(ctx, q, &state); err != nil {
+		return a, err
+	}
+	return a, qualifySQLiteActivationAllocation(a, state)
+}
+func qualifySQLiteActivationAllocation(a sqliteEpochActivation, state SQLiteChangeState) error {
+	if state.Completion == nil || state.Completion.Outcome != sqliteswap.Completed || state.Candidate == nil || a.AttemptOperationID != state.Attempt.OperationID || a.EpochID != state.Attempt.NewEpochID || a.BindingID != state.Attempt.BindingID || a.Allocation.DatabaseID != state.Manifest.Facts.DatabaseID || a.Allocation.IncarnationID != state.Manifest.Facts.IncarnationID || a.Allocation.DirectoryDevice != state.Candidate.Directory.Device || a.Allocation.DirectoryInode != state.Candidate.Directory.Inode {
+		return &IntegrityError{}
 	}
 	return nil
 }
-func readSQLiteEpochActivation(ctx context.Context, q dataQuerier, epoch data.ReplicaEpochID) (sqliteEpochActivation, error) {
+func readSQLiteEpochActivationRecord(ctx context.Context, q dataQuerier, epoch data.ReplicaEpochID) (sqliteEpochActivation, error) {
 	var a sqliteEpochActivation
 	var binding data.ReplicaBindingID
 	var version uint64
@@ -137,8 +158,13 @@ func readCurrentSQLiteAllocation(ctx context.Context, q dataQuerier, database da
 		return nil, err
 	}
 	activated, err := readSQLiteEpochActivation(ctx, q, epoch)
-	if err != nil || activated.Allocation.DatabaseID != database || activated.Allocation.IncarnationID != original.IncarnationID || activated.Allocation.RootDevice != original.RootDevice || activated.Allocation.RootInode != original.RootInode || !activated.Allocation.AllocatedAt.Equal(original.AllocatedAt) {
-		return nil, errors.Join(&IntegrityError{}, err)
+	if err != nil {
+		return nil, err
+	}
+	expected := *original
+	expected.DirectoryDevice, expected.DirectoryInode = activated.Allocation.DirectoryDevice, activated.Allocation.DirectoryInode
+	if !sqliteSameJSON(expected, activated.Allocation) {
+		return nil, &IntegrityError{}
 	}
 	receipt := activated.Allocation
 	return &receipt, nil

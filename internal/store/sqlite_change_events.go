@@ -61,7 +61,7 @@ func (j *SQLiteChangeJournal) append(ctx context.Context, stage sqliteswap.Stage
 	if err != nil {
 		return sqliteswap.Event{}, err
 	}
-	if stage != sqliteswap.AbandonIntent && stage != sqliteswap.RevertIntent {
+	if !sqliteChangeAbandonStage(stage) {
 		if err = j.checkForward(ctx, tx, state, o, stage); err != nil {
 			return sqliteswap.Event{}, err
 		}

@@ -111,6 +111,15 @@ func (j *SQLiteChangeJournal) finishTx(ctx context.Context, tx *sql.Tx, state SQ
 	return receipt, nil
 }
 func readSQLiteChangeCompletion(ctx context.Context, q dataQuerier, state *SQLiteChangeState) error {
+	if err := readSQLiteChangeCompletionEvidence(ctx, q, state); err != nil {
+		return err
+	}
+	if state.Completion != nil && state.Completion.Outcome == sqliteswap.Completed {
+		return checkSQLiteChangeActivation(ctx, q, *state)
+	}
+	return nil
+}
+func readSQLiteChangeCompletionEvidence(ctx context.Context, q dataQuerier, state *SQLiteChangeState) error {
 	var operation string
 	var outcome sqliteswap.Stage
 	var raw []byte
@@ -153,9 +162,6 @@ func readSQLiteChangeCompletion(ctx context.Context, q dataQuerier, state *SQLit
 	}
 	if outcome == sqliteswap.Completed {
 		if err = checkSQLiteChangeCompletionAuthorization(ctx, q, *state, r); err != nil {
-			return err
-		}
-		if err = checkSQLiteChangeActivation(ctx, q, *state); err != nil {
 			return err
 		}
 	}

@@ -241,13 +241,10 @@ func checkSQLiteAccessDelivery(ctx context.Context, q dataQuerier, a SQLiteEpoch
 	if err != nil {
 		return err
 	}
-	var original CredentialRecord
-	if json.Unmarshal(planned, &original) != nil {
-		return &IntegrityError{}
-	}
 	expected := r
-	expected.ID, expected.Kind, expected.ReceivedAt = original.ID, "plan", time.Time{}
-	if !sqliteSameJSON(expected, original) {
+	expected.ID, expected.Kind, expected.ReceivedAt = changeCredentialID("plan", r.PlanID), "plan", time.Time{}
+	encoded, err := json.Marshal(expected)
+	if err != nil || !bytes.Equal(encoded, planned) {
 		return &IntegrityError{}
 	}
 	return nil

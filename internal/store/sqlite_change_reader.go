@@ -36,6 +36,14 @@ func (s *Store) ReadSQLiteChangeAttempt(ctx context.Context, operation string) (
 	return state, tx.Commit()
 }
 func readSQLiteChangeAttempt(ctx context.Context, q dataQuerier, operation string) (SQLiteChangeState, error) {
+	state, err := readSQLiteChangeAttemptHistory(ctx, q, operation)
+	if err != nil {
+		return state, err
+	}
+	err = readSQLiteChangeCompletion(ctx, q, &state)
+	return state, err
+}
+func readSQLiteChangeAttemptHistory(ctx context.Context, q dataQuerier, operation string) (SQLiteChangeState, error) {
 	var state SQLiteChangeState
 	var columns sqliteswap.Attempt
 	var raw []byte
@@ -80,9 +88,6 @@ func readSQLiteChangeAttempt(ctx context.Context, q dataQuerier, operation strin
 		return state, err
 	}
 	if err = readSQLiteChangeCapacityChecks(ctx, q, &state); err != nil {
-		return state, err
-	}
-	if err = readSQLiteChangeCompletion(ctx, q, &state); err != nil {
 		return state, err
 	}
 	return state, nil
