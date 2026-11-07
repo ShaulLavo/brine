@@ -44,7 +44,7 @@ func TestDropMigrationPreservesGenuineV35Rows(t *testing.T) {
 		t.Fatal("v36 changed preexisting durable rows")
 	}
 	var version int
-	if err = s.db.QueryRowContext(t.Context(), "SELECT version FROM schema_version").Scan(&version); err != nil || version != 36 {
+	if err = s.db.QueryRowContext(t.Context(), "SELECT version FROM schema_version").Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatal(version, err)
 	}
 	if _, err = s.GetOperation(t.Context(), secret.ID); err != nil {

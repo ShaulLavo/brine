@@ -32,19 +32,16 @@ type TaskOutcome struct {
 func DecodeTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
 	switch op.Kind {
 	case DropApply, DropResolve:
-		if op.Kind == DropResolve {
-			if prepared, err := DecodeDropPreparationReceipt(raw); err == nil && prepared.OperationID == op.ID && prepared.PlanID == op.SecretRef && prepared.RecoveryOf == op.RecoveryOf {
-				return prepared, nil
-			}
-		}
-		receipt, err := drop.DecodeReceipt(raw)
-		if err != nil || string(receipt.OperationID) != op.ID || receipt.PlanID != op.SecretRef || string(receipt.RecoveryOf) != op.RecoveryOf || op.Kind == DropApply && string(receipt.AttemptOperationID) != op.ID {
-			return nil, strictjson.ErrObject
-		}
-		return receipt, nil
+		return decodeDropTaskReceipt(op, raw)
 	case DropUploadPrepare:
 		receipt, err := DecodeDropPreparationReceipt(raw)
 		if err != nil || receipt.OperationID != op.ID || receipt.PlanID != op.SecretRef {
+			return nil, strictjson.ErrObject
+		}
+		return receipt, nil
+	case SQLiteRetire, SQLiteRetireResolve:
+		receipt, err := archive.DecodeRemovalReceipt(raw)
+		if err != nil || receipt.OperationID != op.ID || op.Kind == SQLiteRetire && receipt.AttemptOperationID != op.ID || op.Kind == SQLiteRetireResolve && receipt.AttemptOperationID != op.RecoveryOf {
 			return nil, strictjson.ErrObject
 		}
 		return receipt, nil
@@ -165,4 +162,17 @@ func DecodeTaskOutcome(op Operation, raw []byte) (TaskOutcome, error) {
 		return TaskOutcome{}, strictjson.ErrObject
 	}
 	return o, nil
+}
+
+func decodeDropTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
+	if op.Kind == DropResolve {
+		if prepared, err := DecodeDropPreparationReceipt(raw); err == nil && prepared.OperationID == op.ID && prepared.PlanID == op.SecretRef && prepared.RecoveryOf == op.RecoveryOf {
+			return prepared, nil
+		}
+	}
+	receipt, err := drop.DecodeReceipt(raw)
+	if err != nil || string(receipt.OperationID) != op.ID || receipt.PlanID != op.SecretRef || string(receipt.RecoveryOf) != op.RecoveryOf || op.Kind == DropApply && string(receipt.AttemptOperationID) != op.ID {
+		return nil, strictjson.ErrObject
+	}
+	return receipt, nil
 }

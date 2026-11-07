@@ -41,6 +41,8 @@ const (
 	NativeRetireResolve       Kind = "native_retire_resolve"
 	ArchiveMaintenanceApply   Kind = "archive_maintenance_apply"
 	ArchiveMaintenanceResolve Kind = "archive_maintenance_resolve"
+	SQLiteRetire              Kind = "sqlite_retire"
+	SQLiteRetireResolve       Kind = "sqlite_retire_resolve"
 	SQLitePrepare             Kind = "sqlite_prepare"
 	SQLitePrepareAbandon      Kind = "sqlite_prepare_abandon"
 )
@@ -75,8 +77,10 @@ func ValidIntent(i Intent) bool {
 		return i.PlanID == "" && i.App == "" && planID.MatchString(i.SecretRef) && operationID.MatchString(i.RecoveryOf)
 	case ModulePublishApply, NativeLiveRestore, NativeRetire, ArchiveMaintenanceApply:
 		return i.PlanID == "" && appName.MatchString(i.App) && planID.MatchString(i.SecretRef)
-	case SQLitePrepare, SQLitePrepareAbandon:
+	case SQLitePrepare, SQLitePrepareAbandon, SQLiteRetire:
 		return i.PlanID == "" && appName.MatchString(i.App) && sqliteInputHash.MatchString(i.SecretRef)
+	case SQLiteRetireResolve:
+		return i.PlanID == "" && appName.MatchString(i.App) && sqliteInputHash.MatchString(i.SecretRef) && operationID.MatchString(i.RecoveryOf)
 	case NativeBackupResolve:
 		return i.PlanID == "" && appName.MatchString(i.App) && regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(i.SecretRef) && operationID.MatchString(i.RecoveryOf)
 	case ModulePublishResolve, NativeLiveRestoreResolve, NativeRetireResolve, ArchiveMaintenanceResolve:
@@ -122,7 +126,7 @@ func TransitionsFor(kind Kind) map[State][]State {
 	switch kind {
 	case Deploy, Resolve:
 		return Transitions()
-	case DropUploadPrepare, DropApply, DropResolve, NativeBackupResolve, Reconcile, RestoreTest, CredentialActivation, DataInitApply, NativeCapture, NativeRestoreTest, NativePrepare, NativePrepareAbandon, NativeRecoverySet, NativeBackupActivate, ModulePublishApply, ModulePublishResolve, NativeLiveRestore, NativeLiveRestoreResolve, NativeRetire, NativeRetireResolve, ArchiveMaintenanceApply, ArchiveMaintenanceResolve, SQLitePrepare, SQLitePrepareAbandon:
+	case DropUploadPrepare, DropApply, DropResolve, NativeBackupResolve, Reconcile, RestoreTest, CredentialActivation, DataInitApply, NativeCapture, NativeRestoreTest, NativePrepare, NativePrepareAbandon, NativeRecoverySet, NativeBackupActivate, ModulePublishApply, ModulePublishResolve, NativeLiveRestore, NativeLiveRestoreResolve, NativeRetire, NativeRetireResolve, ArchiveMaintenanceApply, ArchiveMaintenanceResolve, SQLitePrepare, SQLitePrepareAbandon, SQLiteRetire, SQLiteRetireResolve:
 		return map[State][]State{Queued: {LaunchUnknown, Preflight, Failed, RecoveryRequired}, LaunchUnknown: {Preflight, Failed, RecoveryRequired}, Preflight: {Succeeded, Failed, RecoveryRequired}}
 	case SecretSet, NativeMaterialSet, CDN:
 		return map[State][]State{Queued: {Preparing}, Preparing: {Succeeded, Failed, RecoveryRequired}}
@@ -230,12 +234,12 @@ func ValidateOperationEvent(op Operation, e Event) error {
 
 // IsTask identifies reference-only detached work; handlers own their host locking.
 func (k Kind) IsTask() bool {
-	return k.IsDrop() || k == ArchiveMaintenanceApply || k == ArchiveMaintenanceResolve || k == NativeBackupResolve || k == RestoreTest || k == CredentialActivation || k == DataInitApply || k == NativeCapture || k == NativeRestoreTest || k == NativePrepare || k == NativePrepareAbandon || k == NativeRecoverySet || k == NativeBackupActivate || k == ModulePublishApply || k == ModulePublishResolve || k == NativeLiveRestore || k == NativeLiveRestoreResolve || k == NativeRetire || k == NativeRetireResolve || k == SQLitePrepare || k == SQLitePrepareAbandon
+	return k == SQLiteRetire || k == SQLiteRetireResolve || k.IsDrop() || k == ArchiveMaintenanceApply || k == ArchiveMaintenanceResolve || k == NativeBackupResolve || k == RestoreTest || k == CredentialActivation || k == DataInitApply || k == NativeCapture || k == NativeRestoreTest || k == NativePrepare || k == NativePrepareAbandon || k == NativeRecoverySet || k == NativeBackupActivate || k == ModulePublishApply || k == ModulePublishResolve || k == NativeLiveRestore || k == NativeLiveRestoreResolve || k == NativeRetire || k == NativeRetireResolve || k == SQLitePrepare || k == SQLitePrepareAbandon
 }
 
 func (k Kind) IsResolver() bool {
 	switch k {
-	case DropResolve, Resolve, ModulePublishResolve, NativeLiveRestoreResolve, NativeRetireResolve, NativeBackupResolve, ArchiveMaintenanceResolve:
+	case SQLiteRetireResolve, DropResolve, Resolve, ModulePublishResolve, NativeLiveRestoreResolve, NativeRetireResolve, NativeBackupResolve, ArchiveMaintenanceResolve:
 		return true
 	default:
 		return false

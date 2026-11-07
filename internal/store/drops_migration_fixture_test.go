@@ -8,6 +8,7 @@ import (
 
 func makeExactV35DropFixture(t *testing.T, s *Store) {
 	t.Helper()
+	makeExactV36RemovalFixture(t, s)
 	requireNoDropMetadataForRewind(t, s)
 	// Rebuild the operations CHECK from the frozen migration itself, not by
 	// relabeling the candidate schema. Every U5 object is removed from this fixture.

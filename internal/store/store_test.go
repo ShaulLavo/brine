@@ -86,7 +86,7 @@ func openTest(t testing.TB) *Store {
 	if e := os.WriteFile(filepath.Join(dir, "control.db"), data, 0600); e != nil {
 		t.Fatal(e)
 	}
-	s, e := Open(dir)
+	s, e := OpenContext(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
 	}
