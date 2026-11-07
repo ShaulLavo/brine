@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/ShaulLavo/brine/internal/data"
@@ -19,6 +20,7 @@ import (
 // SQLiteMutationGuard(); a structurally similar port implementation without
 // it cannot authorize a SQLite preparation journal effect.
 type SQLiteMutationGuard struct {
+	commitMu  sync.Mutex
 	reserved  bool
 	removal   *SQLiteRemovalGuard
 	store     *Store
@@ -70,6 +72,8 @@ func (g *SQLiteMutationGuard) Release() error {
 		g.removal.commitMu.Lock()
 		defer g.removal.commitMu.Unlock()
 	}
+	g.commitMu.Lock()
+	defer g.commitMu.Unlock()
 	if g.released.Swap(true) {
 		return nil
 	}
@@ -122,6 +126,8 @@ func (h *SQLiteSourceHold) ReleaseSource(cleanup func() error) error {
 		h.guard.removal.commitMu.Lock()
 		defer h.guard.removal.commitMu.Unlock()
 	}
+	h.guard.commitMu.Lock()
+	defer h.guard.commitMu.Unlock()
 	var err error
 	if cleanup != nil {
 		err = cleanup()

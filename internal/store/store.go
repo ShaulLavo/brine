@@ -35,7 +35,7 @@ type Release = ops.Release
 
 const MaxEventBytes = ops.MaxEventBytes
 const MaxPlanBytes = 16 << 20
-const SchemaVersion = 37
+const SchemaVersion = 38
 
 var ErrNotFound = errors.New("control record not found")
 var ErrConflict = errors.New("conflicting control record")
@@ -355,6 +355,12 @@ func (s *Store) migrate(ctx context.Context) (err error) {
 		}
 	}
 
+	if version < 38 {
+		if err = migrateSQLiteChanges(ctx, tx); err != nil {
+			return err
+		}
+	}
+
 	// Transitions are the current per-kind journal contract. Add new supported
 	// edges transactionally without changing durable operation identities.
 	if err = migrateOperationTransitions(ctx, tx); err != nil {
@@ -501,7 +507,7 @@ func insertLegacyTransitions(ctx context.Context, tx *sql.Tx, from ops.State, to
 	return nil
 }
 func migrateOperationTransitions(ctx context.Context, tx *sql.Tx) error {
-	for _, kind := range []ops.Kind{ops.CDN, ops.Deploy, ops.SecretSet, ops.NativeMaterialSet, ops.ArchiveMaintenanceApply, ops.ArchiveMaintenanceResolve, ops.Reconcile, ops.Resolve, ops.RestoreTest, ops.CredentialActivation, ops.DataInitApply, ops.NativeCapture, ops.NativeRestoreTest, ops.NativePrepare, ops.NativePrepareAbandon, ops.NativeRecoverySet, ops.NativeBackupActivate, ops.NativeBackupResolve, ops.ModulePublishApply, ops.ModulePublishResolve, ops.NativeLiveRestore, ops.NativeLiveRestoreResolve, ops.NativeRetire, ops.NativeRetireResolve, ops.SQLitePrepare, ops.SQLitePrepareAbandon, ops.SQLiteRetire, ops.SQLiteRetireResolve} {
+	for _, kind := range []ops.Kind{ops.CDN, ops.Deploy, ops.SecretSet, ops.NativeMaterialSet, ops.ArchiveMaintenanceApply, ops.ArchiveMaintenanceResolve, ops.Reconcile, ops.Resolve, ops.RestoreTest, ops.CredentialActivation, ops.DataInitApply, ops.NativeCapture, ops.NativeRestoreTest, ops.NativePrepare, ops.NativePrepareAbandon, ops.NativeRecoverySet, ops.NativeBackupActivate, ops.NativeBackupResolve, ops.ModulePublishApply, ops.ModulePublishResolve, ops.NativeLiveRestore, ops.NativeLiveRestoreResolve, ops.NativeRetire, ops.NativeRetireResolve, ops.SQLitePrepare, ops.SQLitePrepareAbandon, ops.SQLiteRetire, ops.SQLiteRetireResolve, ops.SQLiteMigrate, ops.SQLiteChangeResolve} {
 		if err := migrateKindTransitions(ctx, tx, kind); err != nil {
 			return err
 		}

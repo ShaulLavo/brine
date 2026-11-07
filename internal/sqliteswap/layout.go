@@ -111,3 +111,7 @@ func Classify(l Layout, o LayoutObservation) LayoutState {
 	}
 	return Conflict
 }
+
+func (o LocationObservation) IsCandidate(parent Parent, candidate CandidateSeal) bool {
+	return o.target(parent, &candidate)
+}

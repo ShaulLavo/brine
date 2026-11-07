@@ -61,6 +61,7 @@ type document struct {
 	AllowArchivePurge    bool                             `toml:"allow_archive_purge" json:"allow_archive_purge,omitempty"`
 	AllowLiveRestore     bool                             `toml:"allow_live_restore" json:"allow_live_restore,omitempty"`
 	SpacetimeDB          *SpacetimePolicy                 `toml:"spacetimedb" json:"spacetimedb,omitempty"`
+	SQLiteDataChanges    *persistent.InitializationBounds `toml:"sqlite_data_changes" json:"sqlite_data_changes,omitempty"`
 	SQLiteArchiveRemoval *persistent.InitializationBounds `toml:"sqlite_archive_removal" json:"sqlite_archive_removal,omitempty"`
 	DataInitialization   *persistent.InitializationBounds `toml:"data_initialization" json:"data_initialization,omitempty"`
 	BackupRetention      []persistent.RetentionEvidence   `toml:"backup_retention" json:"backup_retention,omitempty"`
@@ -104,6 +105,12 @@ func (p Policy) InitializationBounds() (persistent.InitializationBounds, bool) {
 		return persistent.InitializationBounds{}, false
 	}
 	return *p.config.DataInitialization, p.config.DataInitialization.Valid()
+}
+func (p Policy) SQLiteChangeBounds() (persistent.InitializationBounds, bool) {
+	if p.config == nil || p.config.SQLiteDataChanges == nil {
+		return persistent.InitializationBounds{}, false
+	}
+	return *p.config.SQLiteDataChanges, p.config.SQLiteDataChanges.Valid()
 }
 func (p Policy) SQLiteRemovalBounds() (persistent.InitializationBounds, bool) {
 	if p.config == nil || p.config.SQLiteArchiveRemoval == nil {
@@ -223,6 +230,9 @@ func Parse(data []byte) (Policy, error) {
 	slices.SortFunc(raw.BackupRetention, func(a, b persistent.RetentionEvidence) int {
 		return strings.Compare(string(a.Destination), string(b.Destination))
 	})
+	if raw.SQLiteDataChanges != nil && !raw.SQLiteDataChanges.Valid() {
+		return bad("policy.invalid_change_bounds", "sqlite_data_changes", "positive bounded backup age, restore age and recovery window are required")
+	}
 	if raw.SQLiteArchiveRemoval != nil && !raw.SQLiteArchiveRemoval.Valid() {
 		return bad("policy.invalid_removal_bounds", "sqlite_archive_removal", "positive bounded backup age, restore age and recovery window are required")
 	}
@@ -331,13 +341,13 @@ func Parse(data []byte) (Policy, error) {
 }
 
 func exactKeys(keys map[string]any) bool {
-	if !onlyKeys(keys, "schema_version", "version", "allowed_registries", "allowed_domains", "app_ports", "allowed_secrets", "resources", "persistent_roots", "minimum_free_disk_bytes", "caddy_port", "backup", "backup_destinations", "backup_retention", "sqlite_archive_removal", "data_initialization", "spacetimedb", "allow_live_restore", "allow_archive_purge", "cdn_bindings", "udp_grants") {
+	if !onlyKeys(keys, "schema_version", "version", "allowed_registries", "allowed_domains", "app_ports", "allowed_secrets", "resources", "persistent_roots", "minimum_free_disk_bytes", "caddy_port", "backup", "backup_destinations", "backup_retention", "sqlite_data_changes", "sqlite_archive_removal", "data_initialization", "spacetimedb", "allow_live_restore", "allow_archive_purge", "cdn_bindings", "udp_grants") {
 		return false
 	}
 	if v, ok := keys["cdn_bindings"]; ok && !exactCDNBindingRows(v) {
 		return false
 	}
-	for key, allowed := range map[string][]string{"sqlite_archive_removal": {"max_backup_age_seconds", "max_restore_test_age_seconds", "recovery_window_seconds"}, "spacetimedb": {"license_use", "license_authority", "capture_interval_seconds", "verification_interval_seconds", "max_remote_loss_seconds", "max_maintenance_seconds"}, "data_initialization": {"max_backup_age_seconds", "max_restore_test_age_seconds", "recovery_window_seconds"}, "backup": {"min_sync_interval", "max_sync_interval", "snapshot_interval", "min_snapshot_interval", "max_snapshot_interval"}, "app_ports": {"min", "max"}, "resources": {"memory_mb", "pids_limit"}} {
+	for key, allowed := range map[string][]string{"sqlite_data_changes": {"max_backup_age_seconds", "max_restore_test_age_seconds", "recovery_window_seconds"}, "sqlite_archive_removal": {"max_backup_age_seconds", "max_restore_test_age_seconds", "recovery_window_seconds"}, "spacetimedb": {"license_use", "license_authority", "capture_interval_seconds", "verification_interval_seconds", "max_remote_loss_seconds", "max_maintenance_seconds"}, "data_initialization": {"max_backup_age_seconds", "max_restore_test_age_seconds", "recovery_window_seconds"}, "backup": {"min_sync_interval", "max_sync_interval", "snapshot_interval", "min_snapshot_interval", "max_snapshot_interval"}, "app_ports": {"min", "max"}, "resources": {"memory_mb", "pids_limit"}} {
 		v, present := keys[key]
 		if !present {
 			continue

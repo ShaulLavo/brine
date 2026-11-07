@@ -462,7 +462,7 @@ func checkSQLiteAbandoned(ctx context.Context, tx *sql.Tx, prev sqlitePreparatio
 }
 
 // checkSQLiteFence requires the immutable fence identity, and when given, its state.
-func checkSQLiteFence(ctx context.Context, tx *sql.Tx, f data.QuiescenceFence, state data.FenceState) error {
+func checkSQLiteFence(ctx context.Context, tx dataQuerier, f data.QuiescenceFence, state data.FenceState) error {
 	var current data.FenceState
 	err := tx.QueryRowContext(ctx, "SELECT state FROM data_fences WHERE id=? AND operation_id=? AND database_id=? AND incarnation_id=?", f.ID, f.OperationID, f.DatabaseID, f.IncarnationID).Scan(&current)
 	if err != nil || state != "" && current != state {

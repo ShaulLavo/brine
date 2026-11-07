@@ -38,6 +38,15 @@ func (s Service) Submit(ctx context.Context, intent ops.Intent, key string) (acc
 }
 
 func (r Runner) runTask(ctx context.Context, op ops.Operation) error {
+	if isSQLiteChangeTask(op.Kind) {
+		outcome, err := r.readSQLiteChangeResult(ctx, op)
+		if err != nil {
+			return err
+		}
+		if outcome != nil {
+			return settledSQLiteTask(op, outcome, nil, nil)
+		}
+	}
 	if isSQLiteRetireTask(op.Kind) {
 		outcome, err := r.readSQLiteRetireResult(ctx, op)
 		if err != nil {
@@ -63,6 +72,9 @@ func (r Runner) runTask(ctx context.Context, op ops.Operation) error {
 	}
 	op.State = ops.Preflight
 	receipt, runErr := handler(ctx, op)
+	if isSQLiteChangeTask(op.Kind) {
+		return r.finishSQLiteChangeTask(ctx, op, receipt, runErr)
+	}
 	if isSQLiteRetireTask(op.Kind) {
 		return r.finishSQLiteRetireTask(ctx, op, receipt, runErr)
 	}

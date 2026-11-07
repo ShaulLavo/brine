@@ -13,6 +13,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/restore"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
+	"github.com/ShaulLavo/brine/internal/sqliteswap"
 	"github.com/ShaulLavo/brine/internal/strictjson"
 )
 
@@ -30,6 +31,12 @@ type TaskOutcome struct {
 
 func DecodeTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
 	switch op.Kind {
+	case SQLiteMigrate, SQLiteChangeResolve:
+		receipt, err := sqliteswap.DecodeReceipt(raw)
+		if err != nil || receipt.OperationID != op.ID || receipt.InputSHA256 != op.SecretRef || op.Kind == SQLiteMigrate && receipt.AttemptOperationID != op.ID || op.Kind == SQLiteChangeResolve && receipt.AttemptOperationID != op.RecoveryOf {
+			return nil, strictjson.ErrObject
+		}
+		return receipt, nil
 	case SQLiteRetire, SQLiteRetireResolve:
 		receipt, err := archive.DecodeRemovalReceipt(raw)
 		if err != nil || receipt.OperationID != op.ID || op.Kind == SQLiteRetire && receipt.AttemptOperationID != op.ID || op.Kind == SQLiteRetireResolve && receipt.AttemptOperationID != op.RecoveryOf {

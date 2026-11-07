@@ -39,7 +39,9 @@ type prepFixture struct {
 	keys     int
 }
 
-func newPrepFixture(t *testing.T) *prepFixture {
+func newPrepFixture(t *testing.T) *prepFixture { return newPrepFixtureDelivery(t, true) }
+
+func newPrepFixtureDelivery(t *testing.T, delivered bool) *prepFixture {
 	t.Helper()
 	ctx := context.Background()
 	fx := &prepFixture{t: t, s: openTest(t)}
@@ -63,7 +65,9 @@ func newPrepFixture(t *testing.T) *prepFixture {
 	in.Desired.SchemaDefinitions = []data.SQLiteSchemaDefinition{{Database: "main", Marker: "v1", CatalogSHA256: catalog}}
 	in.Desired.BackupRetention = []data.RetentionEvidence{{Destination: "primary", Endpoint: req.Destination.Endpoint, Bucket: req.Destination.Bucket, BasePrefix: req.Destination.BasePrefix, VerificationID: verification, VerifiedAt: now.Add(-time.Hour).Format(time.RFC3339Nano), FreshnessSeconds: 86400, NoObjectExpiration: true}}
 	fx.commitRelease(in, "prep-release")
-	fx.recordCredential(now.Add(2 * time.Hour))
+	if delivered {
+		fx.recordCredential(now.Add(2 * time.Hour))
+	}
 	allocation := data.AllocationReceipt{DatabaseID: fx.reserved.Database.DatabaseID, IncarnationID: fx.reserved.Database.IncarnationID, RootDevice: 7, RootInode: 8, DirectoryDevice: 7, DirectoryInode: 9, AllocatedAt: now}
 	if err = fx.s.RecordAllocation(ctx, allocation); err != nil {
 		t.Fatal(err)

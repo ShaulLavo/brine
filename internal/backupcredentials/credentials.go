@@ -144,18 +144,27 @@ func (p Packet) environment() []byte {
 }
 
 type Scope struct {
-	TargetHash    string `json:"target_hash"`
-	App           string `json:"app"`
-	CredentialRef string `json:"credential_ref"`
-	Destination   string `json:"destination"`
-	Binding       string `json:"binding"`
-	Epoch         string `json:"epoch"`
-	PolicyHash    string `json:"policy_hash"`
-	Fenced        bool   `json:"fenced"`
+	ChangeReviewID string `json:"change_review_id,omitempty"`
+	RemotePrefix   string `json:"remote_prefix,omitempty"`
+	TargetHash     string `json:"target_hash"`
+	App            string `json:"app"`
+	CredentialRef  string `json:"credential_ref"`
+	Destination    string `json:"destination"`
+	Binding        string `json:"binding"`
+	Epoch          string `json:"epoch"`
+	PolicyHash     string `json:"policy_hash"`
+	Fenced         bool   `json:"fenced"`
 }
 
 func (s Scope) valid() bool {
-	return hashPattern.MatchString(s.TargetHash) && namePattern.MatchString(s.App) && namePattern.MatchString(s.CredentialRef) && namePattern.MatchString(s.Destination) && idPattern.MatchString(s.Binding) && idPattern.MatchString(s.Epoch) && hashPattern.MatchString(s.PolicyHash) && !s.Fenced
+	return validChangeReviewScope(s) && hashPattern.MatchString(s.TargetHash) && namePattern.MatchString(s.App) && namePattern.MatchString(s.CredentialRef) && namePattern.MatchString(s.Destination) && idPattern.MatchString(s.Binding) && idPattern.MatchString(s.Epoch) && hashPattern.MatchString(s.PolicyHash) && !s.Fenced
+}
+
+func validChangeReviewScope(s Scope) bool {
+	if s.ChangeReviewID == "" {
+		return s.RemotePrefix == ""
+	}
+	return hashPattern.MatchString(s.ChangeReviewID) && strings.HasSuffix(s.RemotePrefix, "/") && len(s.RemotePrefix) <= 4096 && !strings.ContainsAny(s.RemotePrefix, "\x00\r\n")
 }
 
 type Plan struct {
@@ -479,7 +488,7 @@ func DecodePlan(raw []byte) (Plan, error) {
 	if err != nil {
 		return Plan{}, ErrInvalid
 	}
-	if _, err := strictjson.Object(f["scope"], "target_hash", "app", "credential_ref", "destination", "binding", "epoch", "policy_hash", "fenced"); err != nil {
+	if _, err := optionalObject(f["scope"], []string{"target_hash", "app", "credential_ref", "destination", "binding", "epoch", "policy_hash", "fenced"}, "change_review_id", "remote_prefix"); err != nil {
 		return Plan{}, ErrInvalid
 	}
 	var p Plan
@@ -493,7 +502,7 @@ func DecodeReceipt(raw []byte) (Receipt, error) {
 	if err != nil {
 		return Receipt{}, ErrInvalid
 	}
-	if _, err := strictjson.Object(f["scope"], "target_hash", "app", "credential_ref", "destination", "binding", "epoch", "policy_hash", "fenced"); err != nil {
+	if _, err := optionalObject(f["scope"], []string{"target_hash", "app", "credential_ref", "destination", "binding", "epoch", "policy_hash", "fenced"}, "change_review_id", "remote_prefix"); err != nil {
 		return Receipt{}, ErrInvalid
 	}
 	if health, ok := f["health"]; ok {

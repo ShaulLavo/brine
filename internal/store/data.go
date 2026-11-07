@@ -481,8 +481,10 @@ func (s *Store) ReadCredentialScopes(ctx context.Context, app string) ([]Credent
 // CredentialRecord is deliberately incapable of carrying credential values.
 // P04-03 owns delivery and presentation types; this is their durable reference.
 type CredentialRecord struct {
-	App           string `json:"app"`
-	CredentialRef string `json:"credential_ref"`
+	ChangeReviewID string `json:"change_review_id,omitempty"`
+	RemotePrefix   string `json:"remote_prefix,omitempty"`
+	App            string `json:"app"`
+	CredentialRef  string `json:"credential_ref"`
 	// Requester comes only from the authenticated dispatcher identity, never
 	// from a request packet or credential delivery payload.
 	Requester   string                    `json:"requester"`
