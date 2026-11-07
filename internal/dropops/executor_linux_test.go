@@ -121,7 +121,14 @@ func startUpload(t *testing.T, e *Executor, data []byte) (string, <-chan error) 
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	t.Cleanup(cancel)
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("worker not stopped")
+		}
+	})
 	go func() {
 		defer close(done)
 		done <- (jobs.Runner{Store: e.Store, TaskHandlers: map[ops.Kind]jobs.TaskHandler{ops.DropUploadPrepare: e.Prepare}}).Run(ctx, accepted.OperationID)
@@ -140,14 +147,6 @@ func startUpload(t *testing.T, e *Executor, data []byte) (string, <-chan error) 
 		case <-time.After(time.Millisecond):
 		}
 	}
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("worker not stopped")
-		}
-	})
 	return accepted.OperationID, done
 }
 func TestRealPreparationSubmitRunReceiptStatus(t *testing.T) {
