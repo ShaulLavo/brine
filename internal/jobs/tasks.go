@@ -77,6 +77,9 @@ func (r Runner) runTask(ctx context.Context, op ops.Operation) error {
 	journal, cancel := context.WithTimeout(context.WithoutCancel(ctx), JournalTimeout)
 	defer cancel()
 	completeErr := state.CompleteTask(journal, op.ID, to, outcome)
+	if completeErr != nil && op.Kind.IsDrop() {
+		completeErr = r.reconcileDropCompletion(journal, op, to, outcome, completeErr)
+	}
 	return errors.Join(runErr, completeErr)
 }
 

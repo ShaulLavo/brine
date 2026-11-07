@@ -93,10 +93,8 @@ func (s *Store) CompleteDropReap(ctx context.Context, operation string) error {
 		if u.ConsumerOperationID != "" || u.State != "reaping" {
 			return false, ErrConflict
 		}
-		if u.Preparation != nil {
-			if e = dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET state='abandoned',state_version=state_version+1 WHERE id=? AND state='planned' AND state_version=1", u.Preparation.Incarnation)); e != nil {
-				return false, e
-			}
+		if e = abandonReapedDrop(ctx, tx, u); e != nil {
+			return false, e
 		}
 		if e = dropChanged(tx.ExecContext(ctx, "UPDATE drop_uploads SET state='reaped',version=version+1 WHERE id=? AND state='reaping'", u.ID)); e != nil {
 			return false, e
@@ -118,4 +116,11 @@ func validateDropReapCompletion(ctx context.Context, tx *sql.Tx, p drop.Plan, a 
 		return ErrConflict
 	}
 	return nil
+}
+
+func abandonReapedDrop(ctx context.Context, tx *sql.Tx, u DropUpload) error {
+	if u.Preparation == nil {
+		return nil
+	}
+	return dropChanged(tx.ExecContext(ctx, "UPDATE drop_incarnations SET state='abandoned',state_version=state_version+1 WHERE id=? AND state='planned' AND state_version=1", u.Preparation.Incarnation))
 }

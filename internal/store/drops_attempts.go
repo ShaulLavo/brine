@@ -83,8 +83,10 @@ func admitInitialDropPlan(ctx context.Context, tx *sql.Tx, p drop.Plan, a DropAd
 	if p.Action == drop.GatewayEnable {
 		return nil
 	}
-	if err := enabledDropGateway(ctx, tx, p.GatewayRevision); err != nil {
-		return err
+	if p.Action != drop.Delete && p.Action != drop.TTLDispose && p.Action != drop.ReapUpload {
+		if err := enabledDropGateway(ctx, tx, p.GatewayRevision); err != nil {
+			return err
+		}
 	}
 	if p.Action == drop.GatewayDisable {
 		return nil
@@ -110,6 +112,9 @@ func admitInitialDropPlan(ctx context.Context, tx *sql.Tx, p drop.Plan, a DropAd
 	if err = dropOwner(ctx, tx, d.UploadID, p.Requester); err != nil {
 		return err
 	}
+	if err = dropIncarnationAvailable(ctx, tx, p.Incarnation, operation); err != nil {
+		return err
+	}
 	if p.Action == drop.Create {
 		// A metadata row is not preparation authority. Join the successful task,
 		// protected seal, exact plan and sole consumer in this transaction.
@@ -126,6 +131,25 @@ func admitInitialDropPlan(ctx context.Context, tx *sql.Tx, p drop.Plan, a DropAd
 		return err
 	}
 	if !d.Lifetime.Admitted(func() time.Time { return a.Now }) {
+		return ErrConflict
+	}
+	return nil
+}
+
+// An admitted family owns the incarnation until one of its tasks succeeds.
+// A failed resolver releases execution, not the original family's obligation.
+func dropIncarnationAvailable(ctx context.Context, q dataQuerier, incarnation drop.IncarnationID, operation string) error {
+	var pending bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM drop_attempts a JOIN drop_plans p ON p.id=a.plan_id
+ WHERE a.admitted=1 AND a.is_upload=0 AND a.attempt_operation_id<>?
+ AND json_extract(p.canonical,'$.incarnation')=?
+ AND NOT EXISTS (SELECT 1 FROM drop_attempts settled JOIN operations o ON o.id=settled.operation_id
+ WHERE settled.attempt_operation_id=a.attempt_operation_id AND o.state='succeeded'))`, operation, incarnation).Scan(&pending)
+	if err != nil {
+		return err
+	}
+	if pending {
 		return ErrConflict
 	}
 	return nil

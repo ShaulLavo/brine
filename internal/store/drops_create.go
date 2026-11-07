@@ -102,10 +102,10 @@ func (s *Store) RecordDropEffect(ctx context.Context, operation, step string, ra
 		}
 		var old []byte
 		e = tx.QueryRowContext(ctx, "SELECT canonical FROM drop_effects WHERE attempt_operation_id=? AND step=?", owner, step).Scan(&old)
+		if e == nil && string(old) != string(raw) {
+			return false, ErrConflict
+		}
 		if e == nil {
-			if string(old) != string(raw) {
-				return false, ErrConflict
-			}
 			return true, nil
 		}
 		if !errors.Is(e, sql.ErrNoRows) {

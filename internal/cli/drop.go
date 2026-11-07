@@ -63,15 +63,7 @@ func newDropCreateCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 		if !ok {
 			return result.New(result.TransportInvalidResponse, nil)
 		}
-		defer func() {
-			if runErr == nil {
-				return
-			}
-			var located *acceptedTaskFailure
-			if !errors.As(runErr, &located) {
-				runErr = &acceptedTaskFailure{accepted: accepted, cause: runErr}
-			}
-		}()
+		defer locateDropAcceptance(&runErr, accepted)
 		if _, err = fmt.Fprintf(cmd.ErrOrStderr(), "operation_id=%s\n", accepted.OperationID); err != nil {
 			return err
 		}
@@ -188,19 +180,9 @@ func newDropActionCmd(deps Dependencies, modes *machineModes, action drop.Action
 		if err := f.prepareKey(cmd); err != nil {
 			return err
 		}
-		r := drop.PlanRequest{Action: action, Name: drop.Name(args[0]), Incarnation: drop.IncarnationID(incarnation)}
-		token := ""
-		if action == drop.Share {
-			var hash string
-			var err error
-			token, hash, err = dropCapability()
-			if err != nil {
-				return err
-			}
-			r.TokenSHA256, r.GrantTTL = hash, ttl
-		}
-		if action == drop.RevokeShare {
-			r.GrantID = drop.GrantID(grant)
+		r, token, err := dropActionRequest(action, args[0], incarnation, grant, ttl)
+		if err != nil {
+			return err
 		}
 		response, err := f.operation.call(cmd.Context(), deps, "drop_plan", r)
 		if err != nil {
@@ -211,13 +193,7 @@ func newDropActionCmd(deps Dependencies, modes *machineModes, action drop.Action
 			return result.New(result.TransportInvalidResponse, nil)
 		}
 		if !apply {
-			if action == drop.Share {
-				return printDropValue(cmd, modes, struct {
-					Plan     dispatch.DropPlanResult `json:"plan"`
-					ViewLink string                  `json:"view_link"`
-				}{p, "https://" + args[0] + "." + p.Zone + "/.brine/redeem/" + token})
-			}
-			return printDropValue(cmd, modes, p)
+			return printDropActionPlan(cmd, modes, action, p, args[0], token)
 		}
 		value, err := submitDrop(cmd, deps, f.operation, p.PlanID, f.key, false)
 		if err != nil {
@@ -250,4 +226,37 @@ func newDropActionCmd(deps Dependencies, modes *machineModes, action drop.Action
 func registerDropFlags(f *nativeTaskFlags, cmd *cobra.Command) {
 	f.operation.register(cmd)
 	cmd.Flags().StringVar(&f.key, "idempotency-key", "", "Reuse the reported key to observe the same submitted operation")
+}
+
+func locateDropAcceptance(runErr *error, accepted jobs.Accepted) {
+	if *runErr == nil {
+		return
+	}
+	var located *acceptedTaskFailure
+	if !errors.As(*runErr, &located) {
+		*runErr = &acceptedTaskFailure{accepted: accepted, cause: *runErr}
+	}
+}
+
+func dropActionRequest(action drop.Action, name, incarnation, grant string, ttl time.Duration) (drop.PlanRequest, string, error) {
+	r := drop.PlanRequest{Action: action, Name: drop.Name(name), Incarnation: drop.IncarnationID(incarnation)}
+	if action == drop.RevokeShare {
+		r.GrantID = drop.GrantID(grant)
+	}
+	if action != drop.Share {
+		return r, "", nil
+	}
+	token, hash, err := dropCapability()
+	r.TokenSHA256, r.GrantTTL = hash, ttl
+	return r, token, err
+}
+
+func printDropActionPlan(cmd *cobra.Command, modes *machineModes, action drop.Action, p dispatch.DropPlanResult, name, token string) error {
+	if action != drop.Share {
+		return printDropValue(cmd, modes, p)
+	}
+	return printDropValue(cmd, modes, struct {
+		Plan     dispatch.DropPlanResult `json:"plan"`
+		ViewLink string                  `json:"view_link"`
+	}{p, "https://" + name + "." + p.Zone + "/.brine/redeem/" + token})
 }

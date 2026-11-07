@@ -179,6 +179,10 @@ func (o dropOperations) UploadStatus(ctx context.Context, a dispatch.DropUploadS
 		return dispatch.DropUploadProgress{}, result.New(result.Conflict, nil)
 	}
 	p := dispatch.DropUploadProgress{OperationID: op.ID, PlanID: op.SecretRef, State: "starting"}
+	terminalFailure := op.State == ops.RecoveryRequired || op.State == ops.Failed
+	if terminalFailure {
+		p.State = "recovery_required"
+	}
 	u, err := o.service.Store.ReadDropUpload(ctx, attempt.AttemptOperationID)
 	if errors.Is(err, store.ErrNotFound) {
 		return p, nil
@@ -190,7 +194,7 @@ func (o dropOperations) UploadStatus(ctx context.Context, a dispatch.DropUploadS
 	if !attempt.Admitted || op.State == ops.Queued || op.State == ops.LaunchUnknown {
 		p.State = "starting"
 	}
-	if op.State == ops.RecoveryRequired || op.State == ops.Failed {
+	if terminalFailure {
 		p.State = "recovery_required"
 	}
 	if p.State == "awaiting_input" {

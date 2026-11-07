@@ -225,16 +225,12 @@ func mutateAfterCompletionIntent(t *testing.T, f dropFixture, original drop.Plan
 	}
 	p := f.plan(t, action, original.Name, original.Incarnation, original.StateVersion+1, drop.ActionPayload{})
 	op := f.apply(t, p)
-	if _, err := f.s.AdmitDropPlan(t.Context(), op.ID, f.a); err != nil {
-		t.Fatal(err)
+	if _, err := f.s.AdmitDropPlan(t.Context(), op.ID, f.a); err == nil {
+		t.Fatal("unsettled completion permitted another family")
 	}
-	var err error
-	if action == drop.Delete {
-		err = f.s.BeginDropDisposal(t.Context(), op.ID, p.StateVersion, f.a.Now)
-	} else {
-		err = f.s.CommitDropLifetime(t.Context(), op.ID, p.StateVersion, f.a.Now)
-	}
-	if err != nil {
+	// Simulate an out-of-band metadata change to keep testing the independent
+	// completion-version guard, which admission must not replace.
+	if _, err := f.s.db.ExecContext(t.Context(), "UPDATE drop_incarnations SET state_version=state_version+1 WHERE id=?", original.Incarnation); err != nil {
 		t.Fatal(err)
 	}
 }

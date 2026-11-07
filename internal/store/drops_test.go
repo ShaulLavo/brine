@@ -533,6 +533,7 @@ func TestDropVisitDisposalAndGrantConsumptionSerialize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	finishCompletionTask(t, f, op, completionReceipt(t, f, p, op))
 	var wins atomic.Int64
 	var wg sync.WaitGroup
 	for range 20 {

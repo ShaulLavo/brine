@@ -46,14 +46,7 @@ func newDropUploadSendCmd(deps Dependencies, modes *machineModes) *cobra.Command
 			return result.New(result.InvalidUsage, nil)
 		}
 		if status.Operation.State.IsTerminal() {
-			value, err := terminalTaskResult(status)
-			if err != nil {
-				return err
-			}
-			if _, ok := value.(ops.DropPreparationReceipt); !ok {
-				return result.New(result.InvalidUsage, nil)
-			}
-			return printDropValue(cmd, modes, value)
+			return printTerminalDropUpload(cmd, modes, status)
 		}
 		packet, err := packDrop(args[1])
 		if err != nil {
@@ -70,13 +63,8 @@ func newDropUploadSendCmd(deps Dependencies, modes *machineModes) *cobra.Command
 		if !ok || ready.OperationID != args[0] {
 			return result.New(result.TransportInvalidResponse, nil)
 		}
-		if ready.State != "prepared" {
-			if err = awaitDropUpload(cmd.Context(), call, args[0]); err != nil {
-				return err
-			}
-			if err = sendDropChunks(cmd.Context(), call, args[0], packet.bytes); err != nil {
-				return err
-			}
+		if err = sendPendingDropUpload(cmd.Context(), call, args[0], packet.bytes, ready.State); err != nil {
+			return err
 		}
 		value, err := f.waitTask(cmd.Context(), deps, jobs.Accepted{Status: "accepted", OperationID: args[0]}, status.Operation.Kind, false)
 		if err != nil {
@@ -86,4 +74,25 @@ func newDropUploadSendCmd(deps Dependencies, modes *machineModes) *cobra.Command
 	}}
 	f.register(cmd)
 	return cmd
+}
+
+func printTerminalDropUpload(cmd *cobra.Command, modes *machineModes, status jobs.Status) error {
+	value, err := terminalTaskResult(status)
+	if err != nil {
+		return err
+	}
+	if _, ok := value.(ops.DropPreparationReceipt); !ok {
+		return result.New(result.InvalidUsage, nil)
+	}
+	return printDropValue(cmd, modes, value)
+}
+
+func sendPendingDropUpload(ctx context.Context, call func(context.Context, string, any) (result.Envelope, error), id string, packet []byte, state string) error {
+	if state == "prepared" {
+		return nil
+	}
+	if err := awaitDropUpload(ctx, call, id); err != nil {
+		return err
+	}
+	return sendDropChunks(ctx, call, id, packet)
 }
