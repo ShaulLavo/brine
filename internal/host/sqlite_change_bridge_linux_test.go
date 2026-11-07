@@ -5,7 +5,9 @@ package host
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -110,6 +112,11 @@ func newSQLiteChangeBridgeFixtureAt(t *testing.T, root string) sqliteChangeBridg
 	if err != nil {
 		t.Fatal(err)
 	}
+	sourceCatalog := sqliteChangeStoppedCatalog(t, sqliteChangeDatabasePath(t, r))
+	migration, err := data.CompileAdditiveMigration(t.Context(), "main", application.SchemaDefinitions[0], sourceCatalog, []byte("CREATE TABLE notes(id INTEGER);"))
+	if err != nil || migration.Destination.CatalogSHA256 != bridge.Definition.CatalogSHA256 {
+		t.Fatal("physical source additive catalog differs from bridge", migration.Destination, bridge.Definition, err)
+	}
 	artifact, _, err := bridge.Artifact()
 	if err != nil {
 		t.Fatal(err)
@@ -173,4 +180,52 @@ func deployBridgeFactoryPlan(t *testing.T, r *deployRig, planID, key string) {
 	if err = r.runner.Run(t.Context(), accepted.OperationID); err != nil {
 		t.Fatal("deploy runner", err)
 	}
+}
+
+func sqliteChangeDatabasePath(t *testing.T, r *deployRig) string {
+	t.Helper()
+	incarnation, err := r.store.ActiveDataIncarnation(t.Context(), "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	permits, err := r.store.ReadWriterPermits(t.Context(), incarnation)
+	if err != nil || len(permits) != 1 {
+		t.Fatal("exact fixture database", err)
+	}
+	b := permits[0].Database
+	return filepath.Join(string(b.Root), b.RelativeDirectory, string(b.Filename))
+}
+func sqliteChangeStoppedCatalog(t *testing.T, path string) []data.CatalogRow {
+	t.Helper()
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=query_only(ON)"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	rows, err := db.QueryContext(t.Context(), "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND name<>'brine_schema_marker' ORDER BY rowid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	catalog := []data.CatalogRow{}
+	for rows.Next() {
+		catalog = append(catalog, scanSQLiteChangeCatalog(t, rows))
+	}
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return catalog
+}
+func scanSQLiteChangeCatalog(t *testing.T, rows *sql.Rows) data.CatalogRow {
+	t.Helper()
+	var row data.CatalogRow
+	var text sql.NullString
+	if err := rows.Scan(&row.Type, &row.Name, &row.TableName, &text); err != nil {
+		t.Fatal(err)
+	}
+	if text.Valid {
+		row.SQL = &text.String
+	}
+	return row
 }

@@ -77,6 +77,12 @@ no_object_expiration=true
 	}
 	r.service.Requester = initializationRequester(t).String()
 	initializer := data.SchemaInitializer{Definition: data.SQLiteSchemaDefinition{Database: "main", Marker: "v1", CatalogSHA256: "688d95e9133c228079e32bcbdad7325064146b7b1be403a7bbe4a8b83a9c4134"}, Statements: []string{"CREATE TABLE t(x TEXT)"}}
+	if sqliteChanges {
+		initializer, err = data.CompileSchemaFile(t.Context(), "main", "v1", []byte("CREATE TABLE t(x TEXT);"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	artifact, bytes, err := initializer.Artifact()
 	if err != nil {
 		t.Fatal(err)
