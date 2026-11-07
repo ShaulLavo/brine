@@ -41,6 +41,7 @@ func seedUnrelatedMissingGatewayRelease(t *testing.T, r *deployRig) {
 	}
 	if p.HostPort > 65535 {
 		t.Fatal("plan host port is outside the routing range", p.HostPort)
+		return
 	}
 	site, err := caddy.CommittedSite(facts.Input.Desired, spec.Port(p.HostPort))
 	if err != nil {
@@ -76,6 +77,7 @@ func TestGatewayArchiveWithdrawalRejectsUnrelatedMissingRoute(t *testing.T) {
 	manager, adapter, main := hostGatewayManager(t, config, 2)
 	if release.HostPort > 65535 {
 		t.Fatal("release host port is outside the routing range", release.HostPort)
+		return
 	}
 	site, err := caddy.CommittedSite(desired, spec.Port(release.HostPort))
 	if err != nil {
