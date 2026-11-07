@@ -37,7 +37,7 @@ func checkDropUploadStatusEarlyFailure(t *testing.T, terminal string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer state.Close()
+	defer func() { _ = state.Close() }()
 	h := "sha256:" + strings.Repeat("a", 64)
 	requester := "deploy:" + strings.Repeat("b", 64)
 	now := time.Now().UTC()
@@ -52,7 +52,7 @@ func checkDropUploadStatusEarlyFailure(t *testing.T, terminal string) {
 	factory := newServerFactory("review", "deploy", func(context.Context, string) (*Runtime, error) {
 		return &Runtime{Drops: controller, Authorize: (Service{Store: state, Requester: requester}).Authorize, close: func() error { return nil }}, nil
 	}, nil)
-	defer factory.Close()
+	defer func() { _ = factory.Close() }()
 	server, err := factory.Build(t.Context(), "drop_upload_status")
 	if err != nil {
 		t.Fatal(err)
