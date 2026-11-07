@@ -15,6 +15,10 @@ import (
 )
 
 func main() {
+	if host.SQLiteChangeHelperRequested(os.Args[1:]) {
+		os.Clearenv()
+		os.Exit(host.RunSQLiteChangeHelper(context.Background(), os.Stdin, os.Stdout))
+	}
 	authenticated, originalCommandLength := captureHostEnvironment(os.Args[1:], os.Getenv, os.Clearenv)
 	var stdin io.Reader = os.Stdin
 	if cli.HostServeRequested(os.Args[1:]) {
