@@ -1,6 +1,9 @@
 package sqliteswap
 
-import "github.com/ShaulLavo/brine/internal/sqliteprep"
+import (
+	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/sqliteprep"
+)
 
 type LayoutState string
 
@@ -14,20 +17,23 @@ const (
 // Layout separates late staged evidence from the immutable claim. A candidate
 // does not exist at claim time. Its seal must be joined to the staged proof.
 type Layout struct {
+	OperationID     string
+	DatabaseID      data.DatabaseID
 	Source          BundleSeal
 	Candidate       *CandidateSeal
-	LiveParent      sqliteprep.Location
-	StagedParent    sqliteprep.Location
-	PreservedParent sqliteprep.Location
+	LiveParent      Parent
+	StagedParent    Parent
+	PreservedParent Parent
 }
 
 func (l Layout) Validate() error {
-	if l.Source.Validate() != nil {
+	if l.Source.Validate() != nil || !operationID.MatchString(l.OperationID) || !data.ValidID(string(l.DatabaseID)) {
 		return ErrRecord
 	}
-	parents := [...]sqliteprep.Location{l.LiveParent, l.StagedParent, l.PreservedParent}
+	parents := [...]Parent{l.LiveParent, l.StagedParent, l.PreservedParent}
+	branches := [...]ParentBranch{"", StagingBranch, PreservingBranch}
 	for n, parent := range parents {
-		if !safeParent(parent, l.Source.Directory) || aliasesParent(parent, parents[:n]) {
+		if !parent.validate(l, branches[n]) || parent.aliases(parents[:n]) {
 			return ErrRecord
 		}
 	}
@@ -35,7 +41,7 @@ func (l Layout) Validate() error {
 		return nil
 	}
 	c := *l.Candidate
-	if c.Validate() != nil || c.Directory.Device != l.Source.Directory.Device || c.Directory.MountID != l.Source.Directory.MountID || c.Directory.UID != l.Source.Directory.UID || c.Directory.GID != l.Source.Directory.GID || c.Directory.Inode == l.Source.Directory.Inode || aliasesParent(c.Directory, parents[:]) || duplicateInode(c.DB.Inode, []MemberSeal{l.Source.DB, l.Source.WAL, l.Source.SHM, l.Source.Journal, l.Source.Metadata}) {
+	if c.Validate() != nil || c.Directory.Device != l.Source.Directory.Device || c.Directory.MountID != l.Source.Directory.MountID || c.Directory.UID != l.Source.Directory.UID || c.Directory.GID != l.Source.Directory.GID || c.Directory.Inode == l.Source.Directory.Inode || aliasesParent(c.Directory, []sqliteprep.Location{l.LiveParent.anchor(), l.StagedParent.anchor(), l.PreservedParent.anchor()}) || duplicateInode(c.DB.Inode, []MemberSeal{l.Source.DB, l.Source.WAL, l.Source.SHM, l.Source.Journal, l.Source.Metadata}) {
 		return ErrRecord
 	}
 	return nil
@@ -58,28 +64,28 @@ func aliasesParent(location sqliteprep.Location, parents []sqliteprep.Location) 
 // host observations only. They establish no pinned-handle or durability proof.
 type LocationObservation struct {
 	kind      string
-	parent    sqliteprep.Location
+	parent    Parent
 	bundle    BundleSeal
 	candidate CandidateSeal
 }
 
-func ObserveAbsent(parent sqliteprep.Location) LocationObservation {
+func ObserveAbsent(parent Parent) LocationObservation {
 	return LocationObservation{kind: "absent", parent: parent}
 }
-func ObserveBundle(parent sqliteprep.Location, bundle BundleSeal) LocationObservation {
+func ObserveBundle(parent Parent, bundle BundleSeal) LocationObservation {
 	return LocationObservation{kind: "bundle", parent: parent, bundle: bundle}
 }
-func ObserveCandidate(parent sqliteprep.Location, candidate CandidateSeal) LocationObservation {
+func ObserveCandidate(parent Parent, candidate CandidateSeal) LocationObservation {
 	return LocationObservation{kind: "candidate", parent: parent, candidate: candidate}
 }
-func (o LocationObservation) absent(parent sqliteprep.Location) bool {
-	return o.kind == "absent" && o.parent == parent
+func (o LocationObservation) absent(parent Parent) bool {
+	return o.kind == "absent" && o.parent.same(parent)
 }
-func (o LocationObservation) original(parent sqliteprep.Location, source BundleSeal) bool {
-	return o.kind == "bundle" && o.parent == parent && o.bundle == source
+func (o LocationObservation) original(parent Parent, source BundleSeal) bool {
+	return parent.Absence == nil && o.kind == "bundle" && o.parent.same(parent) && o.bundle == source
 }
-func (o LocationObservation) target(parent sqliteprep.Location, candidate *CandidateSeal) bool {
-	return candidate != nil && o.kind == "candidate" && o.parent == parent && o.candidate == *candidate
+func (o LocationObservation) target(parent Parent, candidate *CandidateSeal) bool {
+	return parent.Absence == nil && candidate != nil && o.kind == "candidate" && o.parent.same(parent) && o.candidate == *candidate
 }
 
 type LayoutObservation struct {

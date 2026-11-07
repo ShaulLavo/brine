@@ -3,8 +3,6 @@ package sqliteswap
 import (
 	"reflect"
 	"testing"
-
-	"github.com/ShaulLavo/brine/internal/sqliteprep"
 )
 
 func TestLayoutTable(t *testing.T) {
@@ -51,7 +49,7 @@ func checkPreservedCombinations(t *testing.T, l Layout, live, staged int) {
 	}
 }
 
-func locationChoice(l Layout, choice int, parent sqliteprep.Location) LocationObservation {
+func locationChoice(l Layout, choice int, parent Parent) LocationObservation {
 	switch choice {
 	case 1:
 		return ObserveAbsent(parent)
@@ -155,19 +153,19 @@ func assertCandidateMismatch(t *testing.T, name string, l Layout, changed Candid
 
 func TestEveryParentMemberMismatch(t *testing.T) {
 	l := testLayout()
-	parents := []sqliteprep.Location{l.LiveParent, l.StagedParent, l.PreservedParent}
+	parents := []Parent{l.LiveParent, l.StagedParent, l.PreservedParent}
 	for position, parent := range parents {
 		checkParentFields(t, l, position, parent)
 	}
 }
-func checkParentFields(t *testing.T, l Layout, position int, parent sqliteprep.Location) {
+func checkParentFields(t *testing.T, l Layout, position int, parent Parent) {
 	t.Helper()
-	scalarMutations(reflect.ValueOf(parent), "", func(name string, change func(reflect.Value)) {
-		changed := parent
+	scalarMutations(reflect.ValueOf(parent.Directory), "", func(name string, change func(reflect.Value)) {
+		changed := parent.Directory
 		change(reflect.ValueOf(&changed).Elem())
 		o := testObservation(l, TargetLive)
 		locations := []*LocationObservation{&o.Live, &o.Staged, &o.Preserved}
-		locations[position].parent = changed
+		locations[position].parent.Directory = changed
 		if Classify(l, o) != Conflict {
 			t.Fatalf("parent %d/%s mismatch accepted", position, name)
 		}
@@ -206,14 +204,14 @@ func TestSealValidation(t *testing.T) {
 		func(l *Layout) { l.Source.WAL.Inode = l.Source.DB.Inode },
 		func(l *Layout) { l.Candidate.DB.Inode = l.Source.SHM.Inode },
 		func(l *Layout) { l.Candidate.Directory = l.Source.Directory },
-		func(l *Layout) { l.Candidate.Directory = l.LiveParent },
+		func(l *Layout) { l.Candidate.Directory = l.LiveParent.Directory },
 		func(l *Layout) { l.Candidate.Directory.Device++ },
 		func(l *Layout) { l.Candidate.Directory.MountID++ },
 		func(l *Layout) { l.Candidate.Directory.UID++ },
 		func(l *Layout) { l.Candidate.DB.Size = 0 },
 		func(l *Layout) { l.Candidate.CtimeNS = 0 },
 		func(l *Layout) { l.Candidate.SHA256 = "" },
-		func(l *Layout) { l.LiveParent = l.Source.Directory },
+		func(l *Layout) { l.LiveParent = ExistingParent(l.Source.Directory) },
 		func(l *Layout) { l.StagedParent = l.LiveParent },
 	}
 	for n, mutate := range bad {

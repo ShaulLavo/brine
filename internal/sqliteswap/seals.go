@@ -53,7 +53,10 @@ const EmptyNamesSHA256 = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11
 const MaxOtherMembers = 1024
 
 func (s BundleSeal) Validate() error {
-	if s.Directory.Validate() != nil || s.DB.Kind != Regular || !s.DB.valid(s.Directory, Regular) || !s.WAL.valid(s.Directory, Regular) || !s.SHM.valid(s.Directory, Regular) || !s.Journal.valid(s.Directory, Regular) || !s.Metadata.valid(s.Directory, Directory) || s.OtherCount > MaxOtherMembers || !digest(s.OtherNamesSHA256) || (s.OtherCount == 0) != (s.OtherNamesSHA256 == EmptyNamesSHA256) {
+	if s.Directory.Validate() != nil || !s.DB.valid(s.Directory, Regular) || !s.WAL.valid(s.Directory, Regular) || !s.SHM.valid(s.Directory, Regular) || !s.Journal.valid(s.Directory, Regular) || !s.Metadata.valid(s.Directory, Directory) || s.OtherCount > MaxOtherMembers || !digest(s.OtherNamesSHA256) || (s.OtherCount == 0) != (s.OtherNamesSHA256 == EmptyNamesSHA256) {
+		return ErrRecord
+	}
+	if s.DB.Kind == Absent && (s.WAL.Kind != Absent || s.SHM.Kind != Absent || s.Journal.Kind != Absent || s.Metadata.Kind != Absent || s.OtherCount != 0) {
 		return ErrRecord
 	}
 	members := [...]MemberSeal{s.DB, s.WAL, s.SHM, s.Journal, s.Metadata}

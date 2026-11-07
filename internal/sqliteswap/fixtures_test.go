@@ -28,7 +28,7 @@ func testLayout() Layout {
 	metadata := testMember(16)
 	metadata.Kind, metadata.Mode, metadata.Links = Directory, 0700, 2
 	candidate := CandidateSeal{Directory: testDirectory(20), DB: testMember(21), CtimeNS: 2000, SHA256: proof}
-	return Layout{Source: BundleSeal{Directory: testDirectory(10), DB: testMember(11), WAL: testMember(12), SHM: testMember(13), Journal: testMember(14), Metadata: metadata, OtherNamesSHA256: EmptyNamesSHA256}, Candidate: &candidate, LiveParent: testDirectory(30), StagedParent: testDirectory(31), PreservedParent: testDirectory(32)}
+	return Layout{OperationID: testAttempt().OperationID, DatabaseID: testFacts().DatabaseID, Source: BundleSeal{Directory: testDirectory(10), DB: testMember(11), WAL: testMember(12), SHM: testMember(13), Journal: testMember(14), Metadata: metadata, OtherNamesSHA256: EmptyNamesSHA256}, Candidate: &candidate, LiveParent: ExistingParent(testDirectory(30)), StagedParent: ExistingParent(testDirectory(31)), PreservedParent: ExistingParent(testDirectory(32))}
 }
 
 func testObservation(l Layout, state LayoutState) LayoutObservation {
