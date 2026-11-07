@@ -11,7 +11,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/caddy"
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/replication"
-	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -273,15 +272,13 @@ func (h archiveHost) archiveRouteState(ctx context.Context, p archive.Plan) (bef
 	if err != nil {
 		return before, err
 	}
-	for _, current := range state.Releases {
-		if current.HostPort == 0 || current.HostPort > 65535 {
-			return before, archive.ErrRefused
-		}
-		site, err := caddy.CommittedSite(current.Desired, spec.Port(current.HostPort))
-		if err != nil {
-			return before, err
-		}
-		before.Sites[current.CaddyFile.Name] = site
+	committed, err := committedCaddySites(ctx, state, h.service.Store)
+	if err != nil {
+		return before, err
+	}
+	before.Sites, err = selectCommittedCaddySites(committed, before.Files)
+	if err != nil {
+		return before, err
 	}
 	if before.Files[release.CaddyFile.Name] != release.CaddyFile.Hash {
 		return before, archive.ErrRefused

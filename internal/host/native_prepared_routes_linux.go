@@ -25,47 +25,18 @@ func nativeCommittedRouteStates(ctx context.Context, service Service, manager *c
 	if err != nil {
 		return caddy.State{}, err
 	}
-	routes := caddy.State{Generation: *snapshot.Generation.Value, Files: map[string]string{}, Sites: map[string]caddy.Site{}}
 	if snapshot.CaddyConfig.Status != target.KnownStatus || snapshot.CaddyConfig.Value == nil {
 		return caddy.State{}, errEngineSource
-	}
-	routes.Generation = snapshot.CaddyConfig.Value.Generation
-	heads := []store.ManagedRouteState{}
-	for _, release := range state.Releases {
-		if release.HostPort > 65535 {
-			return caddy.State{}, errEngineSource
-		}
-		if release.Managed == nil {
-			site, err := caddy.CommittedSite(release.Desired, spec.Port(release.HostPort))
-			if err != nil {
-				return caddy.State{}, err
-			}
-			routes.Files[release.CaddyFile.Name], routes.Sites[release.CaddyFile.Name] = release.CaddyFile.Hash, site
-			continue
-		}
-		current, err := service.Store.ReadManagedRouteState(ctx, release.App)
-		if err != nil {
-			return caddy.State{}, err
-		}
-		if !current.Present {
-			continue
-		}
-		heads = append(heads, current)
-		site, err := caddy.CommittedManagedSite(release.Desired, *release.Managed)
-		if err != nil {
-			return caddy.State{}, err
-		}
-		routes.Files[release.CaddyFile.Name], routes.Sites[release.CaddyFile.Name] = current.FileHash, site
 	}
 	pol, err := service.Policy.Load(ctx)
 	if err != nil {
 		return caddy.State{}, err
 	}
-	routes, err = managedWithdrawnRouting(ctx, routes, heads, *snapshot.CaddyConfig.Value, pol.Hash(), service.Store)
+	routes, err := managedRoutingFacts(ctx, state, pol, snapshot, nil, service.Store)
 	if err != nil {
 		return caddy.State{}, err
 	}
-	if err := manager.CheckDrift(routes); err != nil {
+	if err = manager.CheckDrift(routes); err != nil {
 		return caddy.State{}, err
 	}
 	return routes, nil
@@ -133,28 +104,20 @@ func (r nativeBackupRuntime) preparedObservedRouteStates(ctx context.Context, se
 	if err != nil {
 		return nil, caddy.State{}, caddy.State{}, err
 	}
-	previous := caddy.State{Generation: record.PreviousGeneration, Files: record.PreviousFiles, Sites: map[string]caddy.Site{}}
-	current := caddy.State{Generation: record.CurrentGeneration, Files: record.CurrentFiles, Sites: map[string]caddy.Site{}}
-	for _, release := range state.Releases {
-		if release.HostPort > 65535 {
-			return nil, caddy.State{}, caddy.State{}, errEngineSource
-		}
-		var site caddy.Site
-		if release.Managed != nil {
-			site, err = caddy.CommittedManagedSite(release.Desired, *release.Managed)
-		} else {
-			site, err = caddy.CommittedSite(release.Desired, spec.Port(release.HostPort))
-		}
-		if err != nil {
-			return nil, caddy.State{}, caddy.State{}, err
-		}
-		if _, exists := previous.Files[release.CaddyFile.Name]; exists {
-			previous.Sites[release.CaddyFile.Name] = site
-		}
-		if _, exists := current.Files[release.CaddyFile.Name]; exists {
-			current.Sites[release.CaddyFile.Name] = site
-		}
+	committed, err := committedCaddySites(ctx, state, r.state)
+	if err != nil {
+		return nil, caddy.State{}, caddy.State{}, err
 	}
+	previousSites, err := selectCommittedCaddySites(committed, record.PreviousFiles)
+	if err != nil {
+		return nil, caddy.State{}, caddy.State{}, err
+	}
+	currentSites, err := selectCommittedCaddySites(committed, record.CurrentFiles)
+	if err != nil {
+		return nil, caddy.State{}, caddy.State{}, err
+	}
+	previous := caddy.State{Generation: record.PreviousGeneration, Files: record.PreviousFiles, Sites: previousSites}
+	current := caddy.State{Generation: record.CurrentGeneration, Files: record.CurrentFiles, Sites: currentSites}
 	if err := r.routes.InspectLoadedChange(ctx, current, previous); err != nil {
 		return nil, caddy.State{}, caddy.State{}, err
 	}

@@ -11,7 +11,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/result"
-	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/target"
 )
@@ -117,48 +116,45 @@ func (s Service) managedFacts(ctx context.Context, desired policy.Desired, pol p
 type managedRouteReader interface {
 	ReadManagedRouteState(context.Context, string) (store.ManagedRouteState, error)
 	NativeRouteWithdrawal(context.Context, store.ManagedRouteState, string, uint64) (store.NativePreparedRoutes, error)
+	committedGatewayReader
 }
 
 func managedRoutingFacts(ctx context.Context, state plan.BrineState, pol policy.Policy, snapshot target.Snapshot, authority caddy.ManagedIngressAuthority, routes managedRouteReader) (caddy.State, error) {
-	routing := caddy.State{Files: map[string]string{}, Sites: map[string]caddy.Site{}}
+	routing, err := committedCaddySites(ctx, state, routes)
+	if err != nil {
+		return caddy.State{}, err
+	}
 	heads := []store.ManagedRouteState{}
 	for _, release := range state.Releases {
-		var site caddy.Site
-		var err error
-		if release.Managed != nil {
-			if routes == nil {
-				return caddy.State{}, result.New(result.Conflict, nil)
-			}
-			current, readErr := routes.ReadManagedRouteState(ctx, release.App)
-			if readErr != nil || current.BindingID != release.Managed.Database.BindingID || !current.Valid() {
-				return caddy.State{}, errors.Join(result.New(result.Conflict, nil), readErr)
-			}
-			if !current.Present {
-				continue
-			}
-			heads = append(heads, current)
-			release.CaddyFile.Hash = current.FileHash
-			site, err = caddy.CommittedManagedSite(release.Desired, *release.Managed)
-			if err == nil {
-				site, err = caddy.WithManagedAuthority(site, authority)
-			}
-		} else {
-			port := release.HostPort
-			if port > 65535 {
-				return caddy.State{}, result.New(result.Conflict, nil)
-			}
-			site, err = caddy.NewSite(release.Desired.App(), pol, spec.Port(port))
+		if release.Managed == nil {
+			continue
+		}
+		current, readErr := routes.ReadManagedRouteState(ctx, release.App)
+		if readErr != nil || current.BindingID != release.Managed.Database.BindingID || !current.Valid() {
+			return caddy.State{}, errors.Join(result.New(result.Conflict, nil), readErr)
+		}
+		if !current.Present {
+			delete(routing.Files, release.CaddyFile.Name)
+			delete(routing.Sites, release.CaddyFile.Name)
+			continue
+		}
+		heads = append(heads, current)
+		site := routing.Sites[release.CaddyFile.Name]
+		if authority != nil {
+			site, err = caddy.WithManagedAuthority(site, authority)
 		}
 		if err != nil {
 			return caddy.State{}, err
 		}
-		routing.Files[release.CaddyFile.Name] = release.CaddyFile.Hash
-		routing.Sites[release.CaddyFile.Name] = site
+		routing.Files[release.CaddyFile.Name], routing.Sites[release.CaddyFile.Name] = current.FileHash, site
 	}
 	if snapshot.CaddyConfig.Status == target.KnownStatus && snapshot.CaddyConfig.Value != nil {
 		routing.Generation = snapshot.CaddyConfig.Value.Generation
 		return managedWithdrawnRouting(ctx, routing, heads, *snapshot.CaddyConfig.Value, pol.Hash(), routes)
 	} else if snapshot.CaddyConfig.Status != target.Absent {
+		return caddy.State{}, result.New(result.Conflict, nil)
+	}
+	if routing.Files[caddy.GatewayFile] != "" {
 		return caddy.State{}, result.New(result.Conflict, nil)
 	}
 	return routing, nil
@@ -171,6 +167,9 @@ func managedWithdrawnRouting(ctx context.Context, routing caddy.State, heads []s
 			return caddy.State{}, result.New(result.Conflict, nil)
 		}
 		files[file.Name] = file.Hash
+	}
+	if files[caddy.GatewayFile] != routing.Files[caddy.GatewayFile] {
+		return caddy.State{}, result.New(result.Conflict, nil)
 	}
 	for _, head := range heads {
 		name := head.App + ".caddy"

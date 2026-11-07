@@ -15,6 +15,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/enroll"
 	"github.com/ShaulLavo/brine/internal/liverestore"
+	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/quadlet"
 	"github.com/ShaulLavo/brine/internal/restic"
 	"github.com/ShaulLavo/brine/internal/store"
@@ -194,11 +195,12 @@ func (r nativeBackupRuntime) observeNativeRestoreTransition(ctx context.Context,
 	if err != nil || loaded.Generation != route.CurrentGeneration || !maps.Equal(loaded.Files, route.CurrentFiles) || loaded.Files[recovery.App+".caddy"] != "" || routes.CheckDrift(loaded) != nil {
 		return zero, errEngineSource
 	}
-	site, err := caddy.CommittedManagedSite(recovery.Desired, *recovery.Plan.Managed)
+	loaded, err = observedCommittedCaddyState(ctx, r.state, recovery.Plan.Target, loaded)
 	if err != nil {
 		return zero, errEngineSource
 	}
-	if err = routes.InspectLoadedChange(ctx, loaded, caddy.State{Sites: map[string]caddy.Site{recovery.App + ".caddy": site}}); err != nil {
+	prior, err := committedCaddySites(ctx, plan.BrineState{Releases: []plan.CurrentRelease{{App: recovery.App, Desired: recovery.Desired, HostPort: recovery.Release.HostPort, CaddyFile: recovery.Release.CaddyFile, Managed: recovery.Plan.Managed}}}, r.state)
+	if err != nil || routes.InspectLoadedChange(ctx, loaded, prior) != nil {
 		return zero, errEngineSource
 	}
 	unit, err := readNativeRestoreUnit(ctx, r.home, view.Runtime)

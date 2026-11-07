@@ -22,7 +22,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/restore"
-	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -42,106 +41,129 @@ type recoveryRuntime struct {
 
 func (h archiveHost) recoveryRuntime(ctx context.Context, p archive.Plan) (out recoveryRuntime, err error) {
 	if p.Candidate.ReleaseID != "" {
-		units, ok := h.units.(archiveRecoveryUnits)
-		if !ok || h.routes == nil {
-			return out, archive.ErrRefused
-		}
-		release, err := h.service.Store.CurrentRelease(ctx, p.Candidate.App)
-		if err != nil || release.ID != p.Candidate.ReleaseID || len(release.Units) != 1 {
-			return out, archive.ErrRefused
-		}
-		out.writerName, out.writerHash = release.Units[0].Name, release.Units[0].Hash
-		out.writerPresent, err = units.InspectArchiveRemove(ctx, out.writerName, out.writerHash)
+		out, err = h.recoveryReleaseRuntime(ctx, p)
 		if err != nil {
 			return out, err
-		}
-		snapshot, err := h.service.Inventory.Collect(ctx)
-		if err != nil || snapshot.CaddyConfig.Status != target.KnownStatus || snapshot.CaddyConfig.Value == nil {
-			return out, archive.ErrRefused
-		}
-		cfg := snapshot.CaddyConfig.Value
-		out.observed = caddy.State{Generation: cfg.Generation, Files: map[string]string{}, Sites: map[string]caddy.Site{}}
-		for _, file := range cfg.Files {
-			if _, exists := out.observed.Files[file.Name]; exists {
-				return out, archive.ErrRefused
-			}
-			out.observed.Files[file.Name] = file.Hash
-		}
-		state, err := h.service.Store.LoadBrineState(ctx, snapshot.Identity, p.Generation)
-		if err != nil {
-			return out, err
-		}
-		wanted := map[string]string{}
-		sites := map[string]caddy.Site{}
-		for _, current := range state.Releases {
-			if current.HostPort == 0 || current.HostPort > 65535 {
-				return out, archive.ErrRefused
-			}
-			site, err := caddy.CommittedSite(current.Desired, spec.Port(current.HostPort))
-			if err != nil {
-				return out, err
-			}
-			wanted[current.CaddyFile.Name] = current.CaddyFile.Hash
-			sites[current.CaddyFile.Name] = site
-		}
-		actual, found := out.observed.Files[release.CaddyFile.Name]
-		out.routePresent = found
-		if found && actual != release.CaddyFile.Hash {
-			return out, archive.ErrRefused
-		}
-		if !found {
-			delete(wanted, release.CaddyFile.Name)
-		}
-		if !maps.Equal(wanted, out.observed.Files) {
-			return out, archive.ErrRefused
-		}
-		out.before = caddy.State{Generation: cfg.Generation, Files: maps.Clone(out.observed.Files), Sites: sites}
-		if !found {
-			if cfg.Generation == 0 {
-				return out, archive.ErrRefused
-			}
-			out.before.Generation--
-			out.before.Files[release.CaddyFile.Name] = release.CaddyFile.Hash
 		}
 	}
 	for _, variant := range p.Candidate.Databases {
-		d, sqlite := variant.SQLite()
-		if !sqlite {
-			return out, archive.ErrRefused
+		replicas, err := h.recoveryDatabaseReplicas(ctx, variant)
+		if err != nil {
+			return out, err
 		}
-		for _, b := range d.Epochs {
-			if !b.Committed {
-				continue
-			}
-			artifact, hash, err := (replicaRotation{state: h.service.Store, stateRoot: h.stateRoot, home: h.home}).artifact(ctx, b)
-			if err != nil || hash != b.UnitSHA256 {
-				return out, archive.ErrRefused
-			}
-			for _, relative := range []string{".config", ".config/systemd", ".config/systemd/user"} {
-				if _, err = data.InspectRoot(filepath.Join(h.home, relative)); err != nil {
-					return out, archive.ErrRefused
-				}
-			}
-			_, err = os.Lstat(artifact.ServicePath)
-			present := err == nil
-			if err != nil && !os.IsNotExist(err) {
-				return out, archive.ErrRefused
-			}
-			if present {
-				if data.VerifyRunnerFile(artifact.ServicePath) != nil {
-					return out, archive.ErrRefused
-				}
-				// #nosec G304 -- ID-derived rendered service path, verified private ancestry and runner file above.
-				raw, err := os.ReadFile(artifact.ServicePath)
-				if err != nil || string(raw) != string(artifact.Service) {
-					return out, archive.ErrRefused
-				}
-			}
-			out.replicas = append(out.replicas, recoveryReplica{path: artifact.ServicePath, present: present})
-		}
+		out.replicas = append(out.replicas, replicas...)
 	}
 	return out, nil
 }
+
+func (h archiveHost) recoveryReleaseRuntime(ctx context.Context, p archive.Plan) (out recoveryRuntime, err error) {
+	units, ok := h.units.(archiveRecoveryUnits)
+	if !ok || h.routes == nil {
+		return out, archive.ErrRefused
+	}
+	release, err := h.service.Store.CurrentRelease(ctx, p.Candidate.App)
+	if err != nil || release.ID != p.Candidate.ReleaseID || len(release.Units) != 1 {
+		return out, archive.ErrRefused
+	}
+	out.writerName, out.writerHash = release.Units[0].Name, release.Units[0].Hash
+	out.writerPresent, err = units.InspectArchiveRemove(ctx, out.writerName, out.writerHash)
+	if err != nil {
+		return out, err
+	}
+	snapshot, err := h.service.Inventory.Collect(ctx)
+	if err != nil || snapshot.CaddyConfig.Status != target.KnownStatus || snapshot.CaddyConfig.Value == nil {
+		return out, archive.ErrRefused
+	}
+	cfg := snapshot.CaddyConfig.Value
+	out.observed = caddy.State{Generation: cfg.Generation, Files: map[string]string{}, Sites: map[string]caddy.Site{}}
+	for _, file := range cfg.Files {
+		if _, exists := out.observed.Files[file.Name]; exists {
+			return out, archive.ErrRefused
+		}
+		out.observed.Files[file.Name] = file.Hash
+	}
+	state, err := h.service.Store.LoadBrineState(ctx, snapshot.Identity, p.Generation)
+	if err != nil {
+		return out, err
+	}
+	committed, err := committedCaddySites(ctx, state, h.service.Store)
+	if err != nil {
+		return out, err
+	}
+	wanted, sites := committed.Files, committed.Sites
+	actual, found := out.observed.Files[release.CaddyFile.Name]
+	out.routePresent = found
+	if found && actual != release.CaddyFile.Hash {
+		return out, archive.ErrRefused
+	}
+	if !found {
+		delete(wanted, release.CaddyFile.Name)
+	}
+	if !maps.Equal(wanted, out.observed.Files) {
+		return out, archive.ErrRefused
+	}
+	out.observed.Sites, err = selectCommittedCaddySites(committed, out.observed.Files)
+	if err != nil {
+		return out, err
+	}
+	out.before = caddy.State{Generation: cfg.Generation, Files: maps.Clone(out.observed.Files), Sites: sites}
+	if !found {
+		if cfg.Generation == 0 {
+			return out, archive.ErrRefused
+		}
+		out.before.Generation--
+		out.before.Files[release.CaddyFile.Name] = release.CaddyFile.Hash
+	}
+	return out, nil
+}
+
+func (h archiveHost) recoveryDatabaseReplicas(ctx context.Context, variant archive.Database) ([]recoveryReplica, error) {
+	d, sqlite := variant.SQLite()
+	if !sqlite {
+		return nil, archive.ErrRefused
+	}
+	replicas := make([]recoveryReplica, 0, len(d.Epochs))
+	for _, binding := range d.Epochs {
+		if !binding.Committed {
+			continue
+		}
+		replica, err := h.recoveryReplica(ctx, binding)
+		if err != nil {
+			return nil, err
+		}
+		replicas = append(replicas, replica)
+	}
+	return replicas, nil
+}
+
+func (h archiveHost) recoveryReplica(ctx context.Context, b data.ReplicaBinding) (recoveryReplica, error) {
+	artifact, hash, err := (replicaRotation{state: h.service.Store, stateRoot: h.stateRoot, home: h.home}).artifact(ctx, b)
+	if err != nil || hash != b.UnitSHA256 {
+		return recoveryReplica{}, archive.ErrRefused
+	}
+	for _, relative := range []string{".config", ".config/systemd", ".config/systemd/user"} {
+		if _, err = data.InspectRoot(filepath.Join(h.home, relative)); err != nil {
+			return recoveryReplica{}, archive.ErrRefused
+		}
+	}
+	_, err = os.Lstat(artifact.ServicePath)
+	present := err == nil
+	if err != nil && !os.IsNotExist(err) {
+		return recoveryReplica{}, archive.ErrRefused
+	}
+	if present {
+		if data.VerifyRunnerFile(artifact.ServicePath) != nil {
+			return recoveryReplica{}, archive.ErrRefused
+		}
+		// #nosec G304 -- ID-derived rendered service path, verified private ancestry and runner file above.
+		raw, err := os.ReadFile(artifact.ServicePath)
+		if err != nil || string(raw) != string(artifact.Service) {
+			return recoveryReplica{}, archive.ErrRefused
+		}
+	}
+	return recoveryReplica{path: artifact.ServicePath, present: present}, nil
+}
+
 func (h archiveHost) InspectArchiveRuntime(ctx context.Context, p archive.Plan) (archive.RuntimeInspection, error) {
 	if nativeArchiveCandidate(p.Candidate) {
 		return h.inspectNativeArchiveRuntime(ctx, p)

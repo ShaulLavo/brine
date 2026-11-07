@@ -7,10 +7,10 @@ import (
 	"errors"
 	"github.com/ShaulLavo/brine/internal/apply"
 	"github.com/ShaulLavo/brine/internal/archive"
-	"github.com/ShaulLavo/brine/internal/caddy"
 	"github.com/ShaulLavo/brine/internal/data"
-	"github.com/ShaulLavo/brine/internal/spec"
+	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/store"
+	"github.com/ShaulLavo/brine/internal/target"
 	"maps"
 	"path/filepath"
 	"time"
@@ -194,8 +194,12 @@ func (h archiveHost) verifyNativeArchiveClosedRoute(ctx context.Context, p archi
 	if err != nil || planned.Managed == nil {
 		return archive.ErrRefused
 	}
-	site, err := caddy.CommittedManagedSite(desired, *planned.Managed)
-	if err != nil || routes.Manager.InspectLoadedChange(ctx, loaded, caddy.State{Sites: map[string]caddy.Site{p.Candidate.App + ".caddy": site}}) != nil {
+	loaded, err = observedCommittedCaddyState(ctx, h.service.Store, planned.Target, loaded)
+	if err != nil {
+		return archive.ErrRefused
+	}
+	prior, err := committedCaddySites(ctx, plan.BrineState{Releases: []plan.CurrentRelease{{App: p.Candidate.App, Desired: desired, HostPort: release.HostPort, CaddyFile: release.CaddyFile, Managed: planned.Managed}}}, h.service.Store)
+	if err != nil || routes.Manager.InspectLoadedChange(ctx, loaded, prior) != nil {
 		return archive.ErrRefused
 	}
 	return ctx.Err()
@@ -226,10 +230,13 @@ func (h archiveHost) verifyNativeUnpublishedArchiveRoute(ctx context.Context, p 
 	if err != nil || planned.Managed == nil || planned.Managed.Database != d.Binding || preparation.EnginePort < 1024 {
 		return archive.ErrRefused
 	}
-	// This read-only site describes domains that must be absent, not a managed
-	// initialized service or permission to publish a route.
-	site, err := caddy.CommittedSite(desired, spec.Port(preparation.EnginePort))
-	if err != nil || routes.Manager.InspectLoadedChange(ctx, loaded, caddy.State{Sites: map[string]caddy.Site{p.Candidate.App + ".caddy": site}}) != nil {
+	loaded, err = observedCommittedCaddyState(ctx, h.service.Store, planned.Target, loaded)
+	if err != nil {
+		return archive.ErrRefused
+	}
+	// This uninitialized declaration supplies only the domains to prove absent.
+	prior, err := committedCaddySites(ctx, plan.BrineState{Releases: []plan.CurrentRelease{{App: p.Candidate.App, Desired: desired, HostPort: target.Port(preparation.EnginePort), CaddyFile: target.CaddyFile{Name: p.Candidate.App + ".caddy"}}}}, h.service.Store)
+	if err != nil || routes.Manager.InspectLoadedChange(ctx, loaded, prior) != nil {
 		return archive.ErrRefused
 	}
 	return ctx.Err()

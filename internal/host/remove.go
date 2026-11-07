@@ -9,7 +9,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/result"
-	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -39,20 +38,21 @@ func (s Service) removalFacts(ctx context.Context, d policy.Desired) (apply.Fact
 			image = release.Image
 		}
 	}
-	out := apply.Facts{Input: plan.Input{Desired: d, Snapshot: snap, State: state, Image: image}, Routing: caddy.State{Files: map[string]string{}, Sites: map[string]caddy.Site{}}}
-	for _, release := range state.Releases {
-		site, err := caddy.CommittedSite(release.Desired, spec.Port(release.HostPort))
-		if err != nil {
-			return out, err
-		}
-		out.Routing.Sites[release.CaddyFile.Name] = site
+	routing, err := committedCaddySites(ctx, state, s.Store)
+	if err != nil {
+		return apply.Facts{}, err
 	}
+	out := apply.Facts{Input: plan.Input{Desired: d, Snapshot: snap, State: state, Image: image}, Routing: routing}
+	out.Routing.Files = map[string]string{}
 	if snap.CaddyConfig.Status == target.KnownStatus && snap.CaddyConfig.Value != nil {
 		out.Routing.Generation = snap.CaddyConfig.Value.Generation
 		for _, file := range snap.CaddyConfig.Value.Files {
 			out.Routing.Files[file.Name] = file.Hash
 		}
 	} else if snap.CaddyConfig.Status != target.Absent {
+		return out, result.New(result.Conflict, nil)
+	}
+	if out.Routing.Files[caddy.GatewayFile] != routing.Files[caddy.GatewayFile] {
 		return out, result.New(result.Conflict, nil)
 	}
 	return out, nil

@@ -27,7 +27,7 @@ CREATE UNIQUE INDEX unresolved_source ON operations(recovery_of) WHERE kind IN (
 CREATE UNIQUE INDEX archive_maintenance_attempt ON operations(secret_ref) WHERE kind='archive_maintenance_apply';
 CREATE TRIGGER cdn_reserved_app BEFORE INSERT ON operations WHEN NEW.kind<>'cdn' AND EXISTS(SELECT 1 FROM cdn_reservations WHERE app=NEW.app) BEGIN SELECT RAISE(ABORT,'cdn app reserved'); END;
 
-`+dropsSchema+dropsExecutionSchema+`
+`+dropsSchema+dropsExecutionSchema+dropsGatewayConfigSchema+`
 UPDATE schema_version SET version=36;
 `)
 	return err
