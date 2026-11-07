@@ -191,3 +191,29 @@ func (g *SQLiteMutationGuard) admitUnreleased(c sqliteCurrent, kind sqliteprep.T
 	}
 	return nil
 }
+
+// WithSource excludes physical cleanup, lifetime release and host-guard release
+// while a filesystem-only effect uses this exact registered child. The callback
+// must not call the Store, network, guard or hold, including WithSource again.
+func (h *SQLiteSourceHold) WithSource(ctx context.Context, effect func() error) error {
+	if h == nil || h.guard == nil || effect == nil {
+		return ErrConflict
+	}
+	g := h.guard
+	if !h.live(g.store, g.database) {
+		return ErrConflict
+	}
+	if g.removal != nil {
+		g.removal.commitMu.Lock()
+		defer g.removal.commitMu.Unlock()
+	}
+	g.commitMu.Lock()
+	defer g.commitMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !h.live(g.store, g.database) {
+		return ErrConflict
+	}
+	return effect()
+}
