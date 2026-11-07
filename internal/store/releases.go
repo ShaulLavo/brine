@@ -185,6 +185,9 @@ func (s *Store) CommitRelease(ctx context.Context, app string, r Release) error 
 			return err
 		}
 	}
+	if err = registerReviewedReleaseDefinitions(ctx, tx, p, d); err != nil {
+		return err
+	}
 	return persistRelease(ctx, tx, app, r, raw)
 }
 func persistRelease(ctx context.Context, tx *sql.Tx, app string, r Release, raw []byte) error {

@@ -55,16 +55,17 @@ func candidateSchema(ctx context.Context, tx *sql.Tx, s *Store, id data.AppIncar
 	if err != nil {
 		return WriterSchema{}, err
 	}
+
+	definitions, err = data.MergeSQLiteSchemaDefinitions(definitions, desired.SchemaDefinitions, desired.SchemaArtifacts)
+	if err != nil {
+		return WriterSchema{}, ErrConflict
+	}
 	out.Definitions = definitions
 	registry := map[[2]string]string{}
 	for _, d := range definitions {
 		registry[[2]string{string(d.Database), d.Marker}] = d.CatalogSHA256
 	}
-	for _, d := range desired.SchemaDefinitions {
-		if registry[[2]string{string(d.Database), d.Marker}] != d.CatalogSHA256 {
-			return WriterSchema{}, ErrConflict
-		}
-	}
+
 	var count int
 	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_databases WHERE incarnation_id=?", id).Scan(&count); err != nil {
 		return WriterSchema{}, err

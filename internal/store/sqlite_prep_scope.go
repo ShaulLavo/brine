@@ -196,6 +196,9 @@ func declaredSQLiteSchema(definitions []data.SQLiteSchemaDefinition, database da
 			selected, found = definition, found+1
 		}
 	}
+	if found == 0 && data.ValidMarker(marker) && data.ValidCatalogHash(catalog) {
+		return data.SQLiteSchemaDefinition{Database: database, Marker: marker, CatalogSHA256: catalog}, nil
+	}
 	if found != 1 || selected.CatalogSHA256 != catalog {
 		return selected, sqliteRefuse(sqliteprep.InvalidEvidence)
 	}
@@ -260,6 +263,9 @@ func readSQLiteCredential(ctx context.Context, q dataQuerier, app string, replic
 	canonical, err := json.Marshal(record)
 	if err != nil || !bytes.Equal(raw, canonical) {
 		return CredentialRecord{}, &IntegrityError{}
+	}
+	if err = validateSQLiteCredentialAssociation(ctx, q, record); err != nil {
+		return CredentialRecord{}, err
 	}
 	return record, nil
 }

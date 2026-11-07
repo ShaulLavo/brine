@@ -48,19 +48,12 @@ func persistentEvidence(in Input, p *Plan, add func(ConflictCode, string)) {
 			continue
 		}
 		b := fact.Database
-		for _, definition := range in.Desired.SchemaDefinitions {
-			if definition.Database == b.Name {
-				matched := false
-				for _, retained := range fact.Definitions {
-					if retained == definition {
-						matched = true
-					}
-				}
-				if !matched {
-					add(SchemaIncompatible, field+".definitions")
-				}
-			}
+
+		reviewedDefinitions, err := reviewedDatabaseDefinitions(in, b.Name, fact.Definitions)
+		if err != nil {
+			add(SchemaIncompatible, field+".definitions")
 		}
+
 		if b.Root != declaration.PersistentRoot || b.MountPath != declaration.MountPath || b.Filename != declaration.Filename || !slices.Contains(in.Desired.PersistentRoots, b.Root) {
 			add(PersistentRootDenied, field)
 			continue
@@ -102,7 +95,7 @@ func persistentEvidence(in Input, p *Plan, add func(ConflictCode, string)) {
 			for _, c := range in.Desired.SchemaCompatibility {
 				if c.Database == b.Name {
 					sets++
-					compatible = completeCompatibility(b.Name, fact.Schema, c, fact.Definitions)
+					compatible = completeCompatibility(b.Name, fact.Schema, c, reviewedDefinitions)
 				}
 			}
 			if !compatible || sets != 1 {
@@ -116,7 +109,7 @@ func persistentEvidence(in Input, p *Plan, add func(ConflictCode, string)) {
 				oldCompatible := false
 				for _, c := range release.Desired.SchemaCompatibility {
 					if c.Database == b.Name {
-						oldCompatible = completeCompatibility(b.Name, fact.Schema, c, fact.Definitions)
+						oldCompatible = completeCompatibility(b.Name, fact.Schema, c, reviewedDefinitions)
 					}
 				}
 				if !oldCompatible {
@@ -152,4 +145,14 @@ func completeCompatibility(name data.DatabaseName, observation data.SQLiteSchema
 		seen[marker] = true
 	}
 	return registry[observation.Marker] == observation.CatalogSHA256
+}
+
+func reviewedDatabaseDefinitions(in Input, name data.DatabaseName, retained []data.SQLiteSchemaDefinition) ([]data.SQLiteSchemaDefinition, error) {
+	proposed := []data.SQLiteSchemaDefinition{}
+	for _, definition := range in.Desired.SchemaDefinitions {
+		if definition.Database == name {
+			proposed = append(proposed, definition)
+		}
+	}
+	return data.MergeSQLiteSchemaDefinitions(retained, proposed, in.Desired.SchemaArtifacts)
 }

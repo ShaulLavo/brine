@@ -24,7 +24,12 @@ import (
 
 func connectedPreparationRig(t *testing.T) (*deployRig, DataPreparation, *preparationPullRunner, reconcile.Reconciler) {
 	t.Helper()
-	r := newDeployRig(t)
+	return connectedPreparationRigAt(t, t.TempDir())
+}
+
+func connectedPreparationRigAt(t *testing.T, stateRoot string) (*deployRig, DataPreparation, *preparationPullRunner, reconcile.Reconciler) {
+	t.Helper()
+	r := newDeployRigAt(t, stateRoot)
 	_, desired, facts, preparation, _, pull := allocationFixture(t)
 	facts.Store = r.store
 	preparation.State = r.store

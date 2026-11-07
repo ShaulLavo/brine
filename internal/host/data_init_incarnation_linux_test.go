@@ -26,7 +26,16 @@ import (
 
 func incarnationInitializationRig(t *testing.T) (*deployRig, datainit.Service, datainit.Request) {
 	t.Helper()
-	r, _, _, _ := connectedPreparationRig(t)
+	return incarnationInitializationRigAt(t, t.TempDir())
+}
+
+func incarnationInitializationRigAt(t *testing.T, stateRoot string) (*deployRig, datainit.Service, datainit.Request) {
+	t.Helper()
+	return incarnationInitializationRigPolicyAt(t, stateRoot, false)
+}
+func incarnationInitializationRigPolicyAt(t *testing.T, stateRoot string, sqliteChanges bool) (*deployRig, datainit.Service, datainit.Request) {
+	t.Helper()
+	r, _, _, _ := connectedPreparationRigAt(t, stateRoot)
 	raw, err := os.ReadFile("../policy/testdata/operator.toml")
 	if err != nil {
 		t.Fatal(err)
@@ -59,6 +68,9 @@ verified_at=%q
 freshness_seconds=3600
 no_object_expiration=true
 `, time.Now().UTC().Format(time.RFC3339Nano)))...)
+	if sqliteChanges {
+		raw = append(raw, []byte("\n[sqlite_data_changes]\nmax_backup_age_seconds=300\nmax_restore_test_age_seconds=300\nrecovery_window_seconds=3600\n")...)
+	}
 	r.policy.p, err = policy.Parse(raw)
 	if err != nil {
 		t.Fatal(err)
