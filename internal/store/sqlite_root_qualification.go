@@ -117,13 +117,13 @@ func sqliteRootOperation(ctx context.Context, q dataQuerier, id string) (Operati
 }
 func sqliteRootBinding(ctx context.Context, q dataQuerier, id data.DatabaseID, app string) (data.SQLiteDatabaseBinding, error) {
 	var raw []byte
-	var inc, root, relative string
-	err := q.QueryRowContext(ctx, `SELECT d.canonical,d.incarnation_id,d.root,d.relative_directory FROM data_databases d JOIN data_incarnations i ON i.id=d.incarnation_id WHERE d.id=? AND i.app=?`, id, app).Scan(&raw, &inc, &root, &relative)
+	var inc, name, root, relative string
+	err := q.QueryRowContext(ctx, `SELECT d.canonical,d.incarnation_id,d.name,d.root,d.relative_directory FROM data_databases d JOIN data_incarnations i ON i.id=d.incarnation_id WHERE d.id=? AND i.app=?`, id, app).Scan(&raw, &inc, &name, &root, &relative)
 	if err != nil {
 		return data.SQLiteDatabaseBinding{}, err
 	}
 	var binding data.SQLiteDatabaseBinding
-	if len(raw) > MaxPlanBytes || json.Unmarshal(raw, &binding) != nil || binding.DatabaseID != id || string(binding.IncarnationID) != inc || string(binding.Root) != root || binding.RelativeDirectory != relative {
+	if len(raw) > MaxPlanBytes || json.Unmarshal(raw, &binding) != nil || binding.DatabaseID != id || string(binding.IncarnationID) != inc || string(binding.Name) != name || string(binding.Root) != root || binding.RelativeDirectory != relative {
 		return binding, &IntegrityError{}
 	}
 	canonical, err := json.Marshal(binding)
