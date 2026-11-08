@@ -142,7 +142,6 @@ func (r mappingScriptRunner) CaptureStdout(ctx context.Context, limit int, path 
 
 const mappingShellFixture = `
 test "$(cat "$1")" = host || exit 2
-rm "$1" || exit 2
 umask 077
 printf container > "$1" || exit 2
 printf 'podman cgroup warning\n' >&2

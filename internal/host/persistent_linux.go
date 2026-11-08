@@ -42,9 +42,9 @@ type DataPreparation struct {
 
 // PreparePersistent runs under the journaled host lock. Cadence revisions restart
 // only the selected replica; no path initializes SQLite or deletes application data.
-func (p DataPreparation) PreparePersistent(ctx context.Context, operation string, planned plan.Plan, desired policy.Desired) error {
+func (p DataPreparation) PreparePersistent(ctx context.Context, operation string, planned plan.Plan, desired policy.Desired) (err error) {
 	if planned.Lifecycle == plan.PrepareData {
-		return p.prepareAllocation(ctx, planned, desired)
+		return p.prepareAllocation(ctx, operation, planned, desired)
 	}
 	if desired.Stateless() {
 		return nil
@@ -52,14 +52,19 @@ func (p DataPreparation) PreparePersistent(ctx context.Context, operation string
 	if p.State == nil || p.Publisher == nil || p.Units == nil || p.Services == nil || p.Permits == nil {
 		return replication.ErrPermit
 	}
-	if err := p.verifyApprovedMapping(ctx, planned, desired); err != nil {
+	probes, err := p.verifyApprovedMapping(ctx, operation, planned, desired)
+	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, closeSQLiteRootProbes(probes)) }()
 	if err := ensurePrivateChild(p.Home, ".config/systemd/user"); err != nil {
 		return err
 	}
 	artifacts, bindings, err := p.expected(ctx, planned, desired)
 	if err != nil {
+		return err
+	}
+	if err = p.recordSQLiteDeploymentRoots(ctx, operation, planned, probes); err != nil {
 		return err
 	}
 	for i, artifact := range artifacts {

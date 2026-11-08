@@ -9,129 +9,142 @@ import (
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
-	"github.com/ShaulLavo/brine/internal/inventory"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/store"
 )
 
-func (p DataPreparation) prepareAllocation(ctx context.Context, planned plan.Plan, desired policy.Desired) error {
-	if p.State == nil || p.Runner == nil || desired.Runtime == nil || planned.MappingImage != data.MappingProbeImage || len(planned.DataAllocations) != len(desired.Databases) || len(planned.DataAllocations) == 0 {
-		return data.ErrInvalid
+func (p DataPreparation) prepareAllocation(ctx context.Context, operation string, planned plan.Plan, desired policy.Desired) (err error) {
+	if err = validateSQLiteAllocationPreparation(p, planned, desired); err != nil {
+		return err
 	}
-	for i, proposal := range planned.DataAllocations {
-		declaration := desired.Databases[i]
-		var destination data.Destination
-		for _, candidate := range desired.BackupDestinations {
-			if candidate.Reference == declaration.BackupDestination {
-				destination = candidate
-			}
-		}
-		if !proposal.Valid(declaration, destination) {
-			return data.ErrInvalid
-		}
-	}
-	scopes, scopeErr := p.State.ReadCredentialScopes(ctx, planned.App)
-	if scopeErr != nil && !errors.Is(scopeErr, store.ErrNotFound) {
-		return scopeErr
+	scopes, err := p.State.ReadCredentialScopes(ctx, planned.App)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
 	}
 	for _, scope := range scopes {
-		found := false
-		for _, proposal := range planned.DataAllocations {
-			if scope.Database == proposal.Database && scope.Replica == proposal.Replica && !scope.FenceHeld {
-				found = true
-			}
-		}
-		if !found {
+		if !sqliteAllocationContainsScope(planned, scope) {
 			return data.ErrInvalid
 		}
 	}
-	// Provision the exact pinned prerequisite under approval, before any probe.
+	qualified, err := p.sqliteQualificationEnabled(ctx, operation, planned, desired)
+	if err != nil {
+		return err
+	}
+	recorded, err := p.sqliteRecordedAllocation(ctx, operation, planned, desired)
+	if err != nil {
+		return err
+	}
+	if recorded {
+		return p.State.RegisterSchemaDefinitions(ctx, planned.DataAllocations[0].Database.IncarnationID, desired.SchemaDefinitions)
+	}
 	pull, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	_, err := p.Runner.Run(pull, "podman", "pull", data.MappingProbeImage)
+	_, err = p.Runner.Run(pull, "podman", "pull", data.MappingProbeImage)
 	cancel()
 	if err != nil {
 		return err
 	}
-	probeRoot := p.ProbeRoot
-	if probeRoot == nil {
-		probeRoot = data.ProbeRoot
-	}
-	probeMapping := p.ProbeMapping
-	if probeMapping == nil {
-		probeMapping = inventory.ProbeDataMapping
-	}
-	roots := map[data.PersistentRoot]data.RootEvidence{}
-	mappings := map[data.PersistentRoot]data.MappingEvidence{}
+	probes := map[data.PersistentRoot]*sqliteRootProbe{}
+	defer func() { err = errors.Join(err, closeSQLiteRootProbes(probes)) }()
 	for _, frozen := range planned.PreparationRoots {
-		root, err := probeRoot(ctx, string(frozen.Root))
-		if err != nil {
-			return err
-		}
-		if root.Device != frozen.Device || root.Inode != frozen.Inode || root.Filesystem != frozen.Filesystem || !root.Admits(frozen.Root, desired.MinimumFreeDiskBytes) {
+		if probes[frozen.Root] != nil {
 			return data.ErrInvalid
 		}
-		mapping, err := probeMapping(ctx, p.Runner, root, *desired.Runtime)
-		if err != nil {
-			return err
+		probe, e := p.newSQLiteRootProbe(ctx, frozen.Root, *desired.Runtime, qualified)
+		if e != nil {
+			return e
 		}
-		if mapping.Image != data.MappingProbeImage || !mapping.Admits(*desired.Runtime, root) {
+		probes[frozen.Root] = probe
+		if probe.root.Device != frozen.Device || probe.root.Inode != frozen.Inode || probe.root.Filesystem != frozen.Filesystem || !probe.root.Admits(frozen.Root, desired.MinimumFreeDiskBytes) {
 			return data.ErrInvalid
 		}
-		roots[root.Root] = root
-		mappings[root.Root] = mapping
 	}
 	for i, proposal := range planned.DataAllocations {
-		declaration := desired.Databases[i]
-		var destination data.Destination
-		for _, candidate := range desired.BackupDestinations {
-			if candidate.Reference == declaration.BackupDestination {
-				destination = candidate
-			}
-		}
-		if !proposal.Valid(declaration, destination) {
-			return data.ErrInvalid
-		}
-		reserved, err := p.State.ReserveDatabase(ctx, store.DataReservation{App: planned.App, PolicyHash: desired.PolicyHash, Database: declaration, Destination: destination, Proposed: &proposal})
-		if err != nil {
-			return err
-		}
-		if reserved.Database != proposal.Database || reserved.Replica != proposal.Replica {
-			return data.ErrInvalid
-		}
-		history, err := p.State.AllocationHistory(ctx, reserved.Database.DatabaseID)
-		if err != nil {
-			return err
-		}
-		if history {
-			receipt, err := p.State.ReadAllocation(ctx, reserved.Database.DatabaseID)
-			if err != nil {
-				return err
-			}
-			if receipt == nil || data.ObserveSQLiteSchemaWithAllocation(ctx, reserved.Database, nil, receipt).State != data.AllocatedEmpty {
-				return data.ErrInvalid
-			}
-			continue
-		}
-		if _, err = data.PrepareDirectory(reserved.Database); err != nil {
-			return err
-		}
-		receipt, err := data.CaptureAllocation(reserved.Database)
-		if err != nil {
-			return err
-		}
-		root, ok := roots[reserved.Database.Root]
-		if !ok || receipt.RootDevice != root.Device || receipt.RootInode != root.Inode {
-			return data.ErrInvalid
-		}
-		mapping := mappings[root.Root]
-		receipt.RootProof = &root
-		receipt.MappingProof = &mapping
-		if err = p.State.RecordAllocation(ctx, receipt); err != nil {
+		if err = p.prepareSQLiteAllocation(ctx, operation, planned, desired.PolicyHash, desired.Databases[i], proposal, desired.BackupDestinations, probes[proposal.Database.Root]); err != nil {
 			return err
 		}
 	}
 	return p.State.RegisterSchemaDefinitions(ctx, planned.DataAllocations[0].Database.IncarnationID, desired.SchemaDefinitions)
+}
+func validateSQLiteAllocationPreparation(p DataPreparation, planned plan.Plan, desired policy.Desired) error {
+	if p.State == nil || p.Runner == nil || desired.Runtime == nil || planned.MappingImage != data.MappingProbeImage || len(planned.DataAllocations) != len(desired.Databases) || len(planned.DataAllocations) == 0 {
+		return data.ErrInvalid
+	}
+	for i, proposal := range planned.DataAllocations {
+		destination := sqliteAllocationDestination(desired.Databases[i], desired.BackupDestinations)
+		if !proposal.Valid(desired.Databases[i], destination) {
+			return data.ErrInvalid
+		}
+	}
+	return nil
+}
+func sqliteAllocationDestination(declaration data.SQLiteDatabase, destinations []data.Destination) data.Destination {
+	for _, destination := range destinations {
+		if destination.Reference == declaration.BackupDestination {
+			return destination
+		}
+	}
+	return data.Destination{}
+}
+func sqliteAllocationContainsScope(planned plan.Plan, scope store.CredentialScope) bool {
+	for _, proposal := range planned.DataAllocations {
+		if scope.Database == proposal.Database && scope.Replica == proposal.Replica && !scope.FenceHeld {
+			return true
+		}
+	}
+	return false
+}
+func (p DataPreparation) prepareSQLiteAllocation(ctx context.Context, operation string, planned plan.Plan, policyHash string, declaration data.SQLiteDatabase, proposal data.AllocationProposal, destinations []data.Destination, probe *sqliteRootProbe) (err error) {
+	if probe == nil {
+		return data.ErrInvalid
+	}
+	destination := sqliteAllocationDestination(declaration, destinations)
+	if !proposal.Valid(declaration, destination) {
+		return data.ErrInvalid
+	}
+	reserved, err := p.State.ReserveDatabase(ctx, store.DataReservation{App: planned.App, PolicyHash: policyHash, Database: declaration, Destination: destination, Proposed: &proposal})
+	if err != nil {
+		return err
+	}
+	if reserved.Database != proposal.Database || reserved.Replica != proposal.Replica {
+		return data.ErrInvalid
+	}
+	history, err := p.State.AllocationHistory(ctx, reserved.Database.DatabaseID)
+	if err != nil {
+		return err
+	}
+	if history {
+		return p.verifySQLiteUntouchedAllocation(ctx, reserved.Database)
+	}
+	if err = probe.recheck(ctx); err != nil {
+		return err
+	}
+	directory, err := probe.held.PrepareDirectory(ctx, reserved.Database)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, directory.Close()) }()
+	receipt, err := directory.CaptureAllocation(ctx, reserved.Database)
+	if err != nil {
+		return err
+	}
+
+	if receipt.RootDevice != probe.root.Device || receipt.RootInode != probe.root.Inode {
+		return data.ErrInvalid
+	}
+	receipt.RootProof = &probe.root
+	receipt.MappingProof = &probe.mapping
+	return p.recordSQLiteAllocation(ctx, operation, probe, directory, receipt)
+}
+func (p DataPreparation) verifySQLiteUntouchedAllocation(ctx context.Context, b data.SQLiteDatabaseBinding) error {
+	receipt, err := p.State.ReadAllocation(ctx, b.DatabaseID)
+	if err != nil {
+		return err
+	}
+	if receipt == nil || data.ObserveSQLiteSchemaWithAllocation(ctx, b, nil, receipt).State != data.AllocatedEmpty {
+		return data.ErrInvalid
+	}
+	return nil
 }
 
 func (p DataPreparation) allocationPrepared(ctx context.Context, planned plan.Plan, desired policy.Desired) (bool, error) {
@@ -226,45 +239,43 @@ func rootMatchesPreparation(root data.RootEvidence, planned []data.RootEvidence)
 
 // A deploy remeasures mapping only after approval. Inventory reuses immutable
 // preparation evidence without creating probe files or invoking containers.
-func (p DataPreparation) verifyApprovedMapping(ctx context.Context, planned plan.Plan, desired policy.Desired) error {
+func (p DataPreparation) verifyApprovedMapping(ctx context.Context, operation string, planned plan.Plan, desired policy.Desired) (probes map[data.PersistentRoot]*sqliteRootProbe, err error) {
 	if p.Runner == nil || desired.Runtime == nil {
-		return data.ErrInvalid
+		return nil, data.ErrInvalid
 	}
-	probeRoot := p.ProbeRoot
-	if probeRoot == nil {
-		probeRoot = data.ProbeRoot
+	qualified, err := p.sqliteQualificationEnabled(ctx, operation, planned, desired)
+	if err != nil {
+		return nil, err
 	}
-	probeMapping := p.ProbeMapping
-	if probeMapping == nil {
-		probeMapping = inventory.ProbeDataMapping
+	recorded, err := p.sqliteRecordedDeployment(ctx, operation, planned, desired)
+	if err != nil {
+		return nil, err
 	}
-	seen := map[data.PersistentRoot]bool{}
+	probes = map[data.PersistentRoot]*sqliteRootProbe{}
+	if recorded {
+		return probes, nil
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, closeSQLiteRootProbes(probes))
+		}
+	}()
 	for _, mount := range planned.DataMounts {
-		if seen[mount.Database.Root] {
+		if probes[mount.Database.Root] != nil {
 			continue
 		}
-		seen[mount.Database.Root] = true
-		receipt, err := p.State.ReadPreparationEvidence(ctx, mount.Database.DatabaseID)
-		if err != nil {
-			return err
+		receipt, e := p.State.ReadPreparationEvidence(ctx, mount.Database.DatabaseID)
+		if e != nil {
+			return probes, e
 		}
-		if receipt == nil || receipt.RootProof == nil {
-			return data.ErrInvalid
+		probe, e := p.newSQLiteRootProbe(ctx, mount.Database.Root, *desired.Runtime, qualified)
+		if e != nil {
+			return probes, e
 		}
-		root, err := probeRoot(ctx, string(mount.Database.Root))
-		if err != nil {
-			return err
-		}
-		if !root.Admits(mount.Database.Root, desired.MinimumFreeDiskBytes) || root.Device != receipt.RootDevice || root.Inode != receipt.RootInode {
-			return data.ErrInvalid
-		}
-		mapping, err := probeMapping(ctx, p.Runner, root, *desired.Runtime)
-		if err != nil {
-			return err
-		}
-		if mapping.Image != data.MappingProbeImage || !mapping.Admits(*desired.Runtime, root) {
-			return data.ErrInvalid
+		probes[mount.Database.Root] = probe
+		if !probe.root.Admits(mount.Database.Root, desired.MinimumFreeDiskBytes) || !sqliteRootSameReceiptRoot(probe.root, receipt) {
+			return probes, data.ErrInvalid
 		}
 	}
-	return nil
+	return probes, nil
 }

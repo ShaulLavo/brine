@@ -7,7 +7,6 @@ import (
 	"errors"
 	"math"
 	"os"
-	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -42,6 +41,10 @@ func InspectRoot(root string) (RootEvidence, error) {
 	if err = unix.Statfs(root, &fs); err != nil {
 		return e, err
 	}
+	return sqliteRootFilesystemEvidence(e, fs)
+}
+
+func sqliteRootFilesystemEvidence(e RootEvidence, fs unix.Statfs_t) (RootEvidence, error) {
 	switch fs.Type {
 	case unix.EXT4_SUPER_MAGIC:
 		e.Filesystem = "ext4"
@@ -60,52 +63,37 @@ func InspectRoot(root string) (RootEvidence, error) {
 	return e, nil
 }
 
-// ProbeRoot performs bounded local file effects only at the authorized root.
-// OFD and POSIX byte-range locks conflict even within one process, unlike two
-// POSIX descriptors owned by the same process, which cannot prove exclusion.
+// ProbeRoot performs the ordinary effects beneath a retained approved root.
 func ProbeRoot(ctx context.Context, root string) (e RootEvidence, err error) {
 	if err = ctx.Err(); err != nil {
 		return e, err
 	}
-	e, err = InspectRoot(root)
+	held, err := RetainSQLiteRoot(ctx, root)
 	if err != nil {
 		return e, err
 	}
-	id, err := NewID()
+	defer func() { err = errors.Join(err, held.Close()) }()
+	return held.Probe(ctx)
+}
+
+func (h *SQLiteRootHandle) Probe(ctx context.Context) (e RootEvidence, err error) {
+	e, err = h.Evidence(ctx)
 	if err != nil {
 		return e, err
 	}
-	first := filepath.Join(root, ".brine-probe-"+id)
+	first, err := sqliteRootProbeName(".brine-probe-")
+	if err != nil {
+		return e, err
+	}
 	second := first + "-renamed"
-	fd, err := unix.Open(first, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	f, err := sqliteRootOpenProbe(h.file, first)
 	if err != nil {
 		return e, err
 	}
-	f := os.NewFile(uintptr(fd), first)
-	defer func() {
-		err = errors.Join(err, f.Close())
-		if removeErr := os.Remove(first); removeErr != nil && !os.IsNotExist(removeErr) {
-			err = errors.Join(err, removeErr)
-		}
-		if removeErr := os.Remove(second); removeErr != nil && !os.IsNotExist(removeErr) {
-			err = errors.Join(err, removeErr)
-		}
-	}()
-	lock := unix.Flock_t{Type: unix.F_WRLCK, Whence: 0, Start: 0, Len: 1}
-	if err = unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lock); err != nil {
+	name := first
+	defer func() { err = errors.Join(err, sqliteRootRemoveFile(h.file, name, f), f.Close(), h.file.Sync()) }()
+	if err = sqliteRootProbeLock(h.file, first, f); err != nil {
 		return e, err
-	}
-	otherFD, err := unix.Open(first, unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return e, err
-	}
-	conflict := unix.FcntlFlock(uintptr(otherFD), unix.F_OFD_SETLK, &lock)
-	closeErr := unix.Close(otherFD)
-	if closeErr != nil {
-		return e, closeErr
-	}
-	if !errors.Is(conflict, unix.EAGAIN) && !errors.Is(conflict, unix.EACCES) {
-		return e, ErrInvalid
 	}
 	e.POSIXLocks = true
 	if err = ctx.Err(); err != nil {
@@ -117,21 +105,47 @@ func ProbeRoot(ctx context.Context, root string) (e RootEvidence, err error) {
 	if err = f.Sync(); err != nil {
 		return e, err
 	}
-	if err = os.Rename(first, second); err != nil {
+	if err = sqliteRootFileSame(h.file, first, f); err != nil {
 		return e, err
 	}
-	parent, err := os.Open(root)
-	if err != nil {
+	if err = unix.Renameat(int(h.file.Fd()), first, int(h.file.Fd()), second); err != nil {
 		return e, err
 	}
-	err = parent.Sync()
-	closeErr = parent.Close()
-	if err != nil {
+	name = second
+	if err = sqliteRootFileSame(h.file, second, f); err != nil {
 		return e, err
 	}
-	if closeErr != nil {
-		return e, closeErr
+	if err = h.file.Sync(); err != nil {
+		return e, err
+	}
+	if err = h.Recheck(ctx); err != nil {
+		return e, err
 	}
 	e.DurableRename = true
 	return e, nil
+}
+
+func sqliteRootProbeLock(parent *os.File, name string, f *os.File) error {
+	if err := sqliteRootFileSame(parent, name, f); err != nil {
+		return err
+	}
+	lock := unix.Flock_t{Type: unix.F_WRLCK, Whence: 0, Start: 0, Len: 1}
+	if err := unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lock); err != nil {
+		return err
+	}
+	other, err := unix.Openat(int(parent.Fd()), name, unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	duplicate := os.NewFile(uintptr(other), name)
+	same := sqliteRootFileSame(parent, name, duplicate)
+	conflict := unix.FcntlFlock(duplicate.Fd(), unix.F_OFD_SETLK, &lock)
+	closeErr := duplicate.Close()
+	if same != nil || closeErr != nil {
+		return errors.Join(same, closeErr)
+	}
+	if !errors.Is(conflict, unix.EAGAIN) && !errors.Is(conflict, unix.EACCES) {
+		return ErrInvalid
+	}
+	return sqliteRootFileSame(parent, name, f)
 }

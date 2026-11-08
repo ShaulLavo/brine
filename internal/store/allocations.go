@@ -25,7 +25,15 @@ func (s *Store) RecordAllocation(ctx context.Context, receipt data.AllocationRec
 		return err
 	}
 	defer rollbackOnExit(tx, &resultErr)
+	if err = recordAllocationTx(ctx, tx, receipt, raw); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+func recordAllocationTx(ctx context.Context, tx *sql.Tx, receipt data.AllocationReceipt, raw []byte) error {
 	var incarnation string
+	var err error
 	if err = tx.QueryRowContext(ctx, "SELECT incarnation_id FROM data_databases WHERE id=?", receipt.DatabaseID).Scan(&incarnation); err != nil {
 		return err
 	}
@@ -49,8 +57,9 @@ func (s *Store) RecordAllocation(ctx context.Context, receipt data.AllocationRec
 	if !bytes.Equal(existing, raw) {
 		return ErrConflict
 	}
-	return tx.Commit()
+	return nil
 }
+
 func readAllocation(ctx context.Context, q dataQuerier, database data.DatabaseID) (*data.AllocationReceipt, error) {
 	return readAllocationRecord(ctx, q, "SELECT canonical FROM data_allocations a WHERE database_id=? AND NOT EXISTS(SELECT 1 FROM data_writer_history h WHERE h.database_id=a.database_id) AND NOT EXISTS(SELECT 1 FROM data_sqlite_epoch_activations e JOIN data_replica_bindings b ON b.id=e.binding_id WHERE b.database_id=a.database_id)", database)
 }

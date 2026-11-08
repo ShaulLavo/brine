@@ -8,7 +8,7 @@ import (
 func TestSQLiteChangeMigrationTablesAndFrozenHistory(t *testing.T) {
 	s := openTest(t)
 	var version int
-	if err := s.db.QueryRowContext(t.Context(), "SELECT version FROM schema_version").Scan(&version); err != nil || version != 38 {
+	if err := s.db.QueryRowContext(t.Context(), "SELECT version FROM schema_version").Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatal(version, err)
 	}
 	for _, table := range sqliteChangeTables {

@@ -35,7 +35,7 @@ type Release = ops.Release
 
 const MaxEventBytes = ops.MaxEventBytes
 const MaxPlanBytes = 16 << 20
-const SchemaVersion = 38
+const SchemaVersion = 39
 
 var ErrNotFound = errors.New("control record not found")
 var ErrConflict = errors.New("conflicting control record")
@@ -358,6 +358,12 @@ func (s *Store) migrate(ctx context.Context) (err error) {
 
 	if version < 38 {
 		if err = migrateSQLiteChanges(ctx, tx); err != nil {
+			return err
+		}
+	}
+
+	if version < 39 {
+		if err = migrateSQLiteRootQualifications(ctx, tx); err != nil {
 			return err
 		}
 	}
