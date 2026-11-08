@@ -45,7 +45,10 @@ func readSQLiteRootQualification(ctx context.Context, q dataQuerier, operation s
 	}
 	derived, err := deriveSQLiteRootQualification(ctx, q, execution, database, result.Observation, result.Origin)
 	if err != nil {
-		return result, err
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		return result, &IntegrityError{}
 	}
 	canonical, err := derived.CanonicalBytes()
 	if err != nil || !bytes.Equal(canonical, raw) {

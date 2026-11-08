@@ -133,11 +133,17 @@ func (p DataPreparation) InspectReplicaRevision(ctx context.Context, execution d
 	}
 	foundCursor := false
 	for i, after := range bindings {
-		found, inspectErr := p.inspectReplicaCursor(ctx, operation, artifacts[i], after, desired)
+		state, inspectErr := p.inspectReplicaCursor(ctx, operation, artifacts[i], after, desired)
 		if inspectErr != nil {
 			return false, inspectErr
 		}
-		foundCursor = foundCursor || found
+		switch state {
+		case replicaCursorRefused:
+			return false, nil
+		case replicaCursorReady:
+			foundCursor = true
+		case replicaCursorUnchanged:
+		}
 	}
 
 	return foundCursor, nil
@@ -155,6 +161,9 @@ func (p DataPreparation) ResumeReplicaRevision(ctx context.Context, execution da
 		return errors.Join(replication.ErrRestartUnknown, err)
 	}
 	operation := basis.ProducerOperationID()
+	if _, err = p.sqliteRecordedDeployment(ctx, operation, planned, desired); err != nil {
+		return err
+	}
 
 	artifacts, bindings, err := p.expected(ctx, planned, desired)
 	if err != nil {
@@ -177,74 +186,82 @@ func (p DataPreparation) ResumeReplicaRevision(ctx context.Context, execution da
 	return nil
 }
 
-func (p DataPreparation) inspectReplicaCursor(ctx context.Context, operation string, artifact replication.Artifacts, after data.ReplicaBinding, desired policy.Desired) (bool, error) {
+type replicaCursorInspection uint8
+
+const (
+	replicaCursorUnchanged replicaCursorInspection = iota
+	replicaCursorReady
+	replicaCursorRefused
+)
+
+func (p DataPreparation) inspectReplicaCursor(ctx context.Context, operation string, artifact replication.Artifacts, after data.ReplicaBinding, desired policy.Desired) (replicaCursorInspection, error) {
 	host := replicaRotation{now: p.Now, state: p.State, stateRoot: p.StateRoot, home: p.Home, services: p.Services, units: p.Units, permits: p.Permits}
 
 	current, fenced, err := host.Inspect(ctx, after.BindingID)
 	if err != nil || fenced {
-		return false, err
+		return replicaCursorRefused, err
 	}
 	record, err := p.State.ReadReplicaRevision(ctx, revisionID(operation, after))
 	if errors.Is(err, store.ErrNotFound) {
 		if !current.Committed || current != after {
-			return false, replication.ErrPermit
+			return replicaCursorRefused, replication.ErrPermit
 		}
 		artifact, hash, err := host.artifact(ctx, current)
 		if err != nil || hash != current.UnitSHA256 {
-			return false, replication.ErrPermit
+			return replicaCursorRefused, replication.ErrPermit
 		}
 		if err = verifyReplicaService(artifact); err != nil {
-			return false, err
+			return replicaCursorRefused, err
 		}
-		return false, nil
+		return replicaCursorUnchanged, nil
 	}
 	if err != nil || record.Validate() != nil || record.After != after || current != record.Before && current != after {
-		return false, replication.ErrPermit
+		return replicaCursorRefused, replication.ErrPermit
 	}
 
 	if record.Stage == data.RevisionStored {
 		before, hash, err := host.artifact(ctx, record.Before)
 		if err != nil || hash != record.Before.UnitSHA256 || current != record.Before {
-			return false, replication.ErrPermit
+			return replicaCursorRefused, replication.ErrPermit
 		}
 		if err = verifyReplicaService(before); err != nil {
-			return false, err
+			return replicaCursorRefused, err
 		}
-		return true, nil
+		return replicaCursorReady, nil
 	}
 	// Both configurations remain immutable. Replacement may have happened while
 	// the stopped cursor's binding commit was interrupted.
 	old, oldHash, err := host.artifact(ctx, record.Before)
 	if err != nil || oldHash != record.Before.UnitSHA256 {
-		return false, replication.ErrPermit
+		return replicaCursorRefused, replication.ErrPermit
 	}
 	if _, hash, err := host.artifact(ctx, after); err != nil || hash != after.UnitSHA256 {
-		return false, replication.ErrPermit
+		return replicaCursorRefused, replication.ErrPermit
 	}
 	switch record.Stage {
 	case data.RotationPrepared:
 		if current != record.Before || verifyReplicaService(old) != nil {
-			return false, replication.ErrPermit
+			return replicaCursorRefused, replication.ErrPermit
 		}
 	case data.RotationStopIssued, data.RotationStopped:
 		stopped, err := host.Stopped(ctx, record.Before)
 		if err != nil || !stopped {
-			return false, err
+			return replicaCursorRefused, err
 		}
 		if verifyReplicaService(old) != nil && verifyReplicaService(artifact) != nil {
-			return false, replication.ErrPermit
+			return replicaCursorRefused, replication.ErrPermit
 		}
 	case data.RotationCommitted:
 		if current != after || verifyReplicaService(artifact) != nil || host.Permit(ctx, after) != nil {
-			return false, replication.ErrPermit
+			return replicaCursorRefused, replication.ErrPermit
 		}
 	case data.RotationStartIssued, data.RotationActive:
 		running, err := host.Running(ctx, after)
 		if err != nil || !running || current != after || verifyReplicaService(artifact) != nil || host.Permit(ctx, after) != nil {
-			return false, replication.ErrPermit
+			return replicaCursorRefused, replication.ErrPermit
 		}
 	default:
-		return false, replication.ErrPermit
+		return replicaCursorRefused, replication.ErrPermit
 	}
-	return true, nil
+	return replicaCursorReady, nil
 }

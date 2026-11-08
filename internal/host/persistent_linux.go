@@ -60,9 +60,6 @@ func (p DataPreparation) PreparePersistent(ctx context.Context, execution data.P
 		if planned.Lifecycle == plan.PrepareData {
 			return data.ErrInvalid
 		}
-		if _, err = p.sqliteRecordedDeployment(ctx, basis.ProducerOperationID(), planned, desired); err != nil {
-			return err
-		}
 		return p.ResumeReplicaRevision(ctx, execution, planned, desired)
 	}
 	if planned.Lifecycle == plan.PrepareData {
