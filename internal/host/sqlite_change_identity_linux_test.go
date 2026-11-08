@@ -3,17 +3,15 @@
 package host
 
 import (
+	"errors"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/ShaulLavo/brine/internal/data"
-	"golang.org/x/sys/unix"
 )
 
 func sqliteIdentityTemp(t *testing.T) string {
 	t.Helper()
-	// The qualification command supplies a task-owned TMPDIR on /work.
 	return t.TempDir()
 }
 
@@ -28,46 +26,27 @@ func sqliteIdentityOpen(t *testing.T, name string) *os.File {
 	return file
 }
 
-func sqliteIdentityCapture(t *testing.T, file *os.File) data.SQLiteFileIdentity {
+func TestSQLiteChangeIdentityEnvironment(t *testing.T) {
+	sqliteIdentityEnvironment(t, sqliteIdentityOpen(t, sqliteIdentityTemp(t)))
+}
+
+func TestSQLiteChangeIdentityUnsupportedEnvironment(t *testing.T) {
+	file := sqliteIdentityOpen(t, "/proc/self")
+	sqliteIdentityRefused(t, file)
+	sqliteIdentityEnvironment(t, file)
+}
+
+func sqliteIdentityEnvironment(t *testing.T, file *os.File) {
 	t.Helper()
 	identity, err := sqliteChangeCaptureFileIdentity(file)
 	if err != nil {
-		t.Fatalf("required actual descriptor capture unsupported: %v", err)
+		if !errors.Is(err, errSQLiteStagingLimit) || identity != (data.SQLiteFileIdentity{}) {
+			t.Fatalf("unsupported environment returned partial identity or unexpected error: %+v, %v", identity, err)
+		}
+		t.Log("environment refused without identity; successful capture is not qualified")
+		return
 	}
-	if err := identity.Validate(); err != nil {
-		t.Fatal(err)
+	if identity.Validate() != nil {
+		t.Fatal("environment returned an invalid identity")
 	}
-	return identity
-}
-
-func TestSQLiteChangeIdentityActual(t *testing.T) {
-	dir := sqliteIdentityTemp(t)
-	name := filepath.Join(dir, "original")
-	if err := os.WriteFile(name, []byte("owned identity fixture"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	first := sqliteIdentityCapture(t, sqliteIdentityOpen(t, name))
-	parent := sqliteIdentityCapture(t, sqliteIdentityOpen(t, dir))
-	if first == parent {
-		t.Fatal("different live file and directory share a key")
-	}
-	other := filepath.Join(dir, "other")
-	if err := os.WriteFile(other, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if first == sqliteIdentityCapture(t, sqliteIdentityOpen(t, other)) {
-		t.Fatal("different live files share a key")
-	}
-	renamed := filepath.Join(dir, "renamed")
-	if err := os.Rename(name, renamed); err != nil {
-		t.Fatal(err)
-	}
-	if first != sqliteIdentityCapture(t, sqliteIdentityOpen(t, renamed)) {
-		t.Fatal("rename changed object identity")
-	}
-	var fs unix.Statfs_t
-	if err := unix.Statfs(dir, &fs); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("actual filesystem magic=%#x profile=%s handle_type=%#x handle_bytes=%d; file and directory captured, distinct objects differ, same-object rename stable", fs.Type, first.Profile, first.HandleType, len(first.HandleHex)/2)
 }

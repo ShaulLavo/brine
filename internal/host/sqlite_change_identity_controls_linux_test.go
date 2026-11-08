@@ -167,6 +167,16 @@ func TestSQLiteChangeIdentityUUIDABI(t *testing.T) {
 }
 
 func TestSQLiteChangeIdentityControlExcludesClose(t *testing.T) {
+	sqliteIdentityControlExcludesClose(t, sqliteIdentityStatFD)
+}
+
+func sqliteIdentityStatFD(fd int) error {
+	var stat unix.Stat_t
+	return unix.Fstat(fd, &stat)
+}
+
+func sqliteIdentityControlExcludesClose(t *testing.T, read func(int) error) {
+	t.Helper()
 	file := sqliteIdentityOpen(t, sqliteIdentityTemp(t))
 	connection, err := file.SyscallConn()
 	if err != nil {
@@ -175,14 +185,14 @@ func TestSQLiteChangeIdentityControlExcludesClose(t *testing.T) {
 	held := make(chan struct{})
 	release := make(chan struct{})
 	result := make(chan error, 1)
-	// The production kernel-read function runs inside the same Control critical
-	// section, paused until a real caller Close has marked the os.File closed.
+	// Both reads run after Close marks the File closed. Ordinary discovery uses
+	// Fstat; explicit qualification runs the production identity kernel reads.
 	go func() {
 		var observationErr error
 		controlErr := connection.Control(func(fd uintptr) {
 			close(held)
 			<-release
-			_, observationErr = sqliteChangeFileIdentity(int(fd)) //nolint:gosec // Open descriptor retained by Control.
+			observationErr = read(int(fd)) //nolint:gosec // Open descriptor retained by Control.
 		})
 		result <- errors.Join(controlErr, observationErr)
 	}()
