@@ -24,3 +24,14 @@
 Every production-blocking case in [TEST_MATRIX.md](../TEST_MATRIX.md) is backed by redacted results from an authorized reference host and restore drill. Machine errors are reliable, partial states are inspectable, and the agent cannot bypass policy simply by bypassing Brine's client.
 
 **Evidence:** T05-T24 as relevant, plus reproducible CI artifacts. Without a separately enforced authorization boundary or a verified restore, describe Brine as *experimental*, not production ready.
+
+
+## November 8, 2026 priority disposition
+
+Status: Approved, deferred under `/work/reports/GOALS.md`. The Brine audit lane
+finishes only its already-in-flight source unit and required review, then stops.
+No release, installation, deployment or new acceptance campaign follows from its
+local checks. The remaining source and physical gates are indexed in
+[the Phase 04 deferred audit continuation](04-sqlite-and-backups.md#november-8-2026-audit-continuation-deferred)
+and `/work/reports/wave-20261106/audits2/brine/STATUS.md`. Keep existing readiness
+checkboxes unchanged until the actual product and operational evidence exists.

@@ -1,6 +1,9 @@
 # Phase 08: Deploy a game server over UDP
 
-**Status: Approved**, owner, 2026-10-13. Deliver this before transport previews.
+**Status: Approved, deferred**, owner priorities, 2026-11-08. Brine is
+nice-to-have under `/work/reports/GOALS.md`. Finish only the work already in
+flight, then close this lane. Do not start more UDP or transport scope here.
+Remaining unchecked tasks stay in this plan for later prioritization.
 This plan owns P08-02, P08-03, P08-04, P08-06 and P08-08. Their checkboxes
 live here. [WebTransport extensions](08-webtransport.md) retain the other tasks.
 [The implementation design](08-udp-design.md) fixes the types, schema, steps,

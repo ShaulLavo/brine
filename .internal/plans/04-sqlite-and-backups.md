@@ -180,3 +180,81 @@ Domain and filesystem groundwork includes immutable deadline/namespace plans, re
 Connected runtime and machine command wiring now provide reviewed verification/purge/expiry, exact-scope credential renewal, metadata-only status and journaled deletion recovery. Host admission uses the original prepared root, exact original held fence and destination/target policy; original manager and source/archive mount checks ignore unrelated recreated writers. Verification restores the original remote source with renewed sealed or original exact-version credentials, and clips proof lifetime to protected destination evidence, credential expiry and the unchanged deadline. Local regressions include original-scope health/storage, fresh-incarnation isolation, manager/PID/job/cgroup and mount refusal, initialized exact-source/schema/cutoff proof checks, an independent fake-provider snapshot restore and ordered multi-root purge recovery.
 
 Queued full local test/race suites, Linux/Darwin vet, build, lint, structure and vulnerability gates passed. Exact-head CI remains a delivery gate. Physical acceptance must still exercise initialized retention with actual provider access, issuer renewal/expiry, protected namespace/process races and the thirty-day lifecycle on the separately authorized disposable fixture. No provider or physical success is claimed from local tests. P04-08 and T22 remain unchecked.
+
+
+### November 8, 2026 audit continuation deferred
+
+**Status: Approved, deferred.** The owner goals in `/work/reports/GOALS.md`
+prioritize browser-playground framework parity. This lane finishes only its
+in-flight persistent recovery-execution source unit and its already-planned
+independent source review, records bounded corrections and cleanup, then stops.
+Do not start a successor unit, new experiment, broad acceptance campaign,
+installation or release. Resume requires later prioritization under those goals.
+
+The unmerged local audit source contains reviewed-and-corrected root generation
+capture, separate storage history/current observations, preparation source
+identity association and the recovery-execution port. Local source is not shipped
+behavior. Schema changes remain source/test-only; installed state was not changed.
+The exact final branch, head, source-review result and retained resources are in
+`/work/reports/wave-20261106/audits2/brine/HANDOFF.md` and `STATUS.md`.
+The final recovery unit is recorded under `009-U4-recovery-execution/` in that
+report bundle. Do not repeat earlier dependency commits when resuming it.
+
+The following work remains unchecked and deferred. These are audit unit numbers,
+not the Phase 09 SpacetimeDB plan.
+
+- [ ] **Complete Audit Plan 009 source correspondence.** Connect the exact 007
+  preparation association through change facts, Claim, source guards, forward and
+  abandon/recovery checks, immutable event/capacity history and activation.
+  Consume the selected 25-role construction identity representation and actual
+  boot-aware correspondence throughout. Keep original records unchanged. Do not
+  replace generation keys with same-looking local inode/device values, rewrite
+  historical IDs, or turn missing/corrupt history into weaker admission.
+  Relevant source is `internal/store/sqlite_change_*`,
+  `internal/host/sqlite_change_*`, `internal/sqliteprep/source_identity.go` and
+  `internal/sqliteswap/construction_identity*`.
+- [ ] **Finish bounded materialization and recovered construction ownership.**
+  WAL normalization remains unsupported. Reopened unsealed construction still
+  lacks the selected durable child/exclusion proof. Follow the reviewed design
+  under `009-U4-prerequisites/`, including `DESIGN.md`, `SYNTHESIS.md`,
+  `IDENTITY-CONTRACT.md`, `ALLOCATION-CONTRACT.md` and `WIRE-DISPOSITION.md`.
+  Do not restart the rejected WAL experiments or infer helper absence from task
+  status, a guessed process ID or an ownership record alone. Logical reservation
+  is not a filesystem quota. Codec/budget/helper changes must be connected and
+  tested together before claiming acceptance.
+- [ ] **Complete planning and engine wiring.** The bounded isolated planning
+  catalog observation, U5 real command/service composition, exact new-epoch
+  authorization/probe and admitted physical change remain unfinished. Do not
+  open the original SQLite source during change quiescence to fill that gap or
+  fabricate a successful remote-prefix observation.
+- [ ] **Connect protected activated placement.** Retain immutable original
+  allocation and exact promoted-candidate/activation history separately from
+  current metadata. Existing activated/unreleased stronger-scope refusals stay
+  in force until their exact association is implemented. Preserve the ordinary
+  multi-epoch archive refusal. An old allocation cannot gain empty authority
+  from a newer directory or baseline.
+- [ ] **Qualify prospective unreleased plans.** The genuine prospective path
+  previously refused with `backup_credential_unknown`. Completed allocation-plan
+  selection was tested, not prospective/refreshed-plan qualification. Preserve
+  that gate. See `007-UP1/RESULT.md` for the exact successful and unproven paths.
+- [ ] **Run complete integration gates before any delivery.** Current full
+  normal/race, exact-head CI and merge remain unproved for the unmerged audit
+  continuation. Preserve U3's broad-normal admission assertion/timeout, both U4
+  aggregate race timeouts, the preparation review's 180.092-second
+  physical-refusal race timeout, and driver-level non-passes. Focused passing
+  controls do not erase those failures or prove a timing cause. No automatic
+  broad rerun is part of this wind-down.
+- [ ] **Keep physical acceptance separate.** Real Podman, provider retention,
+  enrolled confinement, reboot/remount, ext4 and arm64 runtime, helper lifetime
+  and actual WAL/activation acceptance require their existing named-target
+  authorization and evidence. Tagged current-XFS metadata and scripted
+  container/service/remote fixtures are not substitutes.
+
+Other unfinished audit work also stays deferred: Plan 012 restore composition
+and maintenance/withdrawal integration, Plan 013 real process/publisher/ack/drain
+and qualified-absence/setup-recovery joins, and Plan 014's unmet release trigger.
+Their exact local checkpoints, evidence and limits are indexed in the same
+`STATUS.md`; Phase 06 owns release readiness. No deployment or provider cleanup
+is authorized by this note. Clean source/report artifacts may remain for that
+future consumer; runtime fixtures must be removed, and worktree retirement must
+respect live shared helper processes.
