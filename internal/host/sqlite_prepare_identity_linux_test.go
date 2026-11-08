@@ -275,6 +275,7 @@ func TestSQLitePreparationIdentityAtomicInsertRollback(t *testing.T) {
 		`SELECT count(*) FROM data_sqlite_preparation_events WHERE stage='prepared' AND preparation_id=(SELECT id FROM data_sqlite_preparations WHERE operation_id=?)`,
 		`SELECT count(*) FROM operation_outcomes WHERE operation_id=? AND json_extract(canonical,'$.receipt') IS NOT NULL`,
 		`SELECT count(*) FROM operations WHERE id=? AND state='succeeded'`,
+		`SELECT count(*) FROM events WHERE operation_id=? AND kind='state' AND state='succeeded'`,
 	} {
 		var count int
 		if err = db.QueryRow(query, task.OperationID).Scan(&count); err != nil || count != 0 {
