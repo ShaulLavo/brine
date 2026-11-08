@@ -263,7 +263,7 @@ func TestSQLiteRootQualificationMigrationAndImmutability(t *testing.T) {
 		}
 	}
 	var version int
-	if err := f.s.db.QueryRowContext(t.Context(), "SELECT version FROM schema_version").Scan(&version); err != nil || version != 39 {
+	if err := f.s.db.QueryRowContext(t.Context(), "SELECT version FROM schema_version").Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatal(version, err)
 	}
 }
@@ -399,11 +399,15 @@ func TestSQLiteRootQualificationAdditiveUpgradePreservesAllocation(t *testing.T)
 	if err := f.s.db.QueryRowContext(t.Context(), "SELECT canonical FROM data_allocations WHERE database_id=?", f.receipt.DatabaseID).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.db.ExecContext(t.Context(), "DROP TABLE data_sqlite_root_qualifications; UPDATE schema_version SET version=38"); err != nil {
+	if _, err := f.s.db.ExecContext(t.Context(), "DROP TABLE data_sqlite_preparation_identities; DROP TABLE data_sqlite_root_qualifications; UPDATE schema_version SET version=38"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.migrate(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	var version int
+	if err := f.s.db.QueryRowContext(t.Context(), "SELECT version FROM schema_version").Scan(&version); err != nil || version != SchemaVersion {
+		t.Fatal(version, err)
 	}
 	var after []byte
 	if err := f.s.db.QueryRowContext(t.Context(), "SELECT canonical FROM data_allocations WHERE database_id=?", f.receipt.DatabaseID).Scan(&after); err != nil {
