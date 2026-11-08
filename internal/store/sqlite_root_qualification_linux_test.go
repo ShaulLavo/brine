@@ -429,3 +429,31 @@ func TestSQLiteRootQualificationRecoveryCannotCreateRow(t *testing.T) {
 		t.Fatal("failed qualification retained allocation", err)
 	}
 }
+
+func TestSQLiteRootQualificationOnlyOrdinaryProducerPlans(t *testing.T) {
+	for _, lifecycle := range []plan.ChangeKind{"no-op", plan.StartApp, plan.StopApp, plan.RemoveApp} {
+		t.Run(string(lifecycle), func(t *testing.T) { testSQLiteRootNonProducerPlan(t, lifecycle) })
+	}
+}
+func testSQLiteRootNonProducerPlan(t *testing.T, lifecycle plan.ChangeKind) {
+	f := newSQLiteRootStoreFixture(t)
+	f.record(t)
+	p := sqliteRootDeploymentFixture(t, f)
+	p.Hash = "sha256:" + strings.Repeat("e", 64)
+	p.Lifecycle = lifecycle
+	if lifecycle == "no-op" {
+		p.Kind = plan.NoOp
+		p.Lifecycle = ""
+	}
+	if _, err := f.s.SavePlan(t.Context(), p, f.d); err != nil {
+		t.Fatal(err)
+	}
+	operation := sqliteRootStoreOperation(t, f.s, p, "not-a-producer")
+	eligible, err := f.s.SQLiteRootQualificationProducer(t.Context(), operation.ID, p, f.d)
+	if err != nil || eligible {
+		t.Fatal("non-producing plan gained qualification", err)
+	}
+	if _, err = f.s.RecordSQLiteDeploymentQualification(t.Context(), operation.ID, f.receipt.DatabaseID, sqliteRootFreshObservation(f)); err == nil {
+		t.Fatal("non-producing plan wrote a qualification")
+	}
+}

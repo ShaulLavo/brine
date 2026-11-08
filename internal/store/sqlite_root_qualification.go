@@ -49,7 +49,7 @@ func (s *Store) SQLiteRootQualificationProducer(ctx context.Context, operation s
 	if !bytes.Equal(a, b) || !bytes.Equal(x, y) || op.App != p.App {
 		return false, ErrConflict
 	}
-	if op.Kind != ops.Deploy || op.RecoveryOf != "" || op.State != ops.Preparing {
+	if !sqliteRootProducingPlan(p) || op.Kind != ops.Deploy || op.RecoveryOf != "" || op.State != ops.Preparing {
 		return false, nil
 	}
 	for _, mount := range p.DataMounts {
@@ -149,7 +149,7 @@ func deriveSQLiteRootQualification(ctx context.Context, q dataQuerier, operation
 	if err != nil {
 		return result, err
 	}
-	if op.App != p.App || len(p.Conflicts) != 0 || p.Kind == plan.Conflict || d.Runtime == nil || p.Runtime == nil || *p.Runtime != *d.Runtime || !observed.Valid() || observed.Mapping.Runtime != *d.Runtime || !observed.Root.Admits(observed.Root.Root, d.MinimumFreeDiskBytes) {
+	if op.App != p.App || len(p.Conflicts) != 0 || !sqliteRootProducingPlan(p) || d.Runtime == nil || p.Runtime == nil || *p.Runtime != *d.Runtime || !observed.Valid() || observed.Mapping.Runtime != *d.Runtime || !observed.Root.Admits(observed.Root.Root, d.MinimumFreeDiskBytes) {
 		return result, ErrConflict
 	}
 	binding, err := sqliteRootBinding(ctx, q, database, op.App)
@@ -381,4 +381,11 @@ func sqliteRootExactPlannedReplica(p plan.Plan, b data.SQLiteDatabaseBinding, r 
 		}
 	}
 	return false
+}
+
+func sqliteRootProducingPlan(p plan.Plan) bool {
+	if p.Lifecycle == plan.PrepareData {
+		return p.Kind == plan.Create
+	}
+	return (p.Kind == plan.Create || p.Kind == plan.Update) && (p.Lifecycle == "" || p.Lifecycle == plan.ReviseReplica)
 }
