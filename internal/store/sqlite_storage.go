@@ -142,15 +142,19 @@ func sqliteStorageMissingQualification(ctx context.Context, q dataQuerier, relea
 }
 
 func sqliteStorageCurrentReleaseID(ctx context.Context, q dataQuerier, database data.DatabaseID) (string, string, error) {
-	var app string
+	var storedApp sql.NullString
 	var incarnation data.AppIncarnationID
-	err := q.QueryRowContext(ctx, `SELECT i.app,d.incarnation_id FROM data_databases d JOIN data_incarnations i ON i.id=d.incarnation_id WHERE d.id=?`, database).Scan(&app, &incarnation)
+	err := q.QueryRowContext(ctx, `SELECT i.app,d.incarnation_id FROM data_databases d LEFT JOIN data_incarnations i ON i.id=d.incarnation_id WHERE d.id=?`, database).Scan(&storedApp, &incarnation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", ErrNotFound
 	}
 	if err != nil {
 		return "", "", err
 	}
+	if !storedApp.Valid || storedApp.String == "" {
+		return "", "", &IntegrityError{}
+	}
+	app := storedApp.String
 	var active data.AppIncarnationID
 	err = q.QueryRowContext(ctx, "SELECT incarnation_id FROM data_active_incarnations WHERE app=?", app).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && active != incarnation {
