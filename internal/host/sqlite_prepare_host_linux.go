@@ -347,6 +347,9 @@ func (g *sqliteHostGuard) HoldStopped(ctx context.Context) (sqliteprep.StoppedSo
 	if g.unreleased != nil && !source.matchesAllocation(g.unreleased.Allocation) {
 		return nil, errors.Join(errSQLiteSource, source.Close())
 	}
+	if err = g.captureSourceIdentity(ctx, source); err != nil {
+		return nil, errors.Join(err, source.Close())
+	}
 	g.held = source
 	return source, nil
 }

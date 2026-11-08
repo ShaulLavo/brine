@@ -41,7 +41,18 @@ func (j *SQLitePreparationJournal) CompletePrepare(ctx context.Context, h sqlite
 	if err != nil {
 		return sqliteprep.Receipt{}, err
 	}
+	unlock := lockSQLitePreparationCommit(hold)
+	defer unlock()
 	if err = j.checkHeldSource(ctx, held, database, p.Stopped); err != nil {
+		return sqliteprep.Receipt{}, err
+	}
+	if err = j.completeIdentity(ctx, tx, h, p, receipt, held); err != nil {
+		return sqliteprep.Receipt{}, err
+	}
+	if err = completeSQLiteTaskTx(ctx, tx, h.Intent.Task.OperationID, receipt); err != nil {
+		return sqliteprep.Receipt{}, err
+	}
+	if err = ctx.Err(); err != nil {
 		return sqliteprep.Receipt{}, err
 	}
 	return receipt, tx.Commit()
@@ -97,7 +108,7 @@ func completeSQLitePrepareTx(ctx context.Context, tx *sql.Tx, h sqliteprep.Histo
 	if err = sqliteprep.ValidateCompletion(full, p, receipt); err != nil {
 		return sqliteprep.Receipt{}, err
 	}
-	return receipt, completeSQLiteTaskTx(ctx, tx, i.Task.OperationID, receipt)
+	return receipt, nil
 }
 
 // admitSQLiteSourcePoint reuses an existing restore-point row only when its

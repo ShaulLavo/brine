@@ -51,6 +51,8 @@ type sqliteSource struct {
 	members          map[string]*os.File
 	proofs           map[string]memberProof
 	hold             *store.SQLiteSourceHold
+	identity         *sqliteprep.SourceIdentityCapture
+	identityFiles    []*os.File
 }
 
 // memberProof caches a content digest by the full change identity. A content
@@ -352,20 +354,28 @@ func (s *sqliteSource) SQLiteSourceHold() *store.SQLiteSourceHold { return s.hol
 // Close waits for any in-flight Recheck or Schema, so it cannot invalidate
 // the handles of a completion transaction that is still checking them.
 func (s *sqliteSource) Close() error {
+	if s.hold != nil {
+		return s.hold.ReleaseSource(s.closeSource)
+	}
+	return s.closeSource()
+}
+
+func (s *sqliteSource) closeSource() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil
 	}
 	s.closed = true
-	if s.hold != nil {
-		return s.hold.ReleaseSource(s.closeHandles)
-	}
 	return s.closeHandles()
 }
 
 func (s *sqliteSource) closeHandles() error {
 	var errs []error
+	for _, file := range s.identityFiles {
+		errs = append(errs, file.Close())
+	}
+	s.identityFiles = nil
 	for name, file := range s.members {
 		errs = append(errs, file.Close())
 		delete(s.members, name)
