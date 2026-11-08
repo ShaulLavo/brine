@@ -22,7 +22,7 @@ type preparationFake struct {
 	err                error
 }
 
-func (f *preparationFake) PreparePersistent(ctx context.Context, _ string, _ plan.Plan, _ policy.Desired) error {
+func (f *preparationFake) PreparePersistent(ctx context.Context, _ data.PersistentExecution, _ plan.Plan, _ policy.Desired) error {
 	f.calls++
 	if f.r.intent != "prepare_data" {
 		panic("preparation preceded journal intent")
@@ -33,7 +33,7 @@ func (f *preparationFake) PreparePersistent(ctx context.Context, _ string, _ pla
 	}
 	return f.err
 }
-func (f *preparationFake) PersistentPrepared(context.Context, string, plan.Plan, policy.Desired) (bool, error) {
+func (f *preparationFake) PersistentPrepared(context.Context, data.PersistentExecution, plan.Plan, policy.Desired) (bool, error) {
 	f.inspections++
 	return f.prepared, nil
 }

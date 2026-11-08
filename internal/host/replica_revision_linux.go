@@ -114,94 +114,48 @@ func verifyReplicaService(artifact replication.Artifacts) error {
 
 // InspectReplicaRevision checks a durable replica-only continuation. Unknown
 // stop/start attempts must settle independently before any successor proceeds.
-func (p DataPreparation) InspectReplicaRevision(ctx context.Context, operation string, planned plan.Plan, desired policy.Desired) (bool, error) {
+func (p DataPreparation) InspectReplicaRevision(ctx context.Context, execution data.PersistentExecution, planned plan.Plan, desired policy.Desired) (bool, error) {
 	if (planned.Lifecycle != plan.ReviseReplica && planned.Lifecycle != "") || p.State == nil || p.Services == nil || p.Units == nil || p.Permits == nil {
 		return false, replication.ErrPermit
 	}
+	basis, err := p.State.ReadPersistentPreparationBasis(ctx, execution, planned, desired)
+	if err != nil {
+		return false, err
+	}
+	if !basis.Attempted() {
+		return planned.Lifecycle == plan.ReviseReplica, nil
+	}
+	operation := basis.ProducerOperationID()
+
 	artifacts, bindings, err := p.expected(ctx, planned, desired)
 	if err != nil {
 		return false, err
 	}
-	host := replicaRotation{now: p.Now, state: p.State, stateRoot: p.StateRoot, home: p.Home, services: p.Services, units: p.Units, permits: p.Permits}
 	foundCursor := false
 	for i, after := range bindings {
-		current, fenced, err := host.Inspect(ctx, after.BindingID)
-		if err != nil || fenced {
-			return false, err
+		found, inspectErr := p.inspectReplicaCursor(ctx, operation, artifacts[i], after, desired)
+		if inspectErr != nil {
+			return false, inspectErr
 		}
-		record, err := p.State.ReadReplicaRevision(ctx, revisionID(operation, after))
-		if errors.Is(err, store.ErrNotFound) {
-			if planned.Lifecycle != plan.ReviseReplica && (!current.Committed || current != after) {
-				return false, replication.ErrPermit
-			}
-			artifact, hash, err := host.artifact(ctx, current)
-			if err != nil || hash != current.UnitSHA256 {
-				return false, replication.ErrPermit
-			}
-			if err = verifyReplicaService(artifact); err != nil {
-				return false, err
-			}
-			continue
-		}
-		if err != nil || record.Validate() != nil || record.After != after || current != record.Before && current != after {
-			return false, replication.ErrPermit
-		}
-		foundCursor = true
-		if record.Stage == data.RevisionStored {
-			before, hash, err := host.artifact(ctx, record.Before)
-			if err != nil || hash != record.Before.UnitSHA256 || current != record.Before {
-				return false, replication.ErrPermit
-			}
-			if err = verifyReplicaService(before); err != nil {
-				return false, err
-			}
-			continue
-		}
-		// Both configurations remain immutable. Replacement may have happened while
-		// the stopped cursor's binding commit was interrupted.
-		old, oldHash, err := host.artifact(ctx, record.Before)
-		if err != nil || oldHash != record.Before.UnitSHA256 {
-			return false, replication.ErrPermit
-		}
-		if _, hash, err := host.artifact(ctx, after); err != nil || hash != after.UnitSHA256 {
-			return false, replication.ErrPermit
-		}
-		switch record.Stage {
-		case data.RotationPrepared:
-			if current != record.Before || verifyReplicaService(old) != nil {
-				return false, replication.ErrPermit
-			}
-		case data.RotationStopIssued, data.RotationStopped:
-			stopped, err := host.Stopped(ctx, record.Before)
-			if err != nil || !stopped {
-				return false, err
-			}
-			if verifyReplicaService(old) != nil && verifyReplicaService(artifacts[i]) != nil {
-				return false, replication.ErrPermit
-			}
-		case data.RotationCommitted:
-			if current != after || verifyReplicaService(artifacts[i]) != nil || host.Permit(ctx, after) != nil {
-				return false, replication.ErrPermit
-			}
-		case data.RotationStartIssued, data.RotationActive:
-			running, err := host.Running(ctx, after)
-			if err != nil || !running || current != after || verifyReplicaService(artifacts[i]) != nil || host.Permit(ctx, after) != nil {
-				return false, replication.ErrPermit
-			}
-		default:
-			return false, replication.ErrPermit
-		}
+		foundCursor = foundCursor || found
 	}
-	return planned.Lifecycle == plan.ReviseReplica || foundCursor, nil
+
+	return foundCursor, nil
 }
 
 // ResumeReplicaRevision continues only existing committed replica cursors. It
 // never allocates data, pulls an image or repeats ordinary host preparation.
-func (p DataPreparation) ResumeReplicaRevision(ctx context.Context, operation string, planned plan.Plan, desired policy.Desired) error {
-	ready, err := p.InspectReplicaRevision(ctx, operation, planned, desired)
+func (p DataPreparation) ResumeReplicaRevision(ctx context.Context, execution data.PersistentExecution, planned plan.Plan, desired policy.Desired) error {
+	ready, err := p.InspectReplicaRevision(ctx, execution, planned, desired)
 	if err != nil || !ready {
 		return replication.ErrRestartUnknown
 	}
+	basis, err := p.State.ReadPersistentPreparationBasis(ctx, execution, planned, desired)
+	if err != nil || !basis.Attempted() {
+		return errors.Join(replication.ErrRestartUnknown, err)
+	}
+	operation := basis.ProducerOperationID()
+
 	artifacts, bindings, err := p.expected(ctx, planned, desired)
 	if err != nil {
 		return err
@@ -216,9 +170,81 @@ func (p DataPreparation) ResumeReplicaRevision(ctx context.Context, operation st
 			return err
 		}
 	}
-	complete, err := p.PersistentPrepared(ctx, operation, planned, desired)
+	complete, err := p.PersistentPrepared(ctx, execution, planned, desired)
 	if err != nil || !complete {
 		return replication.ErrRestartUnknown
 	}
 	return nil
+}
+
+func (p DataPreparation) inspectReplicaCursor(ctx context.Context, operation string, artifact replication.Artifacts, after data.ReplicaBinding, desired policy.Desired) (bool, error) {
+	host := replicaRotation{now: p.Now, state: p.State, stateRoot: p.StateRoot, home: p.Home, services: p.Services, units: p.Units, permits: p.Permits}
+
+	current, fenced, err := host.Inspect(ctx, after.BindingID)
+	if err != nil || fenced {
+		return false, err
+	}
+	record, err := p.State.ReadReplicaRevision(ctx, revisionID(operation, after))
+	if errors.Is(err, store.ErrNotFound) {
+		if !current.Committed || current != after {
+			return false, replication.ErrPermit
+		}
+		artifact, hash, err := host.artifact(ctx, current)
+		if err != nil || hash != current.UnitSHA256 {
+			return false, replication.ErrPermit
+		}
+		if err = verifyReplicaService(artifact); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	if err != nil || record.Validate() != nil || record.After != after || current != record.Before && current != after {
+		return false, replication.ErrPermit
+	}
+
+	if record.Stage == data.RevisionStored {
+		before, hash, err := host.artifact(ctx, record.Before)
+		if err != nil || hash != record.Before.UnitSHA256 || current != record.Before {
+			return false, replication.ErrPermit
+		}
+		if err = verifyReplicaService(before); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	// Both configurations remain immutable. Replacement may have happened while
+	// the stopped cursor's binding commit was interrupted.
+	old, oldHash, err := host.artifact(ctx, record.Before)
+	if err != nil || oldHash != record.Before.UnitSHA256 {
+		return false, replication.ErrPermit
+	}
+	if _, hash, err := host.artifact(ctx, after); err != nil || hash != after.UnitSHA256 {
+		return false, replication.ErrPermit
+	}
+	switch record.Stage {
+	case data.RotationPrepared:
+		if current != record.Before || verifyReplicaService(old) != nil {
+			return false, replication.ErrPermit
+		}
+	case data.RotationStopIssued, data.RotationStopped:
+		stopped, err := host.Stopped(ctx, record.Before)
+		if err != nil || !stopped {
+			return false, err
+		}
+		if verifyReplicaService(old) != nil && verifyReplicaService(artifact) != nil {
+			return false, replication.ErrPermit
+		}
+	case data.RotationCommitted:
+		if current != after || verifyReplicaService(artifact) != nil || host.Permit(ctx, after) != nil {
+			return false, replication.ErrPermit
+		}
+	case data.RotationStartIssued, data.RotationActive:
+		running, err := host.Running(ctx, after)
+		if err != nil || !running || current != after || verifyReplicaService(artifact) != nil || host.Permit(ctx, after) != nil {
+			return false, replication.ErrPermit
+		}
+	default:
+		return false, replication.ErrPermit
+	}
+	return true, nil
 }

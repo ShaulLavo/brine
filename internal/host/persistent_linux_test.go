@@ -134,7 +134,7 @@ func TestDataPreparationPublishesCommitsActivatesAndProvesExactArtifacts(t *test
 	services, manager := fixture.services, fixture.manager
 	state, stateRoot, home := preparation.State, preparation.StateRoot, preparation.Home
 	var err error
-	if ready, _ := preparation.PersistentPrepared(ctx, "fixture", planned, desired); ready {
+	if ready, _ := preparation.PersistentPrepared(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired); ready {
 		t.Fatal("unpublished artifacts claimed prepared")
 	}
 	for _, change := range []struct {
@@ -150,12 +150,7 @@ func TestDataPreparationPublishesCommitsActivatesAndProvesExactArtifacts(t *test
 			candidate := planned
 			candidate.DataCredentials = append([]data.CredentialEvidence(nil), planned.DataCredentials...)
 			change.mutate(&candidate)
-			if err := preparation.PreparePersistent(ctx, "fixture", candidate, desired); err == nil {
-				t.Fatal("unapproved credential accepted")
-			}
-			if services.starts != 0 {
-				t.Fatal("refused credential started replica")
-			}
+			assertPreparationCredentialRefused(t, preparation, candidate, desired, services)
 		})
 	}
 	newer := record
@@ -167,13 +162,13 @@ func TestDataPreparationPublishesCommitsActivatesAndProvesExactArtifacts(t *test
 	if err = os.WriteFile(filepath.Join(stateRoot, "credentials/s3/primary/v2.env"), []byte("AWS_ACCESS_KEY_ID=new-access\nAWS_SECRET_ACCESS_KEY=new-secret\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = preparation.PreparePersistent(ctx, "fixture", planned, desired); err != nil {
+	if err = preparation.PreparePersistent(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired); err != nil {
 		t.Fatal(err)
 	}
 	if services.starts != 1 {
 		t.Fatal("replica not activated")
 	}
-	if ready, err := preparation.PersistentPrepared(ctx, "fixture", planned, desired); err != nil || !ready {
+	if ready, err := preparation.PersistentPrepared(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired); err != nil || !ready {
 		t.Fatal("complete artifacts not proven", err)
 	}
 	committed, err := state.ReadReplicaPermit(ctx, fact.Database.DatabaseID)
@@ -184,7 +179,7 @@ func TestDataPreparationPublishesCommitsActivatesAndProvesExactArtifacts(t *test
 	planned.Lifecycle = plan.ReviseReplica
 	before := committed.Replica
 	desired.Databases[0].SyncInterval = 2 * time.Minute
-	if err = preparation.PreparePersistent(ctx, "cadence-change", planned, desired); err != nil {
+	if err = preparation.PreparePersistent(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "cadence-change"), planned, desired); err != nil {
 		t.Fatal("admitted 1m -> 2m cadence must activate a new config revision", err)
 	}
 	changed, err := state.ReadReplicaPermit(ctx, fact.Database.DatabaseID)
@@ -212,10 +207,10 @@ func TestDataPreparationPublishesCommitsActivatesAndProvesExactArtifacts(t *test
 	if err = os.WriteFile(servicePath, []byte("foreign-unit"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if ready, _ := preparation.PersistentPrepared(ctx, "fixture", planned, desired); ready {
+	if ready, _ := preparation.PersistentPrepared(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired); ready {
 		t.Fatal("wrong installed replica unit accepted")
 	}
-	if err = preparation.PreparePersistent(ctx, "fixture", planned, desired); err == nil {
+	if err = preparation.PreparePersistent(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired); err == nil {
 		t.Fatal("foreign artifact silently replaced")
 	}
 	if services.starts != starts {
@@ -285,5 +280,16 @@ func TestPrivateChildrenAnchorBelowEnrolledHome(t *testing.T) {
 		if _, _, err := privateChildBase("/home/brine", tc.relative, enrolled, tc.gid); err == nil {
 			t.Fatal("foreign or non-enrolled ancestry accepted", tc)
 		}
+	}
+}
+
+func assertPreparationCredentialRefused(t *testing.T, preparation DataPreparation, candidate plan.Plan, desired policy.Desired, services *preparedServices) {
+	t.Helper()
+
+	if err := preparation.PreparePersistent(t.Context(), persistentHostExecution(t, preparation.State, &candidate, desired, "fixture"), candidate, desired); err == nil {
+		t.Fatal("unapproved credential accepted")
+	}
+	if services.starts != 0 {
+		t.Fatal("refused credential started replica")
 	}
 }

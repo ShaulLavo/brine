@@ -58,14 +58,13 @@ func (e *Executor) inspectReplicaRevisionRecovery(ctx context.Context, op Operat
 		return r, nil
 	}
 	owners := slices.Concat([]string{op.ID}, r.resolutionOwners)
-	x.replicaOperation = owners[len(owners)-1]
 	r.execution = x
 	r.unknownBoundary = last.Outcome == "intent"
 	if slices.Contains(owners, x.previous.ID) && x.previous.PlanID == p.Hash {
 		if r.Step != "commit" || !reflect.DeepEqual(x.previous, replicaRelease(x.previous.ID, p.Hash, p)) {
 			return r, nil
 		}
-		prepared, err := e.PersistentData.PersistentPrepared(evidence, x.replicaOperation, p, d)
+		prepared, err := e.PersistentData.PersistentPrepared(evidence, x.persistentExecution(), p, d)
 		if err != nil || !prepared {
 			return r, nil
 		}
@@ -94,7 +93,7 @@ func (e *Executor) inspectReplicaRevisionRecovery(ctx context.Context, op Operat
 	if fresh.Kind != plan.Update || fresh.Lifecycle != plan.ReviseReplica || fresh.DesiredHash != p.DesiredHash || fresh.ConfigHash != p.ConfigHash || fresh.HostPort != p.HostPort || !reflect.DeepEqual(fresh.ReplicaPrevious, p.ReplicaPrevious) || !reflect.DeepEqual(fresh.Image, p.Image) || !reflect.DeepEqual(fresh.Secrets, p.Secrets) || !reflect.DeepEqual(fresh.DataMounts, p.DataMounts) || !reflect.DeepEqual(fresh.DataCredentials, p.DataCredentials) {
 		return r, nil
 	}
-	resumable, err := inspector.InspectReplicaRevision(evidence, x.replicaOperation, p, d)
+	resumable, err := inspector.InspectReplicaRevision(evidence, x.persistentExecution(), p, d)
 	if err != nil || !resumable {
 		return r, err
 	}
@@ -103,6 +102,7 @@ func (e *Executor) inspectReplicaRevisionRecovery(ctx context.Context, op Operat
 	// not marked complete until that cursor independently reaches active.
 	if r.Step == "prepare_data" && last.Outcome != "completed" {
 		r.resolved = false
+		x.resumeReplicaOnly = true
 	}
 	if r.Step == "commit" && last.Outcome != "completed" {
 		// The old release is still authoritative. Recommit only the same metadata.

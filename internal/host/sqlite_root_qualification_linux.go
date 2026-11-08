@@ -146,11 +146,15 @@ func closeSQLiteRootProbes(probes map[data.PersistentRoot]*sqliteRootProbe) (err
 	}
 	return err
 }
-func (p DataPreparation) sqliteQualificationEnabled(ctx context.Context, operation string, planned plan.Plan, desired policy.Desired) (bool, error) {
+func (p DataPreparation) sqliteQualificationEnabled(ctx context.Context, execution data.PersistentExecution, planned plan.Plan, desired policy.Desired) (bool, error) {
+	enabled, err := p.State.SQLiteRootQualificationProducer(ctx, execution, planned, desired)
+	if err != nil {
+		return false, err
+	}
 	if p.ProbeRoot != nil || p.ProbeMapping != nil {
 		return false, nil
 	}
-	return p.State.SQLiteRootQualificationProducer(ctx, operation, planned, desired)
+	return enabled, nil
 }
 
 func sqliteRootRecheckObservation(ctx context.Context, p *sqliteRootProbe, directory *data.SQLiteRootDirectory, o data.SQLiteRootObservation) error {
@@ -166,7 +170,7 @@ func sqliteRootRecheckObservation(ctx context.Context, p *sqliteRootProbe, direc
 	}
 	return nil
 }
-func (p DataPreparation) recordSQLiteAllocation(ctx context.Context, operation string, probe *sqliteRootProbe, directory *data.SQLiteRootDirectory, receipt data.AllocationReceipt) error {
+func (p DataPreparation) recordSQLiteAllocation(ctx context.Context, execution data.PersistentExecution, probe *sqliteRootProbe, directory *data.SQLiteRootDirectory, receipt data.AllocationReceipt) error {
 	if probe.key == (data.SQLiteFileIdentity{}) {
 		return p.State.RecordAllocation(ctx, receipt)
 	}
@@ -180,7 +184,7 @@ func (p DataPreparation) recordSQLiteAllocation(ctx context.Context, operation s
 	if err = sqliteRootRecheckObservation(ctx, probe, directory, observed); err != nil {
 		return err
 	}
-	_, err = p.State.RecordSQLiteAllocationQualification(ctx, operation, receipt, observed)
+	_, err = p.State.RecordSQLiteAllocationQualification(ctx, execution, receipt, observed)
 	return errors.Join(err, sqliteRootRecheckObservation(ctx, probe, directory, observed))
 }
 
@@ -240,7 +244,7 @@ func sqliteRootSameReceiptRoot(root data.RootEvidence, receipt *data.AllocationR
 
 // No caller may use a newly measured baseline to adopt a protected activation
 // by device/inode equality. That stronger connection belongs to the next unit.
-func (p DataPreparation) recordSQLiteDeploymentRoot(ctx context.Context, operation string, probe *sqliteRootProbe, b data.SQLiteDatabaseBinding) (err error) {
+func (p DataPreparation) recordSQLiteDeploymentRoot(ctx context.Context, execution data.PersistentExecution, probe *sqliteRootProbe, b data.SQLiteDatabaseBinding) (err error) {
 	o, d, err := probe.observation(ctx, b)
 	if err != nil || d == nil {
 		return err
@@ -249,17 +253,17 @@ func (p DataPreparation) recordSQLiteDeploymentRoot(ctx context.Context, operati
 	if err = sqliteRootRecheckObservation(ctx, probe, d, o); err != nil {
 		return err
 	}
-	_, err = p.State.RecordSQLiteDeploymentQualification(ctx, operation, b.DatabaseID, o)
+	_, err = p.State.RecordSQLiteDeploymentQualification(ctx, execution, b.DatabaseID, o)
 	return errors.Join(err, sqliteRootRecheckObservation(ctx, probe, d, o))
 }
 
-func (p DataPreparation) recordSQLiteDeploymentRoots(ctx context.Context, operation string, planned plan.Plan, probes map[data.PersistentRoot]*sqliteRootProbe) error {
+func (p DataPreparation) recordSQLiteDeploymentRoots(ctx context.Context, execution data.PersistentExecution, planned plan.Plan, probes map[data.PersistentRoot]*sqliteRootProbe) error {
 	for _, mount := range planned.DataMounts {
 		probe := probes[mount.Database.Root]
 		if probe == nil {
 			continue
 		}
-		if err := p.recordSQLiteDeploymentRoot(ctx, operation, probe, mount.Database); err != nil {
+		if err := p.recordSQLiteDeploymentRoot(ctx, execution, probe, mount.Database); err != nil {
 			return err
 		}
 	}

@@ -152,8 +152,8 @@ func (e Executor) runDataPreparation(ctx context.Context, id string, p plan.Plan
 	if err = journal("intent"); err != nil {
 		return errors.Join(err, state.SetOperationState(context.WithoutCancel(ctx), store.OpID(id), ops.RecoveryRequired))
 	}
-	effectErr := e.Engine.PersistentData.PreparePersistent(ctx, id, p, d)
-	complete, readErr := e.Engine.PersistentData.PersistentPrepared(context.WithoutCancel(ctx), id, p, d)
+	effectErr := e.Engine.PersistentData.PreparePersistent(ctx, data.PersistentExecution{ExecutingOperationID: id, SourceOperationID: id}, p, d)
+	complete, readErr := e.Engine.PersistentData.PersistentPrepared(context.WithoutCancel(ctx), data.PersistentExecution{ExecutingOperationID: id, SourceOperationID: id}, p, d)
 	if !complete || readErr != nil {
 		return errors.Join(effectErr, readErr, journal("unknown"), state.SetOperationState(context.WithoutCancel(ctx), store.OpID(id), ops.RecoveryRequired), result.New(result.RecoveryRequired, nil))
 	}

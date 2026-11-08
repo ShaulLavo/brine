@@ -42,17 +42,36 @@ type DataPreparation struct {
 
 // PreparePersistent runs under the journaled host lock. Cadence revisions restart
 // only the selected replica; no path initializes SQLite or deletes application data.
-func (p DataPreparation) PreparePersistent(ctx context.Context, operation string, planned plan.Plan, desired policy.Desired) (err error) {
-	if planned.Lifecycle == plan.PrepareData {
-		return p.prepareAllocation(ctx, operation, planned, desired)
+func (p DataPreparation) PreparePersistent(ctx context.Context, execution data.PersistentExecution, planned plan.Plan, desired policy.Desired) (err error) {
+	if !execution.Valid() {
+		return data.ErrInvalid
 	}
 	if desired.Stateless() {
 		return nil
 	}
+	if p.State == nil {
+		return replication.ErrPermit
+	}
+	basis, err := p.State.ReadPersistentPreparationBasis(ctx, execution, planned, desired)
+	if err != nil {
+		return err
+	}
+	if basis.Attempted() && (basis.ProducerOperationID() != execution.ExecutingOperationID || basis.RequiresCursorContinuation()) {
+		if planned.Lifecycle == plan.PrepareData {
+			return data.ErrInvalid
+		}
+		if _, err = p.sqliteRecordedDeployment(ctx, basis.ProducerOperationID(), planned, desired); err != nil {
+			return err
+		}
+		return p.ResumeReplicaRevision(ctx, execution, planned, desired)
+	}
+	if planned.Lifecycle == plan.PrepareData {
+		return p.prepareAllocation(ctx, execution, planned, desired)
+	}
 	if p.State == nil || p.Publisher == nil || p.Units == nil || p.Services == nil || p.Permits == nil {
 		return replication.ErrPermit
 	}
-	probes, err := p.verifyApprovedMapping(ctx, operation, planned, desired)
+	probes, err := p.verifyApprovedMapping(ctx, execution, planned, desired)
 	if err != nil {
 		return err
 	}
@@ -64,24 +83,41 @@ func (p DataPreparation) PreparePersistent(ctx context.Context, operation string
 	if err != nil {
 		return err
 	}
-	if err = p.recordSQLiteDeploymentRoots(ctx, operation, planned, probes); err != nil {
+	if err = p.recordSQLiteDeploymentRoots(ctx, execution, planned, probes); err != nil {
 		return err
 	}
 	for i, artifact := range artifacts {
-		if err = p.prepareReplica(ctx, operation, desired, artifact, bindings[i]); err != nil {
+		if err = p.prepareReplica(ctx, execution.ExecutingOperationID, desired, artifact, bindings[i]); err != nil {
 			return err
 		}
 	}
 
 	return nil
 }
-func (p DataPreparation) PersistentPrepared(ctx context.Context, operation string, planned plan.Plan, desired policy.Desired) (bool, error) {
-	if planned.Lifecycle == plan.PrepareData {
-		return p.allocationPrepared(ctx, planned, desired)
+func (p DataPreparation) PersistentPrepared(ctx context.Context, execution data.PersistentExecution, planned plan.Plan, desired policy.Desired) (bool, error) {
+	if !execution.Valid() {
+		return false, data.ErrInvalid
 	}
 	if desired.Stateless() {
 		return true, nil
 	}
+	if p.State == nil {
+		return false, replication.ErrPermit
+	}
+	basis, err := p.State.ReadPersistentPreparationBasis(ctx, execution, planned, desired)
+	if err != nil || !basis.Attempted() {
+		return false, errors.Join(replication.ErrPermit, err)
+	}
+	if planned.Lifecycle == plan.PrepareData {
+		return p.allocationPrepared(ctx, planned, desired)
+	}
+	operation := basis.ProducerOperationID()
+	if operation != execution.ExecutingOperationID {
+		if err = p.inheritedPreparationReady(ctx, execution, operation, planned, desired); err != nil {
+			return false, err
+		}
+	}
+
 	if p.State == nil || p.Units == nil || p.Permits == nil {
 		return false, replication.ErrPermit
 	}
@@ -90,43 +126,11 @@ func (p DataPreparation) PersistentPrepared(ctx context.Context, operation strin
 		return false, err
 	}
 	for i, artifact := range artifacts {
-		binding := bindings[i]
-		if planned.Lifecycle == plan.ReviseReplica {
-			record, err := p.State.ReadReplicaRevision(ctx, revisionID(operation, binding))
-			if err == nil && (record.After != binding || record.Stage != data.RotationActive) {
-				return false, replication.ErrRestartUnknown
-			}
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return false, err
-			}
-		}
-		committed, err := p.State.ReadReplicaPermitByBinding(ctx, binding.BindingID)
-		if err != nil || !committed.Replica.Committed || committed.Replica != binding {
-			return false, replication.ErrPermit
-		}
-		if err = replication.ReplicaPermit(ctx, p.Permits, replication.ReplicaPermitRequest{DatabaseID: string(binding.DatabaseID), BindingID: string(binding.BindingID), EpochID: string(binding.EpochID), ConfigHash: replication.ConfigHash(artifact.Config)}); err != nil {
+		if err = p.replicaPrepared(ctx, operation, planned, artifact, bindings[i]); err != nil {
 			return false, err
-		}
-		if err = data.VerifyRunnerFile(artifact.ServicePath); err != nil {
-			return false, err
-		}
-		raw, err := os.ReadFile(artifact.ServicePath)
-		if err != nil || string(raw) != string(artifact.Service) {
-			return false, replication.ErrPermit
-		}
-		name, err := replication.ServiceName(string(binding.BindingID))
-		if err != nil {
-			return false, err
-		}
-		unit, err := systemd.ParseUnit(name)
-		if err != nil {
-			return false, err
-		}
-		properties, err := p.Units.Show(ctx, unit)
-		if err != nil || properties.ActiveState != "active" || properties.SubState != "running" {
-			return false, replication.ErrPermit
 		}
 	}
+
 	return ctx.Err() == nil, ctx.Err()
 }
 func (p DataPreparation) expected(ctx context.Context, planned plan.Plan, desired policy.Desired) ([]replication.Artifacts, []data.ReplicaBinding, error) {
@@ -286,4 +290,56 @@ func (p DataPreparation) now() time.Time {
 		return p.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func (p DataPreparation) replicaPrepared(ctx context.Context, operation string, planned plan.Plan, artifact replication.Artifacts, binding data.ReplicaBinding) error {
+
+	if planned.Lifecycle == plan.ReviseReplica {
+		record, err := p.State.ReadReplicaRevision(ctx, revisionID(operation, binding))
+		if err == nil && (record.After != binding || record.Stage != data.RotationActive) {
+			return replication.ErrRestartUnknown
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	committed, err := p.State.ReadReplicaPermitByBinding(ctx, binding.BindingID)
+	if err != nil || !committed.Replica.Committed || committed.Replica != binding {
+		return replication.ErrPermit
+	}
+	if err = replication.ReplicaPermit(ctx, p.Permits, replication.ReplicaPermitRequest{DatabaseID: string(binding.DatabaseID), BindingID: string(binding.BindingID), EpochID: string(binding.EpochID), ConfigHash: replication.ConfigHash(artifact.Config)}); err != nil {
+		return err
+	}
+	if err = data.VerifyRunnerFile(artifact.ServicePath); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(artifact.ServicePath)
+	if err != nil || string(raw) != string(artifact.Service) {
+		return replication.ErrPermit
+	}
+	name, err := replication.ServiceName(string(binding.BindingID))
+	if err != nil {
+		return err
+	}
+	unit, err := systemd.ParseUnit(name)
+	if err != nil {
+		return err
+	}
+	properties, err := p.Units.Show(ctx, unit)
+	if err != nil || properties.ActiveState != "active" || properties.SubState != "running" {
+		return replication.ErrPermit
+	}
+	return nil
+}
+
+func (p DataPreparation) inheritedPreparationReady(ctx context.Context, execution data.PersistentExecution, operation string, planned plan.Plan, desired policy.Desired) error {
+	recorded, err := p.sqliteRecordedDeployment(ctx, operation, planned, desired)
+	if err != nil || recorded {
+		return err
+	}
+	ready, err := p.InspectReplicaRevision(ctx, execution, planned, desired)
+	if err != nil || !ready {
+		return errors.Join(replication.ErrRestartUnknown, err)
+	}
+	return nil
 }

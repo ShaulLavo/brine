@@ -15,57 +15,60 @@ import (
 	"github.com/ShaulLavo/brine/internal/policy"
 )
 
-// SQLiteRootQualificationProducer admits only the actual ordinary Preparing
-// deploy, never a recovery source-owner ID. False means no new qualification.
-// It does not grant host, credential, startup or empty-allocation authority.
-func (s *Store) SQLiteRootQualificationProducer(ctx context.Context, operation string, p plan.Plan, d policy.Desired) (bool, error) {
-	if s.readOnly {
-		return false, ErrInvalid
-	}
-	op, err := s.GetOperation(ctx, operation)
+// SQLiteRootQualificationProducer admits only a fresh owned Preparing intent.
+// Comparison history does not grant filesystem or startup authority.
+func (s *Store) SQLiteRootQualificationProducer(ctx context.Context, execution data.PersistentExecution, p plan.Plan, d policy.Desired) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return false, err
 	}
-	saved, wanted, err := s.LoadPlan(ctx, op.PlanID)
+	defer func() { _ = tx.Rollback() }()
+	op, err := sqliteRootOperation(ctx, tx, execution.ExecutingOperationID)
 	if err != nil {
 		return false, err
 	}
-	a, err := p.CanonicalBytes()
-	if err != nil {
-		return false, err
-	}
-	b, err := saved.CanonicalBytes()
-	if err != nil {
-		return false, err
-	}
-	x, err := d.CanonicalBytes()
-	if err != nil {
-		return false, err
-	}
-	y, err := wanted.CanonicalBytes()
-	if err != nil {
-		return false, err
-	}
-	if !bytes.Equal(a, b) || !bytes.Equal(x, y) || op.App != p.App {
-		return false, ErrConflict
-	}
-	if !sqliteRootProducingPlan(p) || op.Kind != ops.Deploy || op.RecoveryOf != "" || op.State != ops.Preparing {
+	if !sqliteRootProducingPlan(p) || op.State.IsTerminal() {
 		return false, nil
 	}
+
+	b, err := persistentPreparationBasis(ctx, tx, execution, p, d, true)
+	if err != nil {
+		return false, err
+	}
+	if err = sqliteRootFreshProducer(ctx, tx, execution, b); err != nil {
+		return false, err
+	}
+	if p.Lifecycle == plan.PrepareData && execution.ExecutingOperationID != execution.SourceOperationID {
+		return false, ErrConflict
+	}
 	for _, mount := range p.DataMounts {
-		if err = sqliteRootNoActivation(ctx, s.db, mount.Database.DatabaseID); errors.Is(err, ErrConflict) {
+		if err = sqliteRootPreProbeScope(ctx, tx, p, d, mount); err != nil {
+			return false, err
+		}
+		if err = sqliteRootNoActivation(ctx, tx, mount.Database.DatabaseID); errors.Is(err, ErrConflict) {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
 		}
 	}
-	return true, nil
+	return true, tx.Commit()
+}
+
+func sqliteRootFreshProducer(ctx context.Context, q dataQuerier, e data.PersistentExecution, b PersistentPreparationBasis) error {
+	op, err := sqliteRootOperation(ctx, q, e.ExecutingOperationID)
+	if err != nil {
+		return err
+	}
+	if op.State != ops.Preparing || b.producer != op.ID || b.attempts != 1 || b.latest.Step != "prepare_data" || b.latest.Outcome != "intent" {
+		return ErrConflict
+	}
+	return nil
 }
 
 // RecordSQLiteAllocationQualification commits the pending first allocation and
 // its captured generation together. A failure inserts neither immutable row.
-func (s *Store) RecordSQLiteAllocationQualification(ctx context.Context, operation string, receipt data.AllocationReceipt, observed data.SQLiteRootObservation) (result data.SQLiteRootQualification, resultErr error) {
+func (s *Store) RecordSQLiteAllocationQualification(ctx context.Context, execution data.PersistentExecution, receipt data.AllocationReceipt, observed data.SQLiteRootObservation) (result data.SQLiteRootQualification, resultErr error) {
 	if s.readOnly {
 		return result, ErrInvalid
 	}
@@ -79,13 +82,13 @@ func (s *Store) RecordSQLiteAllocationQualification(ctx context.Context, operati
 		return result, err
 	}
 	defer rollbackOnExit(tx, &resultErr)
-	if err = sqliteRootFirstAllocation(ctx, tx, operation, receipt.DatabaseID); err != nil {
+	if err = sqliteRootFirstAllocation(ctx, tx, execution.ExecutingOperationID, receipt.DatabaseID); err != nil {
 		return result, err
 	}
 	if err = recordAllocationTx(ctx, tx, receipt, raw); err != nil {
 		return result, err
 	}
-	result, err = writeSQLiteRootQualification(ctx, tx, operation, receipt.DatabaseID, observed, "allocation")
+	result, err = writeSQLiteRootQualification(ctx, tx, execution, receipt.DatabaseID, observed, "allocation")
 	if err != nil {
 		return result, err
 	}
@@ -95,7 +98,7 @@ func (s *Store) RecordSQLiteAllocationQualification(ctx context.Context, operati
 // RecordSQLiteDeploymentQualification creates comparison history for one fresh
 // approved deployment. It is not selectable as a release baseline until that
 // exact producing operation's genuine release has committed.
-func (s *Store) RecordSQLiteDeploymentQualification(ctx context.Context, operation string, database data.DatabaseID, observed data.SQLiteRootObservation) (result data.SQLiteRootQualification, resultErr error) {
+func (s *Store) RecordSQLiteDeploymentQualification(ctx context.Context, execution data.PersistentExecution, database data.DatabaseID, observed data.SQLiteRootObservation) (result data.SQLiteRootQualification, resultErr error) {
 	if s.readOnly {
 		return result, ErrInvalid
 	}
@@ -105,7 +108,7 @@ func (s *Store) RecordSQLiteDeploymentQualification(ctx context.Context, operati
 		return result, err
 	}
 	defer rollbackOnExit(tx, &resultErr)
-	result, err = writeSQLiteRootQualification(ctx, tx, operation, database, observed, "release_baseline")
+	result, err = writeSQLiteRootQualification(ctx, tx, execution, database, observed, "release_baseline")
 	if err != nil {
 		return result, err
 	}
@@ -136,19 +139,24 @@ func sqliteRootOriginalAllocation(ctx context.Context, q dataQuerier, database d
 	return readAllocationRecord(ctx, q, "SELECT canonical FROM data_allocations WHERE database_id=?", database)
 }
 
-func deriveSQLiteRootQualification(ctx context.Context, q dataQuerier, operation string, database data.DatabaseID, observed data.SQLiteRootObservation, origin string) (data.SQLiteRootQualification, error) {
+func deriveSQLiteRootQualification(ctx context.Context, q dataQuerier, execution data.PersistentExecution, database data.DatabaseID, observed data.SQLiteRootObservation, origin string) (data.SQLiteRootQualification, error) {
 	var result data.SQLiteRootQualification
-	op, err := sqliteRootOperation(ctx, q, operation)
+	op, err := sqliteRootOperation(ctx, q, execution.ExecutingOperationID)
 	if err != nil {
 		return result, err
 	}
-	if op.Kind != ops.Deploy || op.RecoveryOf != "" || op.SecretRef != "" {
+	if origin == "allocation" && execution.ExecutingOperationID != execution.SourceOperationID {
 		return result, ErrConflict
 	}
 	p, d, err := loadPlan(ctx, q, op.PlanID)
 	if err != nil {
 		return result, err
 	}
+	basis, err := persistentPreparationBasis(ctx, q, execution, p, d, false)
+	if err != nil || basis.producer != op.ID {
+		return result, errors.Join(ErrConflict, err)
+	}
+
 	if op.App != p.App || len(p.Conflicts) != 0 || !sqliteRootProducingPlan(p) || d.Runtime == nil || p.Runtime == nil || *p.Runtime != *d.Runtime || !observed.Valid() || observed.Mapping.Runtime != *d.Runtime || !observed.Root.Admits(observed.Root.Root, d.MinimumFreeDiskBytes) {
 		return result, ErrConflict
 	}
@@ -166,7 +174,7 @@ func deriveSQLiteRootQualification(ctx context.Context, q dataQuerier, operation
 	if err = sqliteRootPlanScope(p, d, binding, *allocation, observed, origin); err != nil {
 		return result, err
 	}
-	intentSequence, intentHash, err := sqliteRootIntentBasis(ctx, q, op, observed)
+	intentSequence, intentHash, err := sqliteRootIntentBasis(op, basis, observed)
 	if err != nil {
 		return result, err
 	}
@@ -181,7 +189,11 @@ func deriveSQLiteRootQualification(ctx context.Context, q dataQuerier, operation
 	if err != nil {
 		return result, err
 	}
-	result = data.SQLiteRootQualification{OperationID: operation, ProbeIntentSequence: intentSequence, ProbeIntentSHA256: intentHash, PlanID: op.PlanID, Requester: op.Requester, App: op.App, TargetSHA256: sqliteHash(target), PolicyHash: p.PolicyHash, DesiredHash: p.DesiredHash, DatabaseID: database, IncarnationID: binding.IncarnationID, AllocationSHA256: sqliteHash(raw), Origin: origin, Observation: observed}
+	result = data.SQLiteRootQualification{OperationID: execution.ExecutingOperationID, ProbeIntentSequence: intentSequence, ProbeIntentSHA256: intentHash, PlanID: op.PlanID, Requester: op.Requester, App: op.App, TargetSHA256: sqliteHash(target), PolicyHash: p.PolicyHash, DesiredHash: p.DesiredHash, DatabaseID: database, IncarnationID: binding.IncarnationID, AllocationSHA256: sqliteHash(raw), Origin: origin, Observation: observed}
+	if execution.ExecutingOperationID != execution.SourceOperationID {
+		result.SourceOperationID = execution.SourceOperationID
+	}
+
 	_, err = result.CanonicalBytes()
 	return result, err
 }
@@ -232,11 +244,11 @@ func sqliteRootProposalDestination(p data.AllocationProposal, d data.SQLiteDatab
 	return ErrConflict
 }
 
-func writeSQLiteRootQualification(ctx context.Context, tx *sql.Tx, operation string, database data.DatabaseID, observed data.SQLiteRootObservation, origin string) (data.SQLiteRootQualification, error) {
+func writeSQLiteRootQualification(ctx context.Context, tx *sql.Tx, execution data.PersistentExecution, database data.DatabaseID, observed data.SQLiteRootObservation, origin string) (data.SQLiteRootQualification, error) {
 	if observed.CapturedAt.After(time.Now().UTC()) {
 		return data.SQLiteRootQualification{}, ErrInvalid
 	}
-	result, err := deriveSQLiteRootQualification(ctx, tx, operation, database, observed, origin)
+	result, err := deriveSQLiteRootQualification(ctx, tx, execution, database, observed, origin)
 	if err != nil {
 		return result, err
 	}
@@ -245,17 +257,17 @@ func writeSQLiteRootQualification(ctx context.Context, tx *sql.Tx, operation str
 		return result, err
 	}
 	var previous []byte
-	err = tx.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_root_qualifications WHERE operation_id=? AND database_id=?", operation, database).Scan(&previous)
+	err = tx.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_root_qualifications WHERE operation_id=? AND database_id=?", execution.ExecutingOperationID, database).Scan(&previous)
 	if err == nil {
 		if !bytes.Equal(previous, raw) {
 			return result, ErrConflict
 		}
-		return readSQLiteRootQualification(ctx, tx, operation, database)
+		return readSQLiteRootQualification(ctx, tx, execution.ExecutingOperationID, database)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return result, err
 	}
-	op, err := sqliteRootOperation(ctx, tx, operation)
+	op, err := sqliteRootOperation(ctx, tx, execution.ExecutingOperationID)
 	if err != nil || op.State != ops.Preparing {
 		return result, errors.Join(ErrConflict, err)
 	}
@@ -264,25 +276,29 @@ func writeSQLiteRootQualification(ctx context.Context, tx *sql.Tx, operation str
 	if err != nil || active != 1 {
 		return result, errors.Join(ErrConflict, err)
 	}
-	if err = sqliteRootProbeIntent(ctx, tx, operation); err != nil {
+	p, d, err := loadPlan(ctx, tx, op.PlanID)
+	if err != nil {
 		return result, err
 	}
+	basis, err := persistentPreparationBasis(ctx, tx, execution, p, d, true)
+	if err != nil {
+		return result, err
+	}
+	if err = sqliteRootFreshProducer(ctx, tx, execution, basis); err != nil {
+		return result, err
+	}
+
 	if origin == "release_baseline" {
 		if err = sqliteRootNoActivation(ctx, tx, database); err != nil {
 			return result, err
 		}
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_root_qualifications VALUES(?,?,?,?,?,?)", operation, database, result.PlanID, result.AllocationSHA256, sqliteHash(raw), raw)
-	return result, err
-}
-func sqliteRootProbeIntent(ctx context.Context, q dataQuerier, operation string) error {
-	var raw []byte
-	err := q.QueryRowContext(ctx, `SELECT payload FROM events WHERE operation_id=? AND kind='step' AND json_extract(payload,'$.step')='prepare_data' ORDER BY seq DESC LIMIT 1`, operation).Scan(&raw)
-	var step ops.StepPayload
-	if err != nil || json.Unmarshal(raw, &step) != nil || step.Step != "prepare_data" || step.Outcome != "intent" {
-		return errors.Join(ErrConflict, err)
+	var source any
+	if result.SourceOperationID != "" {
+		source = result.SourceOperationID
 	}
-	return nil
+	_, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_root_qualifications(operation_id,database_id,plan_id,allocation_sha256,sha256,canonical,source_operation_id) VALUES(?,?,?,?,?,?,?)", result.OperationID, database, result.PlanID, result.AllocationSHA256, sqliteHash(raw), raw, source)
+	return result, err
 }
 func sqliteRootNoActivation(ctx context.Context, q dataQuerier, database data.DatabaseID) error {
 	var count int
@@ -306,24 +322,12 @@ func sqliteRootFirstAllocation(ctx context.Context, tx *sql.Tx, operation string
 	return err
 }
 
-func sqliteRootIntentBasis(ctx context.Context, q dataQuerier, op Operation, o data.SQLiteRootObservation) (uint64, string, error) {
-	var sequence uint64
-	var raw []byte
-	var timestamp string
-	var count int
-	err := q.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE operation_id=? AND kind='step' AND json_extract(payload,'$.step')='prepare_data' AND json_extract(payload,'$.outcome')='intent'`, op.ID).Scan(&count)
-	if err != nil || count != 1 {
-		return 0, "", errors.Join(ErrConflict, err)
+func sqliteRootIntentBasis(op Operation, basis PersistentPreparationBasis, o data.SQLiteRootObservation) (uint64, string, error) {
+	at := basis.intent.CreatedAt
+	if basis.producer != op.ID || at.Before(op.CreatedAt) || o.Root.ObservedAt.Before(at) || o.Mapping.ObservedAt.Before(at) {
+		return 0, "", ErrConflict
 	}
-	err = q.QueryRowContext(ctx, `SELECT seq,payload,created_at FROM events WHERE operation_id=? AND kind='step' AND json_extract(payload,'$.step')='prepare_data' AND json_extract(payload,'$.outcome')='intent'`, op.ID).Scan(&sequence, &raw, &timestamp)
-	if err != nil {
-		return 0, "", err
-	}
-	at, err := time.Parse(time.RFC3339Nano, timestamp)
-	if err != nil || at.Before(op.CreatedAt) || o.Root.ObservedAt.Before(at) || o.Mapping.ObservedAt.Before(at) {
-		return 0, "", errors.Join(ErrConflict, err)
-	}
-	return sequence, sqliteHash(raw), nil
+	return basis.IntentSequence(), basis.IntentSHA256(), nil
 }
 
 func sqliteRootProtectedDeclaration(ctx context.Context, q dataQuerier, p plan.Plan, d policy.Desired, b data.SQLiteDatabaseBinding) error {
@@ -388,4 +392,27 @@ func sqliteRootProducingPlan(p plan.Plan) bool {
 		return p.Kind == plan.Create
 	}
 	return (p.Kind == plan.Create || p.Kind == plan.Update) && (p.Lifecycle == "" || p.Lifecycle == plan.ReviseReplica)
+}
+
+func sqliteRootPreProbeScope(ctx context.Context, q dataQuerier, p plan.Plan, d policy.Desired, mount data.Mount) error {
+	binding, err := sqliteRootBinding(ctx, q, mount.Database.DatabaseID, p.App)
+	if err != nil {
+		return err
+	}
+	allocation, err := sqliteRootOriginalAllocation(ctx, q, binding.DatabaseID)
+	if err != nil {
+		return err
+	}
+	if binding != mount.Database || allocation == nil || allocation.RootProof == nil || allocation.MappingProof == nil || binding.IncarnationID != allocation.IncarnationID || binding.Root != allocation.RootProof.Root {
+		return ErrConflict
+	}
+	var active int
+	err = q.QueryRowContext(ctx, "SELECT count(*) FROM data_active_incarnations WHERE app=? AND incarnation_id=?", p.App, binding.IncarnationID).Scan(&active)
+	if err != nil || active != 1 {
+		return errors.Join(ErrConflict, err)
+	}
+	if err = sqliteRootPlanScope(p, d, binding, *allocation, data.SQLiteRootObservation{}, "release_baseline"); err != nil {
+		return err
+	}
+	return sqliteRootProtectedDeclaration(ctx, q, p, d, binding)
 }

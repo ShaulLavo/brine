@@ -20,12 +20,14 @@ import (
 type revisionPreparationFake struct {
 	preparationFake
 	resumable         bool
-	operation         string
+	operation         data.PersistentExecution
+	producer          string
 	prepares, resumes int
 }
 
-func (f *revisionPreparationFake) PreparePersistent(ctx context.Context, operation string, p plan.Plan, d policy.Desired) error {
+func (f *revisionPreparationFake) PreparePersistent(ctx context.Context, operation data.PersistentExecution, p plan.Plan, d policy.Desired) error {
 	f.operation = operation
+	f.producer = operation.ExecutingOperationID
 	f.prepares++
 	err := f.preparationFake.PreparePersistent(ctx, operation, p, d)
 	if err == nil {
@@ -33,7 +35,7 @@ func (f *revisionPreparationFake) PreparePersistent(ctx context.Context, operati
 	}
 	return err
 }
-func (f *revisionPreparationFake) InspectReplicaRevision(context.Context, string, plan.Plan, policy.Desired) (bool, error) {
+func (f *revisionPreparationFake) InspectReplicaRevision(context.Context, data.PersistentExecution, plan.Plan, policy.Desired) (bool, error) {
 	return f.resumable, nil
 }
 
@@ -149,7 +151,7 @@ func TestCadenceRecoveryResumesOwnCursorWithoutAppEffects(t *testing.T) {
 	if err = r.executor.Recover(ctx, recovery); err != nil {
 		t.Fatal(err)
 	}
-	if r.state != Succeeded || f.operation != source.ID || f.calls != 2 || !reflect.DeepEqual(r.effects, []string{"commit"}) {
+	if r.state != Succeeded || f.operation != (data.PersistentExecution{ExecutingOperationID: successor.ID, SourceOperationID: source.ID}) || f.calls != 2 || !reflect.DeepEqual(r.effects, []string{"commit"}) {
 		t.Fatal("resolution lost source cursor or touched app", r.state, f.operation, r.effects)
 	}
 }
@@ -201,7 +203,7 @@ func TestCadenceResolutionInspectsCommittedMetadataWithoutRepeatingReplica(t *te
 	}
 }
 
-func (f *revisionPreparationFake) ResumeReplicaRevision(ctx context.Context, operation string, p plan.Plan, d policy.Desired) error {
+func (f *revisionPreparationFake) ResumeReplicaRevision(ctx context.Context, operation data.PersistentExecution, p plan.Plan, d policy.Desired) error {
 	f.resumes++
 	f.operation = operation
 	if err := f.preparationFake.PreparePersistent(ctx, operation, p, d); err != nil {
@@ -269,39 +271,45 @@ func TestCadenceAfterAnotherAppDeploymentPreservesHistoricalGeneration(t *testin
 func TestMixedCadenceRecoveryResumesOnlyReplicaCursor(t *testing.T) {
 	for _, boundary := range []string{"service_replacement", "binding_commit", "daemon_reload"} {
 		t.Run(boundary, func(t *testing.T) {
-			r, f := cadenceRig(t, true)
-			r.desired.Environment = []policy.Environment{{Name: "APP_ENV", Value: "updated"}}
-			r.facts.Input.Desired = r.desired
-			var err error
-			r.plan, err = plan.Build(r.facts.Input)
-			if err != nil || r.plan.Lifecycle != "" {
-				t.Fatal("not a mixed deploy", err)
-			}
-			r.executor.WriterStarts = &writerStartsFake{}
-			f.err = replicaUnknown()
-			if err = r.executor.Run(context.Background(), "operation-1", r.plan, r.desired); err == nil || r.state != RecoveryRequired {
-				t.Fatal("replica interruption lost", err)
-			}
-			source := Operation{ID: "operation-1", Kind: ops.Deploy, App: r.plan.App, PlanID: r.plan.Hash, State: RecoveryRequired}
-			successor := Operation{ID: "resolution-1", Kind: ops.Resolve, App: r.plan.App, PlanID: r.plan.Hash, RecoveryOf: source.ID, State: Queued}
-			r.operationKind = ops.Resolve
-			f.resumable = false
-			recovery, err := r.executor.InspectResolution(context.Background(), successor, source, r.plan, r.desired, r.events)
-			if err != nil || recovery.Action != RequireRecovery {
-				t.Fatal("unsettled cursor resumed", recovery.Action, err)
-			}
-			f.resumable, f.err = true, nil
-			recovery, err = r.executor.InspectResolution(context.Background(), successor, source, r.plan, r.desired, r.events)
-			if err != nil || recovery.Action != ResumeForward {
-				t.Fatal("settled cursor not resumed", recovery.Action, err)
-			}
-			r.state = Queued
-			if err = r.executor.Recover(context.Background(), recovery); err != nil {
-				t.Fatal(err)
-			}
-			if f.prepares != 1 || f.resumes != 1 || f.operation != source.ID || r.state != Succeeded {
-				t.Fatal("unrelated preparation replayed or source cursor lost", f.prepares, f.resumes, f.operation, r.state)
-			}
+			testMixedCadenceRecovery(t, boundary)
 		})
+	}
+}
+
+func testMixedCadenceRecovery(t *testing.T, boundary string) {
+	t.Helper()
+
+	r, f := cadenceRig(t, true)
+	r.desired.Environment = []policy.Environment{{Name: "APP_ENV", Value: "updated"}}
+	r.facts.Input.Desired = r.desired
+	var err error
+	r.plan, err = plan.Build(r.facts.Input)
+	if err != nil || r.plan.Lifecycle != "" {
+		t.Fatal("not a mixed deploy", err)
+	}
+	r.executor.WriterStarts = &writerStartsFake{}
+	f.err = replicaUnknown()
+	if err = r.executor.Run(context.Background(), "operation-1", r.plan, r.desired); err == nil || r.state != RecoveryRequired {
+		t.Fatal("replica interruption lost", err)
+	}
+	source := Operation{ID: "operation-1", Kind: ops.Deploy, App: r.plan.App, PlanID: r.plan.Hash, State: RecoveryRequired}
+	successor := Operation{ID: "resolution-1", Kind: ops.Resolve, App: r.plan.App, PlanID: r.plan.Hash, RecoveryOf: source.ID, State: Queued}
+	r.operationKind = ops.Resolve
+	f.resumable = false
+	recovery, err := r.executor.InspectResolution(context.Background(), successor, source, r.plan, r.desired, r.events)
+	if err != nil || recovery.Action != RequireRecovery {
+		t.Fatal("unsettled cursor resumed", recovery.Action, err)
+	}
+	f.resumable, f.err = true, nil
+	recovery, err = r.executor.InspectResolution(context.Background(), successor, source, r.plan, r.desired, r.events)
+	if err != nil || recovery.Action != ResumeForward {
+		t.Fatal("settled cursor not resumed", recovery.Action, err)
+	}
+	r.state = Queued
+	if err = r.executor.Recover(context.Background(), recovery); err != nil {
+		t.Fatal(err)
+	}
+	if f.prepares != 1 || f.resumes != 1 || f.producer != source.ID || f.operation != (data.PersistentExecution{ExecutingOperationID: successor.ID, SourceOperationID: source.ID}) || r.state != Succeeded {
+		t.Fatal("unrelated preparation replayed or source cursor lost", f.prepares, f.resumes, f.operation, r.state)
 	}
 }

@@ -70,16 +70,16 @@ func allocationFixture(t *testing.T) (*store.Store, policy.Desired, DataFacts, D
 func TestApprovedAllocationProvisionsMappingPrerequisiteBeforeProbe(t *testing.T) {
 	state, desired, facts, preparation, planned, runner := allocationFixture(t)
 	ctx := context.Background()
-	if ready, _ := preparation.PersistentPrepared(ctx, "fixture", planned, desired); ready {
+	if ready, _ := preparation.PersistentPrepared(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired); ready {
 		t.Fatal("unallocated proposal claimed prepared")
 	}
-	if err := preparation.PreparePersistent(ctx, "fixture", planned, desired); err != nil {
+	if err := preparation.PreparePersistent(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired); err != nil {
 		t.Fatal(err)
 	}
 	if !runner.pulled || runner.calls != 1 {
 		t.Fatal("pinned image prerequisite not provisioned once")
 	}
-	ready, err := preparation.PersistentPrepared(ctx, "fixture", planned, desired)
+	ready, err := preparation.PersistentPrepared(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired)
 	if !ready || err != nil {
 		t.Fatalf("readback: %t %v", ready, err)
 	}
@@ -113,7 +113,7 @@ func TestApprovedAllocationProvisionsMappingPrerequisiteBeforeProbe(t *testing.T
 		t.Fatalf("approved read-only observation: %+v %v", observed, err)
 	}
 	runner.pulled = false
-	if ready, _ := preparation.PersistentPrepared(ctx, "fixture", planned, desired); ready {
+	if ready, _ := preparation.PersistentPrepared(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired); ready {
 		t.Fatal("removed mapping prerequisite accepted by readback")
 	}
 	runner.pulled = true
@@ -124,7 +124,7 @@ func TestApprovedAllocationProvisionsMappingPrerequisiteBeforeProbe(t *testing.T
 	if err != nil || observed.Status != target.KnownStatus || (*observed.Value)[0].Schema.State != data.Unknown {
 		t.Fatalf("consumed absence revived: %+v %v", observed, err)
 	}
-	if ready, _ := preparation.PersistentPrepared(ctx, "fixture", planned, desired); ready {
+	if ready, _ := preparation.PersistentPrepared(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired); ready {
 		t.Fatal("writer history accepted untouched preparation")
 	}
 }
@@ -132,29 +132,35 @@ func TestApprovedAllocationProvisionsMappingPrerequisiteBeforeProbe(t *testing.T
 func TestAllocationFailuresCreateNoReservation(t *testing.T) {
 	for _, name := range []string{"pull", "mapping", "root identity", "proposal scope"} {
 		t.Run(name, func(t *testing.T) {
-			state, desired, _, preparation, planned, runner := allocationFixture(t)
-			switch name {
-			case "pull":
-				runner.fail = true
-			case "mapping":
-				preparation.ProbeMapping = func(context.Context, localexec.Runner, data.RootEvidence, data.RuntimeIdentity) (data.MappingEvidence, error) {
-					return data.MappingEvidence{}, data.ErrInvalid
-				}
-			case "root identity":
-				planned.PreparationRoots[0].Inode++
-			case "proposal scope":
-				planned.DataAllocations[0].Replica.Destination.CredentialRef = "foreign"
-			}
-			if err := preparation.PreparePersistent(context.Background(), "fixture", planned, desired); err == nil {
-				t.Fatal("unsafe preparation accepted")
-			}
-			if _, err := state.ActiveDataIncarnation(context.Background(), string(desired.Name)); !errors.Is(err, store.ErrNotFound) {
-				t.Fatalf("failed preallocation reserved: %v", err)
-			}
-			entries, err := os.ReadDir(string(desired.Databases[0].PersistentRoot))
-			if err != nil || len(entries) != 0 {
-				t.Fatalf("failed preparation changed root: %v %v", entries, err)
-			}
+			testAllocationFailure(t, name)
 		})
+	}
+}
+
+func testAllocationFailure(t *testing.T, name string) {
+	t.Helper()
+
+	state, desired, _, preparation, planned, runner := allocationFixture(t)
+	switch name {
+	case "pull":
+		runner.fail = true
+	case "mapping":
+		preparation.ProbeMapping = func(context.Context, localexec.Runner, data.RootEvidence, data.RuntimeIdentity) (data.MappingEvidence, error) {
+			return data.MappingEvidence{}, data.ErrInvalid
+		}
+	case "root identity":
+		planned.PreparationRoots[0].Inode++
+	case "proposal scope":
+		planned.DataAllocations[0].Replica.Destination.CredentialRef = "foreign"
+	}
+	if err := preparation.PreparePersistent(context.Background(), persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired); err == nil {
+		t.Fatal("unsafe preparation accepted")
+	}
+	if _, err := state.ActiveDataIncarnation(context.Background(), string(desired.Name)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("failed preallocation reserved: %v", err)
+	}
+	entries, err := os.ReadDir(string(desired.Databases[0].PersistentRoot))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("failed preparation changed root: %v %v", entries, err)
 	}
 }

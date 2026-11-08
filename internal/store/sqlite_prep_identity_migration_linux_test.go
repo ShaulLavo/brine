@@ -17,6 +17,7 @@ func TestSQLitePreparationIdentityUpgradePreservesHistory(t *testing.T) {
 	if err := fx.s.db.QueryRowContext(t.Context(), `SELECT canonical FROM operation_outcomes WHERE operation_id=?`, receipt.Task.OperationID).Scan(&beforeReceipt); err != nil {
 		t.Fatal(err)
 	}
+	removePersistentExecutionSchema(t, fx.s)
 	if _, err := fx.s.db.ExecContext(t.Context(), `DROP TABLE data_sqlite_preparation_identities; UPDATE schema_version SET version=39`); err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +25,7 @@ func TestSQLitePreparationIdentityUpgradePreservesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var version int
-	if err := fx.s.db.QueryRowContext(t.Context(), `SELECT version FROM schema_version`).Scan(&version); err != nil || version != 40 {
+	if err := fx.s.db.QueryRowContext(t.Context(), `SELECT version FROM schema_version`).Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatal(version, err)
 	}
 	var afterPoint, afterReceipt []byte

@@ -141,45 +141,51 @@ func TestConnectedPreparationPlansWithoutAllocationThenAppliesExactIDs(t *testin
 func TestPreparationRecoveryInspectsCompletionWithoutReplayingEffects(t *testing.T) {
 	for _, complete := range []bool{false, true} {
 		t.Run(fmt.Sprint(complete), func(t *testing.T) {
-			r, preparation, pull, recovery := connectedPreparationRig(t)
-			ctx := context.Background()
-			planned := r.call(t, "data_prepare_plan", dispatch.PlanArgs{Spec: r.spec}).Data.(dispatch.Planned)
-			p, d, err := r.store.LoadPlan(ctx, planned.PlanID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			operation, _, err := r.store.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: p.Hash}, r.service.Requester, "interrupted-preparation")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = r.store.SetOperationState(ctx, operation.ID, ops.Preflight); err != nil {
-				t.Fatal(err)
-			}
-			if err = r.store.SetOperationState(ctx, operation.ID, ops.Preparing); err != nil {
-				t.Fatal(err)
-			}
-			payload, _ := json.Marshal(ops.StepPayload{Step: "prepare_data", Outcome: "intent"})
-			if _, err = r.store.AppendEvent(ctx, operation.ID, ops.Event{Kind: "step", Payload: payload}); err != nil {
-				t.Fatal(err)
-			}
-			if complete {
-				if err = preparation.PreparePersistent(ctx, operation.ID, p, d); err != nil {
-					t.Fatal(err)
-				}
-			}
-			before := pull.calls
-			report, err := recovery.Reconcile(ctx)
-			if err != nil || len(report.Outcomes) != 1 {
-				t.Fatalf("recovery: %+v %v", report, err)
-			}
-			want := ops.RecoveryRequired
-			if complete {
-				want = ops.Succeeded
-			}
-			final, err := r.store.GetOperation(ctx, operation.ID)
-			if err != nil || final.State != want || pull.calls != before {
-				t.Fatalf("replayed/incorrect recovery: %+v %v calls=%d/%d", final, err, pull.calls, before)
-			}
+			testPreparationRecoveryCompletion(t, complete)
 		})
+	}
+}
+
+func testPreparationRecoveryCompletion(t *testing.T, complete bool) {
+	t.Helper()
+
+	r, preparation, pull, recovery := connectedPreparationRig(t)
+	ctx := context.Background()
+	planned := r.call(t, "data_prepare_plan", dispatch.PlanArgs{Spec: r.spec}).Data.(dispatch.Planned)
+	p, d, err := r.store.LoadPlan(ctx, planned.PlanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, _, err := r.store.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: p.Hash}, r.service.Requester, "interrupted-preparation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = r.store.SetOperationState(ctx, operation.ID, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.store.SetOperationState(ctx, operation.ID, ops.Preparing); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(ops.StepPayload{Step: "prepare_data", Outcome: "intent"})
+	if _, err = r.store.AppendEvent(ctx, operation.ID, ops.Event{Kind: "step", Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+	if complete {
+		if err = preparation.PreparePersistent(ctx, data.PersistentExecution{ExecutingOperationID: operation.ID, SourceOperationID: operation.ID}, p, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := pull.calls
+	report, err := recovery.Reconcile(ctx)
+	if err != nil || len(report.Outcomes) != 1 {
+		t.Fatalf("recovery: %+v %v", report, err)
+	}
+	want := ops.RecoveryRequired
+	if complete {
+		want = ops.Succeeded
+	}
+	final, err := r.store.GetOperation(ctx, operation.ID)
+	if err != nil || final.State != want || pull.calls != before {
+		t.Fatalf("replayed/incorrect recovery: %+v %v calls=%d/%d", final, err, pull.calls, before)
 	}
 }

@@ -33,19 +33,17 @@ func (e *Executor) inspectDataPreparationRecovery(ctx context.Context, op Operat
 		if step.Step != "prepare_data" {
 			return r, nil
 		}
-		switch step.Outcome {
-		case "intent":
-			if intent {
-				return r, nil
-			}
-			intent = true
-		case "unknown", "completed":
-			if !intent || last == "completed" {
-				return r, nil
-			}
-		default:
+		if step.Outcome == "intent" && intent {
 			return r, nil
 		}
+		if (step.Outcome == "unknown" || step.Outcome == "completed") && (!intent || last == "completed") {
+			return r, nil
+		}
+		if step.Outcome != "intent" && step.Outcome != "unknown" && step.Outcome != "completed" {
+			return r, nil
+		}
+		intent = true
+
 		last = step.Outcome
 	}
 	if !intent {
@@ -58,7 +56,7 @@ func (e *Executor) inspectDataPreparationRecovery(ctx context.Context, op Operat
 	if !desiredMatches(p, facts.Input.Desired) || !reflect.DeepEqual(p.Target, facts.Input.Snapshot.Identity) || facts.Input.Snapshot.Generation.Status != target.KnownStatus || !reflect.DeepEqual(p.ObservedGeneration, facts.Input.Snapshot.Generation) {
 		return r, nil
 	}
-	complete, err := e.PersistentData.PersistentPrepared(ctx, op.ID, p, facts.Input.Desired)
+	complete, err := e.PersistentData.PersistentPrepared(ctx, (&execution{id: op.ID, writerStartOwners: r.resolutionOwners}).persistentExecution(), p, facts.Input.Desired)
 	if err != nil {
 		return r, err
 	}

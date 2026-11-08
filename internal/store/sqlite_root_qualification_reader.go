@@ -27,7 +27,8 @@ func (s *Store) ReadSQLiteRootQualification(ctx context.Context, operation strin
 func readSQLiteRootQualification(ctx context.Context, q dataQuerier, operation string, database data.DatabaseID) (data.SQLiteRootQualification, error) {
 	var raw []byte
 	var planID, allocation, hash string
-	err := q.QueryRowContext(ctx, "SELECT plan_id,allocation_sha256,sha256,canonical FROM data_sqlite_root_qualifications WHERE operation_id=? AND database_id=?", operation, database).Scan(&planID, &allocation, &hash, &raw)
+	var source sql.NullString
+	err := q.QueryRowContext(ctx, "SELECT plan_id,allocation_sha256,sha256,canonical,source_operation_id FROM data_sqlite_root_qualifications WHERE operation_id=? AND database_id=?", operation, database).Scan(&planID, &allocation, &hash, &raw, &source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return data.SQLiteRootQualification{}, ErrNotFound
 	}
@@ -35,10 +36,14 @@ func readSQLiteRootQualification(ctx context.Context, q dataQuerier, operation s
 		return data.SQLiteRootQualification{}, err
 	}
 	result, err := data.DecodeSQLiteRootQualification(raw)
-	if err != nil || sqliteHash(raw) != hash || result.PlanID != planID || result.AllocationSHA256 != allocation || result.OperationID != operation || result.DatabaseID != database {
+	if err != nil || source.Valid != (result.SourceOperationID != "") || source.String != result.SourceOperationID || sqliteHash(raw) != hash || result.PlanID != planID || result.AllocationSHA256 != allocation || result.OperationID != operation || result.DatabaseID != database {
 		return result, &IntegrityError{}
 	}
-	derived, err := deriveSQLiteRootQualification(ctx, q, operation, database, result.Observation, result.Origin)
+	execution := data.PersistentExecution{ExecutingOperationID: operation, SourceOperationID: operation}
+	if result.SourceOperationID != "" {
+		execution.SourceOperationID = result.SourceOperationID
+	}
+	derived, err := deriveSQLiteRootQualification(ctx, q, execution, database, result.Observation, result.Origin)
 	if err != nil {
 		return result, err
 	}
@@ -91,5 +96,9 @@ func (s *Store) ReadSQLiteReleaseRootQualification(ctx context.Context, app, rel
 	if result.App != app || result.PlanID != release.PlanID || result.Origin != "release_baseline" {
 		return result, ErrConflict
 	}
+	if err = sqliteReleasedQualification(ctx, tx, release, result); err != nil {
+		return result, err
+	}
+
 	return result, tx.Commit()
 }

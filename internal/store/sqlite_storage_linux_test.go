@@ -24,7 +24,7 @@ func sqliteStorageCommittedFixture(t *testing.T) (sqliteRootStoreFixture, plan.P
 	fx.commitReplica()
 	p := sqliteRootDeploymentFixture(t, f)
 	op := sqliteRootStoreOperation(t, f.s, p, "storage-release")
-	q, err := f.s.RecordSQLiteDeploymentQualification(t.Context(), op.ID, f.receipt.DatabaseID, sqliteRootFreshObservation(f))
+	q, err := f.s.RecordSQLiteDeploymentQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: op.ID, SourceOperationID: op.ID}, f.receipt.DatabaseID, sqliteRootFreshObservation(f))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func sqliteStorageCommittedFixture(t *testing.T) (sqliteRootStoreFixture, plan.P
 func TestSQLiteStorageProtectedCurrentRelease(t *testing.T) {
 	f, p, q := sqliteStorageCommittedFixture(t)
 	later := sqliteRootStoreOperation(t, f.s, p, "unrelated-newer-baseline")
-	if _, err := f.s.RecordSQLiteDeploymentQualification(t.Context(), later.ID, f.receipt.DatabaseID, sqliteRootFreshObservation(f)); err != nil {
+	if _, err := f.s.RecordSQLiteDeploymentQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: later.ID, SourceOperationID: later.ID}, f.receipt.DatabaseID, sqliteRootFreshObservation(f)); err != nil {
 		t.Fatal(err)
 	}
 	h, err := f.s.ReadSQLiteStorageHistory(t.Context(), f.receipt.DatabaseID)
@@ -65,7 +65,7 @@ func TestSQLiteStorageProtectedCurrentRelease(t *testing.T) {
 func TestSQLiteStorageOneConsistentReadTransaction(t *testing.T) {
 	f, p, first := sqliteStorageCommittedFixture(t)
 	later := sqliteRootStoreOperation(t, f.s, p, "later-head")
-	if _, err := f.s.RecordSQLiteDeploymentQualification(t.Context(), later.ID, f.receipt.DatabaseID, sqliteRootFreshObservation(f)); err != nil {
+	if _, err := f.s.RecordSQLiteDeploymentQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: later.ID, SourceOperationID: later.ID}, f.receipt.DatabaseID, sqliteRootFreshObservation(f)); err != nil {
 		t.Fatal(err)
 	}
 	other, err := OpenContext(t.Context(), f.s.dir)
@@ -101,7 +101,7 @@ func TestSQLiteStorageOneConsistentReadTransaction(t *testing.T) {
 func TestSQLiteStorageMissingSelectedQualificationDoesNotBorrow(t *testing.T) {
 	f, p, q := sqliteStorageCommittedFixture(t)
 	later := sqliteRootStoreOperation(t, f.s, p, "unrelated")
-	if _, err := f.s.RecordSQLiteDeploymentQualification(t.Context(), later.ID, f.receipt.DatabaseID, sqliteRootFreshObservation(f)); err != nil {
+	if _, err := f.s.RecordSQLiteDeploymentQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: later.ID, SourceOperationID: later.ID}, f.receipt.DatabaseID, sqliteRootFreshObservation(f)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.db.ExecContext(t.Context(), "DROP TRIGGER data_sqlite_root_qualifications_no_delete"); err != nil {

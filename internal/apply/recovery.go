@@ -93,82 +93,12 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 	}
 	// Only a contiguous executor prefix can authorize a continuation. Failed and
 	// rollback attempts cannot be mistaken for completed forward steps.
-	index := 0
-	validPrefix := true
-	var last stepPayload
-	rollbackCompleted := map[string]bool{}
-	var rollbackPath []string
-	rollbackIndex := 0
-	rollbackPending := false
-	for _, event := range events {
-		if event.Kind != "step" {
-			continue
-		}
-		var step stepPayload
-		if json.Unmarshal(event.Payload, &step) != nil {
-			return r, nil
-		}
-		rollbackStep := slices.Contains([]string{"rollback_quiesce", "check_compatibility", "rollback_unit", "rollback_reload", "rollback_start", "rollback_check", "rollback_route", "revert_udp", "rollback_udp_check", "rollback_udp"}, step.Step)
-		if refusedEffect && rollbackStep {
-			if rollbackPath == nil {
-				boundary := slices.Index(forwardSteps, r.Step)
-				if boundary >= slices.Index(forwardSteps, "publish_route") || boundary < 0 {
-					return r, nil
-				}
-				if boundary >= slices.Index(forwardSteps, "start_unit") {
-					rollbackPath = append(rollbackPath, "rollback_quiesce")
-					if p.Kind != plan.Create {
-						rollbackPath = append(rollbackPath, "check_compatibility")
-					}
-				}
-				if boundary >= slices.Index(forwardSteps, "install_unit") {
-					rollbackPath = append(rollbackPath, "rollback_unit", "rollback_reload")
-				}
-				if p.Kind != plan.Create {
-					rollbackPath = append(rollbackPath, "rollback_start", "rollback_check")
-				}
-				if p.UDP != nil {
-					rollbackPath = append(rollbackPath, "rollback_udp_check")
-					if udpPreparationNeeded(p) {
-						rollbackPath = append(rollbackPath, "rollback_udp")
-					}
-				}
-			}
-			if rollbackIndex >= len(rollbackPath) || step.Step != rollbackPath[rollbackIndex] {
-				return r, nil
-			}
-			switch step.Outcome {
-			case "completed":
-				if step.Step == "check_compatibility" && !slices.Contains([]string{"stateless_compatible", "compatibility_verified"}, step.Code) {
-					return r, nil
-				}
-				rollbackCompleted[step.Step] = true
-				rollbackIndex++
-				rollbackPending = false
-			case "intent", "unknown":
-				rollbackPending = true
-			default:
-				return r, nil
-			}
-			continue
-		}
-		if rollbackPath != nil {
-			return r, nil
-		}
-		last = step
-		if index >= len(forwardSteps) || last.Step != forwardSteps[index] {
-			validPrefix = false
-		}
-		r.Step = last.Step
-		switch last.Outcome {
-		case "completed":
-			r.completed[last.Step] = true
-			index++
-		case "intent", "unknown":
-		default:
-			validPrefix = false
-		}
+	prefix, ok := readDeploymentRecoveryPrefix(events, p, forwardSteps, refusedEffect, &r)
+	if !ok {
+		return r, nil
 	}
+	validPrefix, last, rollbackCompleted, rollbackPending := prefix.valid, prefix.last, prefix.rollbackCompleted, prefix.rollbackPending
+
 	if rollbackPending {
 		return r, nil
 	}
@@ -181,11 +111,6 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 	x := &execution{executor: e, id: op.ID, plan: p, desired: d, state: op.State, recoveryRollback: rollbackCompleted, writerStartOwners: owners}
 	r.execution = x
 	x.udpPreparationIntent = r.completed["prepare_udp"] || r.Step == "prepare_udp"
-	if len(owners) > 0 {
-		x.replicaOperation = owners[len(owners)-1]
-	} else {
-		x.replicaOperation = op.ID
-	}
 	var err error
 	evidence, cancel := context.WithTimeout(ctx, e.effectTimeout())
 	defer cancel()
@@ -211,12 +136,8 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 		}
 		candidate := x.previous
 		candidate.Image, candidate.HostPort, candidate.Secrets = p.Image, p.HostPort, p.Secrets
-		unitFound := false
-		for _, unit := range candidate.Units {
-			if unit.Name == x.unit.Name() && unit.Hash == x.unit.Hash() {
-				unitFound = true
-			}
-		}
+		unitFound := slices.ContainsFunc(candidate.Units, func(unit target.Unit) bool { return unit.Name == x.unit.Name() && unit.Hash == x.unit.Hash() })
+
 		if !unitFound || !committedArtifactsObserved(x.facts, candidate, p.App) || candidate.CaddyFile.Name != p.App+".caddy" || candidate.CaddyFile.Hash == "" || candidate.CaddyFile.Hash != x.facts.Routing.Files[p.App+".caddy"] || candidate.CaddyGeneration != x.facts.Routing.Generation {
 			return r, nil
 		}
@@ -265,39 +186,18 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 		return r, nil
 	}
 	if r.Step == "prepare_data" && last.Outcome != "completed" {
-		if x.reconcileUnknown(evidence, r.Step) != applied {
-			cursor, ok := e.PersistentData.(ReplicaRevisionRecovery)
-			if !ok {
-				return r, nil
-			}
-			ready, err := cursor.InspectReplicaRevision(evidence, x.replicaOperation, p, d)
-			if err != nil || !ready {
-				return r, err
-			}
-			x.resumeReplicaOnly = true
+		ready, err := x.inspectPersistentContinuation(evidence, p, d)
+		if err != nil || !ready {
+			return r, err
 		}
 	}
+
 	// Completed durable outcomes establish earlier effects. The last boundary is
 	// read back even when its outcome was written before the crash.
-	if last.Outcome != "completed" {
-		switch r.Step {
-		case "preflight", "verify_image", "ensure_secrets", "check_direct", "check_routed", "check_udp", "check_udp_retired":
-			// These are read-only and can be rechecked, never replayed as mutations.
-		default:
-			if !x.resumeReplicaOnly {
-				if r.Step == "prepare_udp" && x.udpResolution(evidence, r.Step) == notApplied {
-					break
-				}
-				if x.reconcileUnknown(ctx, r.Step) != applied {
-					return r, nil
-				}
-				r.completed[r.Step] = true
-				r.resolved = true
-			}
-		}
-	} else if slices.Contains([]string{"prepare_udp", "prepare_data", "quiesce_old", "install_unit", "start_unit"}, r.Step) && x.reconcileUnknown(ctx, r.Step) != applied {
+	if !x.settleRecoveryBoundary(ctx, evidence, &r, last) {
 		return r, nil
 	}
+
 	boundary := slices.Index(forwardSteps, r.Step)
 	x.quiesced = x.hasPrevious && boundary >= slices.Index(forwardSteps, "quiesce_old")
 	x.installed = boundary >= slices.Index(forwardSteps, "install_unit")
@@ -500,4 +400,135 @@ func deploymentSteps(p plan.Plan, d policy.Desired) []string {
 		steps = append(steps, name)
 	}
 	return steps
+}
+
+type deploymentRecoveryPrefix struct {
+	index             int
+	valid             bool
+	last              stepPayload
+	rollbackCompleted map[string]bool
+	rollbackPath      []string
+	rollbackIndex     int
+	rollbackPending   bool
+}
+
+func readDeploymentRecoveryPrefix(events []Event, p plan.Plan, steps []string, refused bool, r *Recovery) (deploymentRecoveryPrefix, bool) {
+	prefix := deploymentRecoveryPrefix{valid: true, rollbackCompleted: map[string]bool{}}
+	for _, event := range events {
+		if event.Kind != "step" {
+			continue
+		}
+		var step stepPayload
+		if json.Unmarshal(event.Payload, &step) != nil || !prefix.accept(p, steps, refused, r, step) {
+			return prefix, false
+		}
+	}
+	return prefix, true
+}
+
+func (prefix *deploymentRecoveryPrefix) accept(p plan.Plan, steps []string, refused bool, r *Recovery, step stepPayload) bool {
+	rollback := slices.Contains([]string{"rollback_quiesce", "check_compatibility", "rollback_unit", "rollback_reload", "rollback_start", "rollback_check", "rollback_route", "revert_udp", "rollback_udp_check", "rollback_udp"}, step.Step)
+	if refused && rollback {
+		return prefix.acceptRollback(p, steps, r.Step, step)
+	}
+	if prefix.rollbackPath != nil {
+		return false
+	}
+	prefix.last = step
+	if prefix.index >= len(steps) || step.Step != steps[prefix.index] {
+		prefix.valid = false
+	}
+	r.Step = step.Step
+	switch step.Outcome {
+	case "completed":
+		r.completed[step.Step] = true
+		prefix.index++
+	case "intent", "unknown":
+	default:
+		prefix.valid = false
+	}
+	return true
+}
+
+func (prefix *deploymentRecoveryPrefix) acceptRollback(p plan.Plan, steps []string, boundary string, step stepPayload) bool {
+	if prefix.rollbackPath == nil {
+		prefix.rollbackPath = recoveryRollbackPath(p, steps, boundary)
+	}
+	if prefix.rollbackIndex >= len(prefix.rollbackPath) || step.Step != prefix.rollbackPath[prefix.rollbackIndex] {
+		return false
+	}
+	if step.Outcome == "completed" && step.Step == "check_compatibility" && !slices.Contains([]string{"stateless_compatible", "compatibility_verified"}, step.Code) {
+		return false
+	}
+	switch step.Outcome {
+	case "completed":
+		prefix.rollbackCompleted[step.Step] = true
+		prefix.rollbackIndex++
+		prefix.rollbackPending = false
+	case "intent", "unknown":
+		prefix.rollbackPending = true
+	default:
+		return false
+	}
+	return true
+}
+
+func recoveryRollbackPath(p plan.Plan, steps []string, step string) []string {
+	boundary := slices.Index(steps, step)
+	if boundary >= slices.Index(steps, "publish_route") || boundary < 0 {
+		return nil
+	}
+	path := []string{}
+	if boundary >= slices.Index(steps, "start_unit") {
+		path = append(path, "rollback_quiesce")
+		if p.Kind != plan.Create {
+			path = append(path, "check_compatibility")
+		}
+	}
+	if boundary >= slices.Index(steps, "install_unit") {
+		path = append(path, "rollback_unit", "rollback_reload")
+	}
+	if p.Kind != plan.Create {
+		path = append(path, "rollback_start", "rollback_check")
+	}
+	if p.UDP != nil {
+		path = append(path, "rollback_udp_check")
+		if udpPreparationNeeded(p) {
+			path = append(path, "rollback_udp")
+		}
+	}
+	return path
+}
+
+func (x *execution) inspectPersistentContinuation(ctx context.Context, p plan.Plan, d policy.Desired) (bool, error) {
+	if x.reconcileUnknown(ctx, "prepare_data") == applied {
+		return true, nil
+	}
+	cursor, ok := x.executor.PersistentData.(ReplicaRevisionRecovery)
+	if !ok {
+		return false, nil
+	}
+	ready, err := cursor.InspectReplicaRevision(ctx, x.persistentExecution(), p, d)
+	if err != nil || !ready {
+		return false, err
+	}
+	x.resumeReplicaOnly = true
+	return true, nil
+}
+
+func (x *execution) settleRecoveryBoundary(ctx, evidence context.Context, r *Recovery, last stepPayload) bool {
+	if last.Outcome == "completed" {
+		return !slices.Contains([]string{"prepare_udp", "prepare_data", "quiesce_old", "install_unit", "start_unit"}, r.Step) || x.reconcileUnknown(ctx, r.Step) == applied
+	}
+	if slices.Contains([]string{"preflight", "verify_image", "ensure_secrets", "check_direct", "check_routed", "check_udp", "check_udp_retired"}, r.Step) || x.resumeReplicaOnly {
+		return true
+	}
+	if r.Step == "prepare_udp" && x.udpResolution(evidence, r.Step) == notApplied {
+		return true
+	}
+	if x.reconcileUnknown(ctx, r.Step) != applied {
+		return false
+	}
+	r.completed[r.Step], r.resolved = true, true
+	return true
 }

@@ -26,3 +26,7 @@ func TestSQLiteRootQualificationActualConnectedAllocation(t *testing.T) {
 	}
 	testSQLiteRootConnectedAllocation(t, true)
 }
+
+func TestPersistentExecutionActualResolverProbeCommit(t *testing.T) {
+	testPersistentResolverProbeCommit(t, true)
+}

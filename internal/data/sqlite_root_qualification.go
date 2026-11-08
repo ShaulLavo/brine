@@ -74,6 +74,7 @@ func ValidSQLiteBootID(id string) bool {
 // producing operation and its saved plan. Origin is allocation or release_baseline.
 type SQLiteRootQualification struct {
 	OperationID         string                `json:"operation_id"`
+	SourceOperationID   string                `json:"source_operation_id,omitempty"`
 	ProbeIntentSequence uint64                `json:"probe_intent_sequence"`
 	ProbeIntentSHA256   string                `json:"probe_intent_sha256"`
 	PlanID              string                `json:"plan_id"`
@@ -90,7 +91,7 @@ type SQLiteRootQualification struct {
 }
 
 func (q SQLiteRootQualification) CanonicalBytes() ([]byte, error) {
-	if q.ProbeIntentSequence == 0 || !ValidCatalogHash(q.ProbeIntentSHA256) || !sqliteRootDigest(q.PlanID) || !sqliteRootDigest(q.PolicyHash) || !sqliteRootDigest(q.DesiredHash) || q.OperationID == "" || len(q.OperationID) > 256 || q.Requester == "" || len(q.Requester) > 256 || q.App == "" || !ValidID(string(q.DatabaseID)) || !ValidID(string(q.IncarnationID)) || !ValidCatalogHash(q.AllocationSHA256) || !ValidCatalogHash(q.TargetSHA256) || (q.Origin != "allocation" && q.Origin != "release_baseline") || !q.Observation.Valid() {
+	if len(q.SourceOperationID) > 256 || q.SourceOperationID != "" && (q.SourceOperationID == q.OperationID || q.Origin != "release_baseline") || q.ProbeIntentSequence == 0 || !ValidCatalogHash(q.ProbeIntentSHA256) || !sqliteRootDigest(q.PlanID) || !sqliteRootDigest(q.PolicyHash) || !sqliteRootDigest(q.DesiredHash) || q.OperationID == "" || len(q.OperationID) > 256 || q.Requester == "" || len(q.Requester) > 256 || q.App == "" || !ValidID(string(q.DatabaseID)) || !ValidID(string(q.IncarnationID)) || !ValidCatalogHash(q.AllocationSHA256) || !ValidCatalogHash(q.TargetSHA256) || (q.Origin != "allocation" && q.Origin != "release_baseline") || !q.Observation.Valid() {
 		return nil, ErrInvalid
 	}
 	raw, err := json.Marshal(q)

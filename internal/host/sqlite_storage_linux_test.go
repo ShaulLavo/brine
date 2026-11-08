@@ -75,7 +75,7 @@ func sqliteStorageHostFixture(t *testing.T, actual bool) (*sqlitePrepRig, policy
 			t.Fatal("required actual directory identity unavailable", err)
 		}
 	}
-	if _, err = r.state.RecordSQLiteDeploymentQualification(t.Context(), operation, r.database.DatabaseID, observed); err != nil {
+	if _, err = r.state.RecordSQLiteDeploymentQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: operation, SourceOperationID: operation}, r.database.DatabaseID, observed); err != nil {
 		t.Fatal(err)
 	}
 	release.ID = operation

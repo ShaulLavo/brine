@@ -90,7 +90,7 @@ func sqliteRootStoreOperation(t *testing.T, s *Store, p plan.Plan, key string) O
 }
 func (f sqliteRootStoreFixture) record(t *testing.T) data.SQLiteRootQualification {
 	t.Helper()
-	q, err := f.s.RecordSQLiteAllocationQualification(t.Context(), f.operation.ID, f.receipt, f.observation)
+	q, err := f.s.RecordSQLiteAllocationQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: f.operation.ID, SourceOperationID: f.operation.ID}, f.receipt, f.observation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestSQLiteRootQualificationAtomicAndHistoricalRead(t *testing.T) {
 	if q.OperationID != f.operation.ID || q.PlanID != f.p.Hash || q.Requester != prepRequester || q.Origin != "allocation" || !reflect.DeepEqual(q.Observation, f.observation) {
 		t.Fatal("scope or measurements changed")
 	}
-	duplicate, err := f.s.RecordSQLiteAllocationQualification(t.Context(), f.operation.ID, f.receipt, f.observation)
+	duplicate, err := f.s.RecordSQLiteAllocationQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: f.operation.ID, SourceOperationID: f.operation.ID}, f.receipt, f.observation)
 	if err != nil || !reflect.DeepEqual(q, duplicate) {
 		t.Fatal("duplicate", err)
 	}
@@ -125,7 +125,7 @@ func TestSQLiteRootQualificationAtomicAndHistoricalRead(t *testing.T) {
 	if err != nil || untouched != nil {
 		t.Fatal("qualification revived empty authority", err)
 	}
-	eligible, err := f.s.SQLiteRootQualificationProducer(t.Context(), f.operation.ID, f.p, f.d)
+	eligible, err := f.s.SQLiteRootQualificationProducer(t.Context(), data.PersistentExecution{ExecutingOperationID: f.operation.ID, SourceOperationID: f.operation.ID}, f.p, f.d)
 	if err != nil || eligible {
 		t.Fatal("recovery source owner minted producer", err)
 	}
@@ -139,7 +139,7 @@ func TestSQLiteRootQualificationRollbackFirstAllocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.s.RecordSQLiteAllocationQualification(t.Context(), f.operation.ID, f.receipt, f.observation); err == nil {
+	if _, err = f.s.RecordSQLiteAllocationQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: f.operation.ID, SourceOperationID: f.operation.ID}, f.receipt, f.observation); err == nil {
 		t.Fatal("failed insert accepted")
 	}
 	receipt, err := f.s.ReadAllocation(t.Context(), f.receipt.DatabaseID)
@@ -183,7 +183,7 @@ func testSQLiteRootForeignEvidence(t *testing.T, name string) {
 		testSQLiteRootForeignPlan(t, f, name)
 		return
 	}
-	if _, err := f.s.RecordSQLiteAllocationQualification(t.Context(), operation, f.receipt, f.observation); err == nil {
+	if _, err := f.s.RecordSQLiteAllocationQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: operation, SourceOperationID: operation}, f.receipt, f.observation); err == nil {
 		t.Fatal("foreign evidence accepted")
 	}
 	receipt, err := f.s.ReadAllocation(t.Context(), f.proposal.Database.DatabaseID)
@@ -204,7 +204,7 @@ func testSQLiteRootForeignPlan(t *testing.T, f sqliteRootStoreFixture, name stri
 	case "desired":
 		d.Runtime = &data.RuntimeIdentity{UID: 10002, GID: 10002}
 	}
-	if eligible, err := f.s.SQLiteRootQualificationProducer(t.Context(), f.operation.ID, p, d); err == nil || eligible {
+	if eligible, err := f.s.SQLiteRootQualificationProducer(t.Context(), data.PersistentExecution{ExecutingOperationID: f.operation.ID, SourceOperationID: f.operation.ID}, p, d); err == nil || eligible {
 		t.Fatal("foreign producer plan accepted", err)
 	}
 }
@@ -213,7 +213,7 @@ func TestSQLiteRootQualificationDuplicateChangedBytes(t *testing.T) {
 	f.record(t)
 	o := f.observation
 	o.Root.FreeBytes++
-	if _, err := f.s.RecordSQLiteAllocationQualification(t.Context(), f.operation.ID, f.receipt, o); err == nil {
+	if _, err := f.s.RecordSQLiteAllocationQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: f.operation.ID, SourceOperationID: f.operation.ID}, f.receipt, o); err == nil {
 		t.Fatal("changed duplicate accepted")
 	}
 }
@@ -222,7 +222,7 @@ func TestSQLiteRootQualificationCannotBackfillOldAllocation(t *testing.T) {
 	if err := f.s.RecordAllocation(t.Context(), f.receipt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.RecordSQLiteAllocationQualification(t.Context(), f.operation.ID, f.receipt, f.observation); err == nil {
+	if _, err := f.s.RecordSQLiteAllocationQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: f.operation.ID, SourceOperationID: f.operation.ID}, f.receipt, f.observation); err == nil {
 		t.Fatal("old generation backfilled")
 	}
 }
@@ -271,7 +271,7 @@ func TestSQLiteRootQualificationCancellation(t *testing.T) {
 	f := newSQLiteRootStoreFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := f.s.RecordSQLiteAllocationQualification(ctx, f.operation.ID, f.receipt, f.observation); !errors.Is(err, context.Canceled) {
+	if _, err := f.s.RecordSQLiteAllocationQualification(ctx, data.PersistentExecution{ExecutingOperationID: f.operation.ID, SourceOperationID: f.operation.ID}, f.receipt, f.observation); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	receipt, err := f.s.ReadAllocation(t.Context(), f.receipt.DatabaseID)
@@ -304,7 +304,7 @@ func TestSQLiteRootQualificationExactCommittedRelease(t *testing.T) {
 	original := f.record(t)
 	p := sqliteRootDeploymentFixture(t, f)
 	op := sqliteRootStoreOperation(t, f.s, p, "release-baseline")
-	q, err := f.s.RecordSQLiteDeploymentQualification(t.Context(), op.ID, f.receipt.DatabaseID, sqliteRootFreshObservation(f))
+	q, err := f.s.RecordSQLiteDeploymentQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: op.ID, SourceOperationID: op.ID}, f.receipt.DatabaseID, sqliteRootFreshObservation(f))
 	if err != nil || q.Origin != "release_baseline" || q.AllocationSHA256 != original.AllocationSHA256 {
 		t.Fatal(q, err)
 	}
@@ -323,7 +323,7 @@ func TestSQLiteRootQualificationExactCommittedRelease(t *testing.T) {
 		t.Fatal("committed baseline", err)
 	}
 	later := sqliteRootStoreOperation(t, f.s, p, "later-baseline")
-	if _, err = f.s.RecordSQLiteDeploymentQualification(t.Context(), later.ID, f.receipt.DatabaseID, sqliteRootFreshObservation(f)); err != nil {
+	if _, err = f.s.RecordSQLiteDeploymentQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: later.ID, SourceOperationID: later.ID}, f.receipt.DatabaseID, sqliteRootFreshObservation(f)); err != nil {
 		t.Fatal(err)
 	}
 	if err = f.s.CommitRelease(t.Context(), p.App, sqliteRootRelease(p, later.ID)); err != nil {
@@ -354,7 +354,7 @@ func TestSQLiteRootQualificationPreviewCannotProduce(t *testing.T) {
 	if err != nil || selected.OperationID != f.operation.ID {
 		t.Fatal(err)
 	}
-	if _, err = preview.RecordSQLiteDeploymentQualification(t.Context(), f.operation.ID, f.receipt.DatabaseID, f.observation); err == nil {
+	if _, err = preview.RecordSQLiteDeploymentQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: f.operation.ID, SourceOperationID: f.operation.ID}, f.receipt.DatabaseID, f.observation); err == nil {
 		t.Fatal("preview producer wrote")
 	}
 }
@@ -426,7 +426,7 @@ func TestSQLiteRootQualificationRecoveryCannotCreateRow(t *testing.T) {
 	if err := f.s.SetOperationState(t.Context(), f.operation.ID, ops.RecoveryRequired); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.RecordSQLiteAllocationQualification(t.Context(), f.operation.ID, f.receipt, f.observation); err == nil {
+	if _, err := f.s.RecordSQLiteAllocationQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: f.operation.ID, SourceOperationID: f.operation.ID}, f.receipt, f.observation); err == nil {
 		t.Fatal("source owner became executing resolver")
 	}
 	if receipt, err := f.s.ReadAllocation(t.Context(), f.receipt.DatabaseID); err != nil || receipt != nil {
@@ -453,11 +453,11 @@ func testSQLiteRootNonProducerPlan(t *testing.T, lifecycle plan.ChangeKind) {
 		t.Fatal(err)
 	}
 	operation := sqliteRootStoreOperation(t, f.s, p, "not-a-producer")
-	eligible, err := f.s.SQLiteRootQualificationProducer(t.Context(), operation.ID, p, f.d)
+	eligible, err := f.s.SQLiteRootQualificationProducer(t.Context(), data.PersistentExecution{ExecutingOperationID: operation.ID, SourceOperationID: operation.ID}, p, f.d)
 	if err != nil || eligible {
 		t.Fatal("non-producing plan gained qualification", err)
 	}
-	if _, err = f.s.RecordSQLiteDeploymentQualification(t.Context(), operation.ID, f.receipt.DatabaseID, sqliteRootFreshObservation(f)); err == nil {
+	if _, err = f.s.RecordSQLiteDeploymentQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: operation.ID, SourceOperationID: operation.ID}, f.receipt.DatabaseID, sqliteRootFreshObservation(f)); err == nil {
 		t.Fatal("non-producing plan wrote a qualification")
 	}
 }

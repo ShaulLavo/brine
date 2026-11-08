@@ -164,6 +164,10 @@ func (s *Store) CommitRelease(ctx context.Context, app string, r Release) error 
 		if !bytes.Equal(raw, old) {
 			return ErrConflict
 		}
+		if err := sqliteQualifiedResolverCommit(ctx, tx, r, p, d, true); err != nil {
+			return err
+		}
+
 		if err := verifyUDPCommit(ctx, tx, r.ID, p, true); err != nil {
 			return err
 		}
@@ -172,6 +176,10 @@ func (s *Store) CommitRelease(ctx context.Context, app string, r Release) error 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	if err := sqliteQualifiedResolverCommit(ctx, tx, r, p, d, false); err != nil {
+		return err
+	}
+
 	if p.Managed != nil {
 		if err := admitManagedRelease(ctx, tx, p, r); err != nil {
 			return err
@@ -194,6 +202,15 @@ func persistRelease(ctx context.Context, tx *sql.Tx, app string, r Release, raw 
 	if _, err := tx.ExecContext(ctx, "INSERT INTO releases VALUES(?,?,?,?,?,?)", app, r.ID, r.PlanID, raw, digest(raw), timestamp()); err != nil {
 		return err
 	}
+	stored, err := readRelease(ctx, tx, app, r.ID)
+	if err != nil {
+		return err
+	}
+	_, encoded, err := normalizeRelease(stored)
+	if err != nil || !bytes.Equal(encoded, raw) {
+		return errors.Join(ErrConflict, err)
+	}
+
 	if _, err := tx.ExecContext(ctx, `INSERT INTO release_heads(app,current_id,previous_id,incarnation_id) VALUES(?,?,NULL,?) ON CONFLICT(app) DO UPDATE SET previous_id=current_id,current_id=excluded.current_id`, app, r.ID, r.PlanID); err != nil {
 		return err
 	}

@@ -392,7 +392,7 @@ func prepareRemovalReplicas(t *testing.T, sources []*sqlitePrepRig, facts DataFa
 		planned.DataCredentials = append(planned.DataCredentials, data.CredentialEvidence{BindingID: record.BindingID, EpochID: record.EpochID, Destination: record.Destination, Reference: record.CredentialRef, Version: record.Version, PolicyHash: record.PolicyHash, ReceivedAt: record.ReceivedAt, ExpiresAt: record.ExpiresAt})
 		planned.DataMounts = append(planned.DataMounts, data.Mount{Database: source.database, HostPath: source.path("-dir"), ContainerPath: source.database.MountPath, BindingID: source.database.ReplicaBindingID})
 	}
-	if err := preparation.PreparePersistent(t.Context(), "fixture", planned, d); err != nil {
+	if err := preparation.PreparePersistent(t.Context(), persistentHostExecution(t, preparation.State, &planned, d, "fixture"), planned, d); err != nil {
 		t.Fatal("prepare genuine replicas", err)
 	}
 	for _, source := range sources {

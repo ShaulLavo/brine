@@ -86,7 +86,6 @@ type execution struct {
 	recoveryRollback                        map[string]bool
 	writerStartOwners                       []string
 	nextRelease                             *Release
-	replicaOperation                        string
 	resumeReplicaOnly                       bool
 }
 
@@ -124,148 +123,31 @@ func (e *Executor) run(ctx context.Context, opID string, p plan.Plan, d policy.D
 		x.writerStartOwners = recovery.execution.writerStartOwners
 		x.udpPreparationIntent = recovery.execution.udpPreparationIntent
 	}
-	preflight := func(ctx context.Context) error {
-		if d.Health.StartupDeadlineSeconds < 1 || d.Health.StartupDeadlineSeconds > spec.MaxStartupDeadlineSeconds {
-			return errors.New("unvalidated health deadline")
-		}
-		if opID == "" || p.Image.ManifestDigest.Status != target.KnownStatus || p.Image.ManifestDigest.Value == nil || !desiredMatches(p, d) || (p.Kind != plan.Create && p.Kind != plan.Update && p.Kind != plan.NoOp) || len(p.Conflicts) != 0 {
-			return errors.New("unverified input")
-		}
-		if e.Facts == nil || e.Releases == nil {
-			return errors.New("preflight adapters required")
-		}
-		var err error
-		x.facts, err = e.Facts.Read(ctx)
-		if err != nil {
-			return &Error{Step: "preflight", Code: "inventory_failed", Cause: err}
-		}
-		rebuiltInput, _, rebuildErr := plan.RebuildInput(x.facts.Input, p, x.udpFamily())
-		if rebuildErr != nil {
-			return rebuildErr
-		}
-		var fresh plan.Plan
-		if p.Lifecycle != "" {
-			fresh, err = plan.BuildLifecycle(rebuiltInput, p.Lifecycle)
-		} else {
-			fresh, err = plan.Build(rebuiltInput)
-		}
-		if err != nil {
-			return err
-		}
-		original, err := p.CanonicalBytes()
-		if err != nil {
-			return err
-		}
-		rebuilt, err := fresh.CanonicalBytes()
-		if err != nil || !bytes.Equal(original, rebuilt) {
-			return errors.Join(errors.New("plan drift"), err, ops.RecordPlanDrift(ctx, e.Journal, opID, p, fresh))
-		}
-		x.previous, x.hasPrevious, err = e.Releases.CurrentRelease(ctx, p.App)
-		if err != nil {
-			return err
-		}
-		if (p.Kind == plan.Create && x.hasPrevious) || (p.Kind != plan.Create && !x.hasPrevious) {
-			return errors.New("release drift")
-		}
-		if x.hasPrevious {
-			if e.Plans == nil {
-				return errors.New("previous plan required")
-			}
-			previousPlan, previousDesired, err := e.Plans.LoadPlan(ctx, x.previous.PlanID)
-			if err != nil {
-				return err
-			}
-			if previousDesired.Health.StartupDeadlineSeconds < 1 || previousDesired.Health.StartupDeadlineSeconds > spec.MaxStartupDeadlineSeconds || previousPlan.Hash != x.previous.PlanID || !desiredMatches(previousPlan, previousDesired) {
-				return errors.New("previous input drift")
-			}
-			x.previousDesired = previousDesired
-			found := false
-			for _, r := range x.facts.Input.State.Releases {
-				if r.App == p.App {
-					found = r.ID == x.previous.ID && reflect.DeepEqual(r.Desired, previousDesired) && reflect.DeepEqual(r.Image, x.previous.Image) && r.HostPort == x.previous.HostPort && reflect.DeepEqual(r.Secrets, x.previous.Secrets) && reflect.DeepEqual(r.Units, x.previous.Units) && r.CaddyFile == x.previous.CaddyFile
-				}
-			}
-			if !found {
-				return errors.New("release store disagrees with facts")
-			}
-		}
-		if p.UDP != nil && (e.UDPChecks == nil || e.UDPReservations == nil) {
-			return errors.New("UDP adapters required")
-		}
-		if p.Kind == plan.NoOp {
-			return nil
-		}
-		if p.Lifecycle == plan.ReviseReplica {
-			if e.PersistentData == nil {
-				return errors.New("replica preparation adapter required")
-			}
-			return nil
-		}
-		if p.Lifecycle != "" {
-			if e.Podman == nil || e.Systemd == nil || p.Lifecycle != plan.StopApp && e.Health == nil {
-				return errors.New("lifecycle adapters required")
-			}
-			x.service, err = systemd.ParseUnit(p.App + ".service")
-			return err
-		}
-		if e.Podman == nil || e.Systemd == nil || e.Units == nil || e.Routes == nil || e.Health == nil {
-			return errors.New("effect adapters required")
-		}
-		x.service, err = systemd.ParseUnit(p.App + ".service")
-		if err != nil {
-			return err
-		}
-		cfg := x.facts.Input.Snapshot.CaddyConfig
-		if cfg.Status == target.Absent {
-			if x.facts.Routing.Generation != 0 || len(x.facts.Routing.Files) != 0 {
-				return errors.New("routing facts drift")
-			}
-		} else if cfg.Status != target.KnownStatus || cfg.Value == nil || cfg.Value.Generation != x.facts.Routing.Generation {
-			return errors.New("routing facts required")
-		}
-		expected := map[string]string{}
-		if cfg.Value != nil {
-			for _, f := range cfg.Value.Files {
-				expected[f.Name] = f.Hash
-			}
-		}
-		if !reflect.DeepEqual(expected, x.facts.Routing.Files) {
-			return errors.New("routing facts drift")
-		}
-		return nil
-	}
 	var err error
 	if recovery == nil {
-		err = x.step(ctx, "preflight", Preflight, "drift", preflight)
+		err = x.step(ctx, "preflight", Preflight, "drift", x.deploymentPreflight)
 	} else {
 		x.state = recovery.operation.State
 		preflightCtx, preflightCancel := context.WithTimeout(ctx, e.effectTimeout())
-		err = preflight(preflightCtx)
+		err = x.deploymentPreflight(preflightCtx)
 		if preflightCtx.Err() != nil {
 			err = errors.Join(err, preflightCtx.Err())
 		}
 		preflightCancel()
-		if err == nil && !recovery.completed["preflight"] {
-			err = x.event(ctx, "preflight", "completed", "")
-			if err == nil {
-				recovery.completed["preflight"] = true
-			}
-		}
+		err = x.completeRecoveryPreflight(ctx, recovery, err)
+
 		x.quiesced, x.installed, x.started = recovery.execution.quiesced, recovery.execution.installed, recovery.execution.started
 		x.unit = recovery.execution.unit
 		x.writerStartOwners = recovery.execution.writerStartOwners
-		x.replicaOperation = recovery.execution.replicaOperation
 		x.resumeReplicaOnly = recovery.execution.resumeReplicaOnly
 	}
-	if err != nil {
-		if recovery != nil {
-			if p.UDP != nil && x.udpPreparationIntent && !x.quiesced && !x.installed {
-				return x.fail(ctx, err)
-			}
-			return recovery.execution.terminal(ctx, RecoveryRequired, &Error{Step: "preflight", Code: "interrupted", Cause: err})
-		}
+	if err != nil && (recovery == nil || p.UDP != nil && x.udpPreparationIntent && !x.quiesced && !x.installed) {
 		return x.fail(ctx, err)
 	}
+	if err != nil {
+		return recovery.execution.terminal(ctx, RecoveryRequired, &Error{Step: "preflight", Code: "interrupted", Cause: err})
+	}
+
 	if p.Kind == plan.NoOp {
 		return x.terminal(ctx, Succeeded, nil)
 	}
@@ -299,22 +181,7 @@ func (e *Executor) run(ctx context.Context, opID string, p plan.Plan, d policy.D
 			}
 			return nil
 		}},
-		{"ensure_secrets", Preparing, "secret_missing", func(ctx context.Context) error {
-			for _, s := range p.Secrets {
-				name, err := podman.ParseName(s.VersionName)
-				if err != nil {
-					return err
-				}
-				exists, err := e.Podman.SecretExists(ctx, name)
-				if err != nil {
-					return err
-				}
-				if !exists {
-					return errors.New("bound secret version missing")
-				}
-			}
-			return nil
-		}},
+		{"ensure_secrets", Preparing, "secret_missing", x.ensureDeploymentSecrets},
 		{"prepare_data", Preparing, "writer_permit_refused", x.preparePersistent},
 		{"prepare_udp", Preparing, "udp_reservation_failed", x.prepareUDP},
 		{"stage_unit", Preparing, "unit_invalid", func(ctx context.Context) error {
@@ -360,37 +227,7 @@ func (e *Executor) run(ctx context.Context, opID string, p plan.Plan, d policy.D
 			return nil
 		}},
 		{"check_routed", Checking, "health_failed", func(ctx context.Context) error { return x.check(ctx, d, p.HostPort, true) }},
-		{"commit", Committing, "commit_failed", func(ctx context.Context) error {
-			units := []target.Unit{}
-			for _, old := range x.previous.Units {
-				if old.Name != x.unit.Name() {
-					units = append(units, old)
-				}
-			}
-			units = append(units, target.Unit{Name: x.unit.Name(), Hash: x.unit.Hash()})
-			slices.SortFunc(units, func(a, b target.Unit) int { return strings.Compare(a.Name, b.Name) })
-			release := Release{ID: opID, PlanID: p.Hash, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: units, CaddyFile: target.CaddyFile{Name: p.App + ".caddy", Hash: x.route.Files[p.App+".caddy"]}, CaddyGeneration: x.route.Generation}
-			x.nextRelease = &release
-			err := e.Releases.CommitRelease(ctx, p.App, release)
-			if err == nil {
-				return nil
-			}
-			if isUnknown(err) {
-				return err
-			}
-			// A commit error is not proof that the transaction did not commit.
-			current, exists, readErr := e.Releases.CurrentRelease(ctx, p.App)
-			if readErr != nil {
-				return &Error{Step: "commit", Code: "interrupted", Cause: errors.Join(err, readErr)}
-			}
-			if exists && reflect.DeepEqual(current, release) {
-				return nil
-			}
-			if exists != x.hasPrevious || (exists && !reflect.DeepEqual(current, x.previous)) {
-				return &Error{Step: "commit", Code: "interrupted", Cause: err}
-			}
-			return err
-		}},
+		{"commit", Committing, "commit_failed", x.commitDeployment},
 	}
 	for _, s := range steps {
 		if s.name == "prepare_udp" && !udpPreparationNeeded(p) || s.name == "check_udp" && (p.UDP == nil || p.UDP.Next == nil) || s.name == "check_udp_retired" && (p.UDP == nil || p.UDP.Retire == nil) {
@@ -706,4 +543,188 @@ func (e *Executor) effectTimeout() time.Duration {
 		return time.Minute
 	}
 	return e.EffectTimeout
+}
+
+func (x *execution) deploymentPreflight(ctx context.Context) error {
+	e, p, d, opID := x.executor, x.plan, x.desired, x.id
+
+	if d.Health.StartupDeadlineSeconds < 1 || d.Health.StartupDeadlineSeconds > spec.MaxStartupDeadlineSeconds {
+		return errors.New("unvalidated health deadline")
+	}
+	if opID == "" || p.Image.ManifestDigest.Status != target.KnownStatus || p.Image.ManifestDigest.Value == nil || !desiredMatches(p, d) || (p.Kind != plan.Create && p.Kind != plan.Update && p.Kind != plan.NoOp) || len(p.Conflicts) != 0 {
+		return errors.New("unverified input")
+	}
+	if e.Facts == nil || e.Releases == nil {
+		return errors.New("preflight adapters required")
+	}
+	var err error
+	x.facts, err = e.Facts.Read(ctx)
+	if err != nil {
+		return &Error{Step: "preflight", Code: "inventory_failed", Cause: err}
+	}
+	rebuiltInput, _, rebuildErr := plan.RebuildInput(x.facts.Input, p, x.udpFamily())
+	if rebuildErr != nil {
+		return rebuildErr
+	}
+	var fresh plan.Plan
+	if p.Lifecycle != "" {
+		fresh, err = plan.BuildLifecycle(rebuiltInput, p.Lifecycle)
+	} else {
+		fresh, err = plan.Build(rebuiltInput)
+	}
+	if err != nil {
+		return err
+	}
+	original, err := p.CanonicalBytes()
+	if err != nil {
+		return err
+	}
+	rebuilt, err := fresh.CanonicalBytes()
+	if err != nil || !bytes.Equal(original, rebuilt) {
+		return errors.Join(errors.New("plan drift"), err, ops.RecordPlanDrift(ctx, e.Journal, opID, p, fresh))
+	}
+	x.previous, x.hasPrevious, err = e.Releases.CurrentRelease(ctx, p.App)
+	if err != nil {
+		return err
+	}
+	if (p.Kind == plan.Create && x.hasPrevious) || (p.Kind != plan.Create && !x.hasPrevious) {
+		return errors.New("release drift")
+	}
+	if x.hasPrevious {
+		if e.Plans == nil {
+			return errors.New("previous plan required")
+		}
+		previousPlan, previousDesired, err := e.Plans.LoadPlan(ctx, x.previous.PlanID)
+		if err != nil {
+			return err
+		}
+		if previousDesired.Health.StartupDeadlineSeconds < 1 || previousDesired.Health.StartupDeadlineSeconds > spec.MaxStartupDeadlineSeconds || previousPlan.Hash != x.previous.PlanID || !desiredMatches(previousPlan, previousDesired) {
+			return errors.New("previous input drift")
+		}
+		x.previousDesired = previousDesired
+		found := x.previousReleaseObserved(previousDesired)
+		if !found {
+			return errors.New("release store disagrees with facts")
+		}
+	}
+	if p.UDP != nil && (e.UDPChecks == nil || e.UDPReservations == nil) {
+		return errors.New("UDP adapters required")
+	}
+	if p.Kind == plan.NoOp {
+		return nil
+	}
+	if p.Lifecycle == plan.ReviseReplica {
+		if e.PersistentData == nil {
+			return errors.New("replica preparation adapter required")
+		}
+		return nil
+	}
+	if p.Lifecycle != "" {
+		if e.Podman == nil || e.Systemd == nil || p.Lifecycle != plan.StopApp && e.Health == nil {
+			return errors.New("lifecycle adapters required")
+		}
+		x.service, err = systemd.ParseUnit(p.App + ".service")
+		return err
+	}
+	if e.Podman == nil || e.Systemd == nil || e.Units == nil || e.Routes == nil || e.Health == nil {
+		return errors.New("effect adapters required")
+	}
+	x.service, err = systemd.ParseUnit(p.App + ".service")
+	if err != nil {
+		return err
+	}
+	cfg := x.facts.Input.Snapshot.CaddyConfig
+	if cfg.Status == target.Absent {
+		if x.facts.Routing.Generation != 0 || len(x.facts.Routing.Files) != 0 {
+			return errors.New("routing facts drift")
+		}
+	} else if cfg.Status != target.KnownStatus || cfg.Value == nil || cfg.Value.Generation != x.facts.Routing.Generation {
+		return errors.New("routing facts required")
+	}
+	expected := map[string]string{}
+	if cfg.Value != nil {
+		for _, f := range cfg.Value.Files {
+			expected[f.Name] = f.Hash
+		}
+	}
+	if !reflect.DeepEqual(expected, x.facts.Routing.Files) {
+		return errors.New("routing facts drift")
+	}
+	return nil
+}
+
+func (x *execution) ensureDeploymentSecrets(ctx context.Context) error {
+	e, p := x.executor, x.plan
+
+	for _, s := range p.Secrets {
+		name, err := podman.ParseName(s.VersionName)
+		if err != nil {
+			return err
+		}
+		exists, err := e.Podman.SecretExists(ctx, name)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return errors.New("bound secret version missing")
+		}
+	}
+	return nil
+
+}
+
+func (x *execution) commitDeployment(ctx context.Context) error {
+	e, p, opID := x.executor, x.plan, x.id
+
+	units := []target.Unit{}
+	for _, old := range x.previous.Units {
+		if old.Name != x.unit.Name() {
+			units = append(units, old)
+		}
+	}
+	units = append(units, target.Unit{Name: x.unit.Name(), Hash: x.unit.Hash()})
+	slices.SortFunc(units, func(a, b target.Unit) int { return strings.Compare(a.Name, b.Name) })
+	release := Release{ID: opID, PlanID: p.Hash, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: units, CaddyFile: target.CaddyFile{Name: p.App + ".caddy", Hash: x.route.Files[p.App+".caddy"]}, CaddyGeneration: x.route.Generation}
+	x.nextRelease = &release
+	err := e.Releases.CommitRelease(ctx, p.App, release)
+	if err == nil {
+		return nil
+	}
+	if isUnknown(err) {
+		return err
+	}
+	// A commit error is not proof that the transaction did not commit.
+	current, exists, readErr := e.Releases.CurrentRelease(ctx, p.App)
+	if readErr != nil {
+		return &Error{Step: "commit", Code: "interrupted", Cause: errors.Join(err, readErr)}
+	}
+	if exists && reflect.DeepEqual(current, release) {
+		return nil
+	}
+	if exists != x.hasPrevious || (exists && !reflect.DeepEqual(current, x.previous)) {
+		return &Error{Step: "commit", Code: "interrupted", Cause: err}
+	}
+	return err
+
+}
+
+func (x *execution) completeRecoveryPreflight(ctx context.Context, r *Recovery, err error) error {
+	if err != nil || r.completed["preflight"] {
+		return err
+	}
+	if err = x.event(ctx, "preflight", "completed", ""); err != nil {
+		return err
+	}
+	r.completed["preflight"] = true
+	return nil
+}
+
+func (x *execution) previousReleaseObserved(desired policy.Desired) bool {
+	found := false
+	for _, r := range x.facts.Input.State.Releases {
+		if r.App == x.plan.App {
+			found = r.ID == x.previous.ID && reflect.DeepEqual(r.Desired, desired) && reflect.DeepEqual(r.Image, x.previous.Image) && r.HostPort == x.previous.HostPort && reflect.DeepEqual(r.Secrets, x.previous.Secrets) && reflect.DeepEqual(r.Units, x.previous.Units) && r.CaddyFile == x.previous.CaddyFile
+		}
+	}
+	return found
 }

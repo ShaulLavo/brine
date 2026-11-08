@@ -160,7 +160,7 @@ func newSQLitePrepRig(t *testing.T, accepts []string, marker string) *sqlitePrep
 	permits := replicapermits.StorePermits{State: r.state, Configs: replication.DiskConfigs{}}
 	preparation := DataPreparation{Runner: &preparationPullRunner{}, ProbeRoot: facts.ProbeRoot, ProbeMapping: facts.ProbeMapping, State: r.state, StateRoot: r.root, Home: home, Permits: permits, Publisher: replication.ArtifactPublisher{StateRoot: r.root, UnitRoot: filepath.Join(home, ".config/systemd/user")}, Services: &preparedServices{}, Units: manager}
 	planned := plan.Plan{DataCredentials: []data.CredentialEvidence{{BindingID: record.BindingID, EpochID: record.EpochID, Destination: record.Destination, Reference: record.CredentialRef, Version: record.Version, PolicyHash: record.PolicyHash, ReceivedAt: record.ReceivedAt, ExpiresAt: record.ExpiresAt}}, DataMounts: []data.Mount{{Database: r.database, HostPath: r.path("-dir"), ContainerPath: r.database.MountPath, BindingID: r.database.ReplicaBindingID}}}
-	if err = preparation.PreparePersistent(ctx, "fixture", planned, desired); err != nil {
+	if err = preparation.PreparePersistent(ctx, persistentHostExecution(t, preparation.State, &planned, desired, "fixture"), planned, desired); err != nil {
 		t.Fatal("replica commit", err)
 	}
 	permit, err := r.state.ReadReplicaPermit(ctx, r.database.DatabaseID)

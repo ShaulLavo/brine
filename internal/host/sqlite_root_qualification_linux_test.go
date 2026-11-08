@@ -104,7 +104,7 @@ func testSQLiteRootConnectedAllocation(t *testing.T, required bool) {
 			t.Error(err)
 		}
 	}()
-	if err = p.PreparePersistent(t.Context(), operation, plan, desired); err != nil {
+	if err = p.PreparePersistent(t.Context(), data.PersistentExecution{ExecutingOperationID: operation, SourceOperationID: operation}, plan, desired); err != nil {
 		t.Fatal(err)
 	}
 	database := plan.DataAllocations[0].Database
@@ -128,7 +128,7 @@ func testSQLiteRootConnectedAllocation(t *testing.T, required bool) {
 	if qualification.Origin != "allocation" || qualification.Observation.RootKey.Validate() != nil || qualification.Observation.DirectoryKey.Validate() != nil || !data.ValidSQLiteBootID(qualification.Observation.BootID) {
 		t.Fatal("invalid connected observation")
 	}
-	if err = p.PreparePersistent(t.Context(), operation, plan, desired); err != nil {
+	if err = p.PreparePersistent(t.Context(), data.PersistentExecution{ExecutingOperationID: operation, SourceOperationID: operation}, plan, desired); err != nil {
 		t.Fatal("lost-result readback", err)
 	}
 	if runner.pulls != 1 || runner.mappings != 1 {
@@ -233,7 +233,7 @@ func TestSQLiteRootQualificationConnectedDeploymentBaseline(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	if err = f.preparation.PreparePersistent(t.Context(), operation, p, f.desired); err != nil {
+	if err = f.preparation.PreparePersistent(t.Context(), data.PersistentExecution{ExecutingOperationID: operation, SourceOperationID: operation}, p, f.desired); err != nil {
 		t.Fatal(err)
 	}
 	database := p.DataMounts[0].Database
@@ -260,7 +260,7 @@ func TestSQLiteRootQualificationConnectedDeploymentBaseline(t *testing.T) {
 	if _, err = f.preparation.State.ReadSQLiteAllocationQualification(t.Context(), database.DatabaseID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("new baseline backfilled original allocation", err)
 	}
-	if err = f.preparation.PreparePersistent(t.Context(), operation, p, f.desired); err != nil {
+	if err = f.preparation.PreparePersistent(t.Context(), data.PersistentExecution{ExecutingOperationID: operation, SourceOperationID: operation}, p, f.desired); err != nil {
 		t.Fatal(err)
 	}
 	if runner.mappings != 1 {

@@ -3,6 +3,8 @@ package apply
 import (
 	"context"
 
+	"github.com/ShaulLavo/brine/internal/data"
+
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
 )
@@ -51,8 +53,8 @@ func (x *execution) clearWriterStart(ctx context.Context) error {
 // complete artifact/binding/activation outcome. A running process is neither a
 // complete preparation proof nor evidence of remote durability.
 type PersistentData interface {
-	PreparePersistent(context.Context, string, plan.Plan, policy.Desired) error
-	PersistentPrepared(context.Context, string, plan.Plan, policy.Desired) (bool, error)
+	PreparePersistent(context.Context, data.PersistentExecution, plan.Plan, policy.Desired) error
+	PersistentPrepared(context.Context, data.PersistentExecution, plan.Plan, policy.Desired) (bool, error)
 }
 
 func (x *execution) preparePersistent(ctx context.Context) error {
@@ -62,10 +64,7 @@ func (x *execution) preparePersistent(ctx context.Context) error {
 	if x.executor.PersistentData == nil {
 		return &Error{Step: "prepare_data", Code: "writer_permit_refused"}
 	}
-	operation := x.id
-	if x.replicaOperation != "" {
-		operation = x.replicaOperation
-	}
+	operation := x.persistentExecution()
 	if x.resumeReplicaOnly {
 		cursor, ok := x.executor.PersistentData.(ReplicaRevisionRecovery)
 		if !ok {
@@ -82,4 +81,12 @@ func (x *execution) preparePersistent(ctx context.Context) error {
 		return &Error{Step: "prepare_data", Code: "interrupted", Cause: err}
 	}
 	return nil
+}
+
+func (x *execution) persistentExecution() data.PersistentExecution {
+	source := x.id
+	if len(x.writerStartOwners) != 0 {
+		source = x.writerStartOwners[len(x.writerStartOwners)-1]
+	}
+	return data.PersistentExecution{ExecutingOperationID: x.id, SourceOperationID: source}
 }

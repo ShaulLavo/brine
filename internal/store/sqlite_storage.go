@@ -53,6 +53,10 @@ func (s *Store) readSQLiteStorageHistory(ctx context.Context, q dataQuerier, dat
 	if qualification.App != app || qualification.PlanID != release.PlanID || qualification.Origin != "release_baseline" {
 		return history, ErrConflict
 	}
+	if err = sqliteReleasedQualification(ctx, q, release, qualification); err != nil {
+		return history, err
+	}
+
 	history, err = s.sqliteStorageHistoryRecords(ctx, q, database, qualification, release)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
 		return data.SQLiteStorageHistory{}, &IntegrityError{}

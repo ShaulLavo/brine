@@ -14,7 +14,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/store"
 )
 
-func (p DataPreparation) prepareAllocation(ctx context.Context, operation string, planned plan.Plan, desired policy.Desired) (err error) {
+func (p DataPreparation) prepareAllocation(ctx context.Context, execution data.PersistentExecution, planned plan.Plan, desired policy.Desired) (err error) {
 	if err = validateSQLiteAllocationPreparation(p, planned, desired); err != nil {
 		return err
 	}
@@ -27,17 +27,21 @@ func (p DataPreparation) prepareAllocation(ctx context.Context, operation string
 			return data.ErrInvalid
 		}
 	}
-	qualified, err := p.sqliteQualificationEnabled(ctx, operation, planned, desired)
-	if err != nil {
-		return err
-	}
-	recorded, err := p.sqliteRecordedAllocation(ctx, operation, planned, desired)
+	recorded, err := p.sqliteRecordedAllocation(ctx, execution.ExecutingOperationID, planned, desired)
 	if err != nil {
 		return err
 	}
 	if recorded {
 		return p.State.RegisterSchemaDefinitions(ctx, planned.DataAllocations[0].Database.IncarnationID, desired.SchemaDefinitions)
 	}
+	if execution.ExecutingOperationID != execution.SourceOperationID {
+		return data.ErrInvalid
+	}
+	qualified, err := p.sqliteQualificationEnabled(ctx, execution, planned, desired)
+	if err != nil {
+		return err
+	}
+
 	pull, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	_, err = p.Runner.Run(pull, "podman", "pull", data.MappingProbeImage)
 	cancel()
@@ -60,7 +64,7 @@ func (p DataPreparation) prepareAllocation(ctx context.Context, operation string
 		}
 	}
 	for i, proposal := range planned.DataAllocations {
-		if err = p.prepareSQLiteAllocation(ctx, operation, planned, desired.PolicyHash, desired.Databases[i], proposal, desired.BackupDestinations, probes[proposal.Database.Root]); err != nil {
+		if err = p.prepareSQLiteAllocation(ctx, execution, planned, desired.PolicyHash, desired.Databases[i], proposal, desired.BackupDestinations, probes[proposal.Database.Root]); err != nil {
 			return err
 		}
 	}
@@ -94,7 +98,7 @@ func sqliteAllocationContainsScope(planned plan.Plan, scope store.CredentialScop
 	}
 	return false
 }
-func (p DataPreparation) prepareSQLiteAllocation(ctx context.Context, operation string, planned plan.Plan, policyHash string, declaration data.SQLiteDatabase, proposal data.AllocationProposal, destinations []data.Destination, probe *sqliteRootProbe) (err error) {
+func (p DataPreparation) prepareSQLiteAllocation(ctx context.Context, execution data.PersistentExecution, planned plan.Plan, policyHash string, declaration data.SQLiteDatabase, proposal data.AllocationProposal, destinations []data.Destination, probe *sqliteRootProbe) (err error) {
 	if probe == nil {
 		return data.ErrInvalid
 	}
@@ -134,7 +138,7 @@ func (p DataPreparation) prepareSQLiteAllocation(ctx context.Context, operation 
 	}
 	receipt.RootProof = &probe.root
 	receipt.MappingProof = &probe.mapping
-	return p.recordSQLiteAllocation(ctx, operation, probe, directory, receipt)
+	return p.recordSQLiteAllocation(ctx, execution, probe, directory, receipt)
 }
 func (p DataPreparation) verifySQLiteUntouchedAllocation(ctx context.Context, b data.SQLiteDatabaseBinding) error {
 	receipt, err := p.State.ReadAllocation(ctx, b.DatabaseID)
@@ -239,15 +243,15 @@ func rootMatchesPreparation(root data.RootEvidence, planned []data.RootEvidence)
 
 // A deploy remeasures mapping only after approval. Inventory reuses immutable
 // preparation evidence without creating probe files or invoking containers.
-func (p DataPreparation) verifyApprovedMapping(ctx context.Context, operation string, planned plan.Plan, desired policy.Desired) (probes map[data.PersistentRoot]*sqliteRootProbe, err error) {
+func (p DataPreparation) verifyApprovedMapping(ctx context.Context, execution data.PersistentExecution, planned plan.Plan, desired policy.Desired) (probes map[data.PersistentRoot]*sqliteRootProbe, err error) {
 	if p.Runner == nil || desired.Runtime == nil {
 		return nil, data.ErrInvalid
 	}
-	qualified, err := p.sqliteQualificationEnabled(ctx, operation, planned, desired)
+	qualified, err := p.sqliteQualificationEnabled(ctx, execution, planned, desired)
 	if err != nil {
 		return nil, err
 	}
-	recorded, err := p.sqliteRecordedDeployment(ctx, operation, planned, desired)
+	recorded, err := p.sqliteRecordedDeployment(ctx, execution.ExecutingOperationID, planned, desired)
 	if err != nil {
 		return nil, err
 	}

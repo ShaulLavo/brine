@@ -64,10 +64,7 @@ func (x *execution) reconcileUnknown(ctx context.Context, step string) resolutio
 		if x.executor.PersistentData == nil || x.desired.Stateless() {
 			return unresolved
 		}
-		operation := x.id
-		if x.replicaOperation != "" {
-			operation = x.replicaOperation
-		}
+		operation := x.persistentExecution()
 		prepared, err := x.executor.PersistentData.PersistentPrepared(ctx, operation, x.plan, x.desired)
 		if err == nil && prepared && ctx.Err() == nil {
 			return applied
@@ -100,38 +97,9 @@ func (x *execution) reconcileUnknown(ctx context.Context, step string) resolutio
 			_, _ = x.executor.Facts.Read(ctx)
 		}
 	case "retire_app":
-		if store, ok := x.executor.Releases.(RetirementStore); ok && x.plan.Removal != nil {
-			retired, err := store.AppRetired(ctx, x.id, x.plan.App, x.plan.Removal.ReleaseID)
-			if err == nil && retired {
-				result = applied
-				if x.plan.UDP != nil && x.udpResolution(ctx, "retire_app") != applied {
-					result = unresolved
-				}
-			}
-		}
+		result = x.reconcileRetirement(ctx)
 	case "start_unit", "rollback_start":
-		if writer == writerStopped {
-			result = notApplied
-			break
-		}
-		if writer != writerRunning {
-			break
-		}
-		desired, port := x.desired, x.plan.HostPort
-		if step == "rollback_start" {
-			desired, port = x.previousDesired, x.previous.HostPort
-		}
-		if x.executor.Health != nil && x.check(ctx, desired, port, false) == nil {
-			// Health cannot fence a manager job queued while the probe was in flight.
-			settledCtx, settledCancel := context.WithTimeout(ctx, x.executor.effectTimeout())
-			settled := x.waitWriter(settledCtx)
-			settledCancel()
-			if settled == writerRunning {
-				result = applied
-			} else if settled == writerStopped {
-				result = notApplied
-			}
-		}
+		result = x.reconcileStartedWriter(ctx, step, writer)
 	case "quiesce_old", "rollback_quiesce", "stop_unit":
 		if writer == writerStopped {
 			result = applied
@@ -178,21 +146,7 @@ func (x *execution) reconcileUnknown(ctx context.Context, step string) resolutio
 			result = notApplied
 		}
 	case "commit":
-		if x.nextRelease == nil || x.executor.Releases == nil {
-			break
-		}
-		current, exists, err := x.executor.Releases.CurrentRelease(ctx, x.plan.App)
-		if err != nil {
-			break
-		}
-		if exists && reflect.DeepEqual(current, *x.nextRelease) {
-			result = applied
-			if x.plan.UDP != nil && x.udpResolution(ctx, "commit") != applied {
-				result = unresolved
-			}
-		} else if exists == x.hasPrevious && (!exists || reflect.DeepEqual(current, x.previous)) {
-			result = notApplied
-		}
+		result = x.reconcileReleaseCommit(ctx)
 		// Staging and systemd/Caddy reloads have no authoritative read-back in these
 		// adapter contracts. Unit/container health cannot prove those effects. Leave
 		// them unknown; P03-07 must inspect the relevant staged/loaded generation.
@@ -291,4 +245,67 @@ func (x *execution) waitWriter(ctx context.Context) writerState {
 		case <-timer.C:
 		}
 	}
+}
+
+func (x *execution) reconcileRetirement(ctx context.Context) resolution {
+	store, ok := x.executor.Releases.(RetirementStore)
+	if !ok || x.plan.Removal == nil {
+		return unresolved
+	}
+	retired, err := store.AppRetired(ctx, x.id, x.plan.App, x.plan.Removal.ReleaseID)
+	if err != nil || !retired {
+		return unresolved
+	}
+	if x.plan.UDP != nil && x.udpResolution(ctx, "retire_app") != applied {
+		return unresolved
+	}
+	return applied
+}
+
+func (x *execution) reconcileStartedWriter(ctx context.Context, step string, writer writerState) resolution {
+	var result resolution
+
+	if writer == writerStopped {
+		return notApplied
+	}
+	if writer != writerRunning {
+		return unresolved
+	}
+	desired, port := x.desired, x.plan.HostPort
+	if step == "rollback_start" {
+		desired, port = x.previousDesired, x.previous.HostPort
+	}
+	if x.executor.Health != nil && x.check(ctx, desired, port, false) == nil {
+		// Health cannot fence a manager job queued while the probe was in flight.
+		settledCtx, settledCancel := context.WithTimeout(ctx, x.executor.effectTimeout())
+		settled := x.waitWriter(settledCtx)
+		settledCancel()
+		if settled == writerRunning {
+			result = applied
+		} else if settled == writerStopped {
+			result = notApplied
+		}
+	}
+	return result
+}
+
+func (x *execution) reconcileReleaseCommit(ctx context.Context) resolution {
+	var result resolution
+
+	if x.nextRelease == nil || x.executor.Releases == nil {
+		return unresolved
+	}
+	current, exists, err := x.executor.Releases.CurrentRelease(ctx, x.plan.App)
+	if err != nil {
+		return unresolved
+	}
+	if exists && reflect.DeepEqual(current, *x.nextRelease) {
+		result = applied
+		if x.plan.UDP != nil && x.udpResolution(ctx, "commit") != applied {
+			result = unresolved
+		}
+	} else if exists == x.hasPrevious && (!exists || reflect.DeepEqual(current, x.previous)) {
+		result = notApplied
+	}
+	return result
 }

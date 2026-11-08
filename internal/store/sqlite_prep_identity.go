@@ -178,6 +178,10 @@ func sqlitePreparationIdentityHistory(ctx context.Context, q dataQuerier, out sq
 	if err != nil || qualification.App != out.App || qualification.PlanID != release.PlanID {
 		return h, errors.Join(ErrConflict, err)
 	}
+	if err = sqliteReleasedQualification(ctx, q, release, qualification); err != nil {
+		return h, err
+	}
+
 	binding, err := sqliteRootBinding(ctx, q, out.DatabaseID, out.App)
 	if err != nil {
 		return h, err

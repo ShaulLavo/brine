@@ -4,6 +4,7 @@ package store
 
 import (
 	"errors"
+	"github.com/ShaulLavo/brine/internal/data"
 	"testing"
 )
 
@@ -35,7 +36,7 @@ func TestSQLiteRootQualificationRejectsDatabaseNameColumnDrift(t *testing.T) {
 func TestSQLiteRootQualificationRejectsDatabaseNameColumnDriftBeforeInsert(t *testing.T) {
 	f := newSQLiteRootStoreFixture(t)
 	sqliteRootDriftDatabaseNameColumn(t, f)
-	_, err := f.s.RecordSQLiteAllocationQualification(t.Context(), f.operation.ID, f.receipt, f.observation)
+	_, err := f.s.RecordSQLiteAllocationQualification(t.Context(), data.PersistentExecution{ExecutingOperationID: f.operation.ID, SourceOperationID: f.operation.ID}, f.receipt, f.observation)
 	var integrity *IntegrityError
 	if !errors.As(err, &integrity) {
 		t.Fatalf("qualification producer must refuse database name column/canonical drift with an integrity error, got %v", err)

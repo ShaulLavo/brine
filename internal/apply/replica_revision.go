@@ -2,7 +2,9 @@ package apply
 
 import (
 	"context"
+
 	"errors"
+	"github.com/ShaulLavo/brine/internal/data"
 	"reflect"
 
 	"github.com/ShaulLavo/brine/internal/plan"
@@ -12,8 +14,8 @@ import (
 // ReplicaRevisionRecovery inspects the replica's own durable stop/start cursor.
 // It does not authorize replay of ordinary deployment preparation.
 type ReplicaRevisionRecovery interface {
-	InspectReplicaRevision(context.Context, string, plan.Plan, policy.Desired) (bool, error)
-	ResumeReplicaRevision(context.Context, string, plan.Plan, policy.Desired) error
+	InspectReplicaRevision(context.Context, data.PersistentExecution, plan.Plan, policy.Desired) (bool, error)
+	ResumeReplicaRevision(context.Context, data.PersistentExecution, plan.Plan, policy.Desired) error
 }
 
 func (x *execution) reviseReplica(ctx context.Context, completed map[string]bool) error {
