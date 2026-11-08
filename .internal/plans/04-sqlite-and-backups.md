@@ -258,3 +258,16 @@ Their exact local checkpoints, evidence and limits are indexed in the same
 is authorized by this note. Clean source/report artifacts may remain for that
 future consumer; runtime fixtures must be removed, and worktree retirement must
 respect live shared helper processes.
+
+#### Final in-flight source disposition
+
+The recovery-execution unit completed its one source review. Parent correction
+`1177682a` fixes both reproduced pre-effect refusal findings: every database must
+pass cursor inspection, and exact retained qualification is checked before any
+cursor continuation effect. Missing dependencies of a present qualification
+cannot select the absent/legacy path. Permanent regressions pass normally and
+under race testing, with affected static checks. The bounded source remains
+local and unmerged. Full integration, CI and operational acceptance above are
+still deferred. Final retained branch/pin, limits and cleanup are recorded in
+`/work/reports/wave-20261106/audits2/brine/closeout/RESULT.md`. No successor task
+is authorized by this checkpoint.
