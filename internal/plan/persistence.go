@@ -3,6 +3,7 @@ package plan
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
@@ -96,12 +97,7 @@ func persistentDatabaseEvidence(in Input, p *Plan, add func(ConflictCode, string
 		add(PersistentRootDenied, field)
 		return
 	}
-	if !fact.Root.Admits(b.Root, in.Desired.MinimumFreeDiskBytes) {
-		add(InsufficientDisk, field+".root")
-	}
-	if in.Desired.Runtime == nil || fact.Mapping.Status != target.KnownStatus || fact.Mapping.Value == nil || !fact.Mapping.Value.Admits(*in.Desired.Runtime, fact.Root) {
-		add(DataMappingUnknown, field+".mapping")
-	}
+	persistentStorageEvidence(in, fact, field, add)
 	var destination *data.Destination
 	for i := range in.Desired.BackupDestinations {
 		if in.Desired.BackupDestinations[i].Reference == declaration.BackupDestination {
@@ -161,4 +157,44 @@ func persistentCompatibility(fact *target.PersistentDatabase, sets []data.SQLite
 		compatible = completeCompatibility(fact.Database.Name, fact.Schema, c, definitions)
 	}
 	return count == 1 && compatible
+}
+
+func persistentStorageEvidence(in Input, fact *target.PersistentDatabase, field string, add func(ConflictCode, string)) {
+	if fact.Storage == nil {
+		if !fact.Root.Admits(fact.Database.Root, in.Desired.MinimumFreeDiskBytes) {
+			add(InsufficientDisk, field+".root")
+		}
+		if in.Desired.Runtime == nil || fact.Mapping.Status != target.KnownStatus || fact.Mapping.Value == nil || !fact.Mapping.Value.Admits(*in.Desired.Runtime, fact.Root) {
+			add(DataMappingUnknown, field+".mapping")
+		}
+		return
+	}
+	if fact.ValidateSQLiteStorage() != nil || !sqliteStoragePlanScope(in, fact.Storage.History) {
+		add(UnknownFacts, field+".storage")
+		return
+	}
+	if fact.Storage.AdmitRoot(fact.Database.Root, in.Desired.MinimumFreeDiskBytes) != nil {
+		add(InsufficientDisk, field+".root")
+	}
+	if in.Desired.Runtime == nil || fact.Storage.AdmitMapping(*in.Desired.Runtime) != nil {
+		add(DataMappingUnknown, field+".mapping")
+	}
+}
+
+func sqliteStoragePlanScope(in Input, history data.SQLiteStorageHistory) bool {
+	q := history.RootQualification
+	if q.App != string(in.Desired.Name) || q.TargetSHA256 != strings.TrimPrefix(hashJSON(in.Snapshot.Identity), "sha256:") {
+		return false
+	}
+	for _, release := range in.State.Releases {
+		if release.App != q.App || release.ID != history.Placement.ReleaseID {
+			continue
+		}
+		// CurrentRelease deliberately excludes PlanID from JSON cloning. Store
+		// joins that exact plan; admission joins the immutable release ID and bytes
+		// of its desired state rather than depending on a discarded private field.
+		desired, err := release.Desired.CanonicalBytes()
+		return err == nil && q.DesiredHash == hash(desired) && q.PolicyHash == release.Desired.PolicyHash
+	}
+	return false
 }

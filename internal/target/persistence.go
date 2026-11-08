@@ -2,6 +2,7 @@ package target
 
 import (
 	"fmt"
+	"reflect"
 
 	"github.com/ShaulLavo/brine/internal/data"
 )
@@ -9,6 +10,7 @@ import (
 // PersistentDatabase is host-collected decision evidence. No client-supplied
 // declaration, inode existence or active service substitutes for these facts.
 type PersistentDatabase struct {
+	Storage     *data.SQLiteStorageView              `json:"storage,omitempty"`
 	Credentials Observation[data.CredentialEvidence] `json:"credentials"`
 	Usage       Observation[data.StorageUsage]       `json:"usage"`
 	Definitions []data.SQLiteSchemaDefinition        `json:"definitions"`
@@ -27,6 +29,9 @@ func validatePersistentData(value []PersistentDatabase) error {
 	ids := map[data.DatabaseID]bool{}
 	names := map[data.DatabaseName]bool{}
 	for _, fact := range value {
+		if err := fact.ValidateSQLiteStorage(); err != nil {
+			return err
+		}
 		b := fact.Database
 		if !data.ValidID(string(b.DatabaseID)) || !data.ValidID(string(b.IncarnationID)) || ids[b.DatabaseID] || names[b.Name] || b.DatabaseID != fact.Schema.DatabaseID {
 			return fmt.Errorf("invalid persistent database identity")
@@ -49,18 +54,44 @@ func validatePersistentData(value []PersistentDatabase) error {
 		if err = observe("retention", fact.Retention, false, nil); err != nil {
 			return err
 		}
-		switch fact.Schema.State {
-		case data.AllocatedEmpty, data.VerifiedEmpty, data.VerifiedSchema:
-			if !data.ValidMarker(fact.Schema.Marker) || !data.ValidCatalogHash(fact.Schema.CatalogSHA256) || fact.Schema.UnknownReason != "" {
-				return fmt.Errorf("invalid known schema evidence")
-			}
-		case data.Unknown:
-			if fact.Schema.Marker != "" || fact.Schema.CatalogSHA256 != "" {
-				return fmt.Errorf("invalid unknown schema evidence")
-			}
-		default:
-			return fmt.Errorf("invalid schema observation state")
+		if err := validatePersistentSchema(fact.Schema); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// ValidateSQLiteStorage preserves the optional legacy shape, but never ignores
+// malformed stronger evidence or a crossed duplicate root/mapping field.
+func (f PersistentDatabase) ValidateSQLiteStorage() error {
+	if f.Storage == nil {
+		return nil
+	}
+	v := f.Storage
+	if _, err := data.QualifySQLiteStorage(v.History, v.Current); err != nil {
+		return fmt.Errorf("invalid SQLite storage evidence: %w", err)
+	}
+	if v.History.Database != f.Database || !reflect.DeepEqual(f.Root, v.Current.Root) || f.Mapping.Status != KnownStatus || f.Mapping.Value == nil || *f.Mapping.Value != v.History.RootQualification.Observation.Mapping {
+		return fmt.Errorf("crossed SQLite storage evidence")
+	}
+	if f.Credentials.Value != nil && f.Credentials.Value.EpochID != v.History.Placement.EpochID {
+		return fmt.Errorf("crossed SQLite storage epoch")
+	}
+	return nil
+}
+
+func validatePersistentSchema(schema data.SQLiteSchemaObservation) error {
+	switch schema.State {
+	case data.AllocatedEmpty, data.VerifiedEmpty, data.VerifiedSchema:
+		if !data.ValidMarker(schema.Marker) || !data.ValidCatalogHash(schema.CatalogSHA256) || schema.UnknownReason != "" {
+			return fmt.Errorf("invalid known schema evidence")
+		}
+	case data.Unknown:
+		if schema.Marker != "" || schema.CatalogSHA256 != "" {
+			return fmt.Errorf("invalid unknown schema evidence")
+		}
+	default:
+		return fmt.Errorf("invalid schema observation state")
 	}
 	return nil
 }

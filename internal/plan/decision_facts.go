@@ -53,62 +53,11 @@ type decisionApp struct {
 func canonicalDecisionFacts(in Input) ([]byte, error) {
 	s := portAdmissionSnapshot(in)
 	minimum := in.Desired.MinimumFreeDiskBytes
-	apps := target.Observation[[]decisionApp]{Status: s.Apps.Status}
-	if s.Apps.Value != nil {
-		projected := make([]decisionApp, 0, len(*s.Apps.Value))
-		for _, app := range *s.Apps.Value {
-			a := decisionApp{Name: app.Name, AllocatedHostPort: app.AllocatedHostPort, CommittedPortReservation: app.CommittedPortReservation}
-			if app.Name == string(in.Desired.Name) {
-				if udpInvolved(in) {
-					a.UDPPublication = &app.UDPPublication
-				}
-				a.Image = &app.Image
-				a.QuadletUnits = &app.QuadletUnits
-				a.Secrets = &app.Secrets
-			}
-			projected = append(projected, a)
-		}
-		apps.Value = &projected
-	}
-	if s.PersistentData != nil && s.PersistentData.Value != nil {
-		raw, err := json.Marshal(s.PersistentData)
-		if err != nil {
-			return nil, err
-		}
-		var copy target.Observation[[]target.PersistentDatabase]
-		if err = json.Unmarshal(raw, &copy); err != nil {
-			return nil, err
-		}
-		for i := range *copy.Value {
-			f := &(*copy.Value)[i]
-			f.Root.OperatorQuota = nil                                              // Reporting only; no quota verdict is inferred.
-			f.Usage = target.Observation[data.StorageUsage]{Status: target.Unknown} // Reporting-only; never a quota admission verdict.
-			if f.Root.FreeBytes >= minimum {
-				f.Root.FreeBytes = minimum
-			}
-			if f.Root.FreeInodes > 0 {
-				f.Root.FreeInodes = 1
-			}
-			f.Root.ObservedAt = time.Time{}
-			if f.Mapping.Value != nil {
-				f.Mapping.Value.ObservedAt = time.Time{}
-			}
-			if f.Credentials.Value != nil && !f.Credentials.Value.Admits(f.Database.ReplicaBindingID, f.Credentials.Value.PolicyHash, f.Schema.ObservedAt, time.Minute) {
-				f.Credentials = target.Observation[data.CredentialEvidence]{Status: target.Unknown}
-			}
-			// The retention decision is time-sensitive, its observation timestamp is not.
-			if f.Retention.Value != nil {
-				e := f.Retention.Value
-				at, _ := time.Parse(time.RFC3339Nano, e.VerifiedAt)
-				if !e.Valid() || f.Schema.ObservedAt.Before(at) || f.Schema.ObservedAt.Sub(at) > time.Duration(e.FreshnessSeconds)*time.Second { //nolint:gosec // Valid bounds freshness to at most 30 days.
-					copy.Status = target.Unknown
-					copy.Value = nil
-					break
-				}
-			}
-			f.Schema.ObservedAt = time.Time{}
-		}
-		s.PersistentData = &copy
+	apps := persistentDecisionApps(in, s)
+	var err error
+	s.PersistentData, err = persistentDecisionData(s.PersistentData, minimum)
+	if err != nil {
+		return nil, err
 	}
 	sockets, bind := udpDecisionFacts(in)
 	return json.Marshal(decisionFacts{
@@ -172,4 +121,93 @@ func portAdmissionSnapshot(in Input) target.Snapshot {
 		s.PortOwners.Value = &owners
 	}
 	return s
+}
+
+func persistentDecisionApps(in Input, s target.Snapshot) target.Observation[[]decisionApp] {
+	apps := target.Observation[[]decisionApp]{Status: s.Apps.Status}
+	if s.Apps.Value == nil {
+		return apps
+	}
+	projected := make([]decisionApp, 0, len(*s.Apps.Value))
+	for _, app := range *s.Apps.Value {
+		projected = append(projected, persistentDecisionApp(in, app))
+	}
+	apps.Value = &projected
+	return apps
+}
+
+func persistentDecisionApp(in Input, app target.App) decisionApp {
+	a := decisionApp{Name: app.Name, AllocatedHostPort: app.AllocatedHostPort, CommittedPortReservation: app.CommittedPortReservation}
+	if app.Name != string(in.Desired.Name) {
+		return a
+	}
+	if udpInvolved(in) {
+		a.UDPPublication = &app.UDPPublication
+	}
+	a.Image = &app.Image
+	a.QuadletUnits = &app.QuadletUnits
+	a.Secrets = &app.Secrets
+	return a
+}
+
+func persistentDecisionData(facts *target.Observation[[]target.PersistentDatabase], minimum uint64) (*target.Observation[[]target.PersistentDatabase], error) {
+	if facts == nil || facts.Value == nil {
+		return facts, nil
+	}
+	raw, err := json.Marshal(facts)
+	if err != nil {
+		return nil, err
+	}
+	var copy target.Observation[[]target.PersistentDatabase]
+	if err = json.Unmarshal(raw, &copy); err != nil {
+		return nil, err
+	}
+	for i := range *copy.Value {
+		if !normalizePersistentDecision(&(*copy.Value)[i], minimum) {
+			copy.Status, copy.Value = target.Unknown, nil
+			break
+		}
+	}
+	return &copy, nil
+}
+
+func normalizePersistentDecision(f *target.PersistentDatabase, minimum uint64) bool {
+	normalizePersistentRoot(&f.Root, minimum)
+	f.Usage = target.Observation[data.StorageUsage]{Status: target.Unknown}
+	if f.Storage != nil {
+		// Only the fresh sample is reporting data. Historical bytes and reference
+		// hashes, including original capture times and capacities, remain intact.
+		normalizePersistentRoot(&f.Storage.Current.Root, minimum)
+	}
+	if f.Mapping.Value != nil && f.Storage == nil {
+		f.Mapping.Value.ObservedAt = time.Time{}
+	}
+	if f.Credentials.Value != nil && !f.Credentials.Value.Admits(f.Database.ReplicaBindingID, f.Credentials.Value.PolicyHash, f.Schema.ObservedAt, time.Minute) {
+		f.Credentials = target.Observation[data.CredentialEvidence]{Status: target.Unknown}
+	}
+	if !persistentRetentionFresh(f) {
+		return false
+	}
+	f.Schema.ObservedAt = time.Time{}
+	return true
+}
+
+func persistentRetentionFresh(f *target.PersistentDatabase) bool {
+	if f.Retention.Value == nil {
+		return true
+	}
+	e := f.Retention.Value
+	at, _ := time.Parse(time.RFC3339Nano, e.VerifiedAt)
+	return e.Valid() && !f.Schema.ObservedAt.Before(at) && f.Schema.ObservedAt.Sub(at) <= time.Duration(e.FreshnessSeconds)*time.Second //nolint:gosec // Valid bounds freshness to at most 30 days.
+}
+
+func normalizePersistentRoot(root *data.RootEvidence, minimum uint64) {
+	root.OperatorQuota = nil
+	if root.FreeBytes >= minimum {
+		root.FreeBytes = minimum
+	}
+	if root.FreeInodes > 0 {
+		root.FreeInodes = 1
+	}
+	root.ObservedAt = time.Time{}
 }

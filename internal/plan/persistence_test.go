@@ -1,6 +1,9 @@
 package plan
 
 import (
+	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,5 +169,192 @@ func TestPersistentRetainedDefinitionsHaveCanonicalOrdering(t *testing.T) {
 	reordered := build(t, in)
 	if reordered.Hash != original.Hash {
 		t.Fatal("registry ordering invalidated approval")
+	}
+}
+
+// These literal UUID/handle keys test decision correspondence and JSON cloning,
+// not container mapping or reboot acceptance.
+func sqliteStorageReady(t *testing.T) Input {
+	t.Helper()
+	in := cadencePlanFixture(t)
+	f := &(*in.Snapshot.PersistentData.Value)[0]
+	f.Mapping.Value.Image = data.MappingProbeImage
+	root, mapping := f.Root, *f.Mapping.Value
+	allocation := data.AllocationReceipt{DatabaseID: f.Database.DatabaseID, IncarnationID: f.Database.IncarnationID, RootDevice: root.Device, RootInode: root.Inode, DirectoryDevice: root.Device, DirectoryInode: 3, AllocatedAt: root.ObservedAt, RootProof: &root, MappingProof: &mapping}
+	raw, _ := json.Marshal(allocation)
+	allocationHash := strings.TrimPrefix(hash(raw), "sha256:")
+	location := data.SQLiteRootLocation{Device: root.Device, Inode: root.Inode, MountID: 10, UID: mapping.RunnerUID, GID: mapping.RunnerGID, Mode: 0700}
+	directory := location
+	directory.Inode = 3
+	key := data.SQLiteFileIdentity{Profile: data.SQLiteFileIdentityExt4LE, FilesystemUUID: "00112233445566778899aabbccddeeff", HandleType: 1, HandleHex: "0102030405060708"}
+	dirKey := key
+	dirKey.HandleHex = "1102030405060708"
+	boot := "11111111-2222-3333-4444-555555555555"
+	observation := data.SQLiteRootObservation{BootID: boot, Root: root, Mapping: mapping, RootLocation: location, RootKey: key, Directory: directory, DirectoryKey: dirKey, CapturedAt: root.ObservedAt}
+	q := data.SQLiteRootQualification{OperationID: "storage-source-release", ProbeIntentSequence: 1, ProbeIntentSHA256: strings.Repeat("a", 64), PlanID: "sha256:" + strings.Repeat("b", 64), Requester: "fixture", App: string(in.Desired.Name), TargetSHA256: strings.TrimPrefix(hashJSON(in.Snapshot.Identity), "sha256:"), PolicyHash: in.Desired.PolicyHash, DesiredHash: "sha256:" + strings.Repeat("c", 64), DatabaseID: f.Database.DatabaseID, IncarnationID: f.Database.IncarnationID, AllocationSHA256: allocationHash, Origin: "release_baseline", Observation: observation}
+	desiredRaw, err := in.Desired.CanonicalBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.DesiredHash = hash(desiredRaw)
+	h := data.SQLiteStorageHistory{Database: f.Database, OriginalAllocation: allocation, AllocationSHA256: allocationHash, RootQualification: q}
+	h.Placement = data.SQLiteStoragePlacement{BindingID: f.Database.ReplicaBindingID, EpochID: f.Credentials.Value.EpochID, ReleaseID: q.OperationID, ReleaseSHA256: strings.Repeat("d", 64), Origin: data.SQLiteStorageReleaseBaseline, BasisSHA256: allocationHash, Directory: directory, Key: dirKey, BootID: boot}
+	f.Root.POSIXLocks, f.Root.DurableRename = false, false
+	current := data.SQLiteStorageObservation{BootID: boot, Root: f.Root, RootDirectory: location, RootKey: key, Directory: directory, DirectoryKey: dirKey}
+	f.Storage = &data.SQLiteStorageView{History: h, Current: current}
+	sqliteStorageDecisionReference(t, f.Storage)
+	f.Schema.State = data.VerifiedEmpty
+	in.State.Releases[0].ID = q.OperationID
+	in.State.Releases[0].PlanID = q.PlanID
+
+	return in
+}
+
+func sqliteStorageDecisionReference(t *testing.T, v *data.SQLiteStorageView) {
+	t.Helper()
+	raw, err := v.History.RootQualification.CanonicalBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.History.QualificationSHA256 = strings.TrimPrefix(hash(raw), "sha256:")
+	v.History.Placement.OriginSHA256 = v.History.QualificationSHA256
+}
+
+func TestSQLiteStoragePlanCloneAndSeparateEvidence(t *testing.T) {
+	in := sqliteStorageReady(t)
+	before, _ := json.Marshal(in)
+	p, err := Build(in)
+	if err != nil || p.Kind == Conflict {
+		t.Fatal("qualified planning", p.Conflicts, err)
+	}
+	after, _ := json.Marshal(in)
+	if string(before) != string(after) {
+		t.Fatal("planning mutated input/history")
+	}
+	raw, err := target.Encode(in.Snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone, err := target.Decode(raw)
+	if err != nil {
+		t.Fatal("real target codec erased/rejected storage DTO", err)
+	}
+	f := (*clone.PersistentData.Value)[0]
+	if f.Storage == nil || !reflect.DeepEqual(f.Storage, (*in.Snapshot.PersistentData.Value)[0].Storage) {
+		t.Fatal("clone lost storage history")
+	}
+	if f.Root.POSIXLocks || f.Root.DurableRename || f.Mapping.Value.Device != f.Storage.History.RootQualification.Observation.Mapping.Device {
+		t.Fatal("fabricated fresh probe")
+	}
+}
+
+func TestSQLiteStoragePlanCrossBootAndCapacityNormalization(t *testing.T) {
+	in := sqliteStorageReady(t)
+	f := &(*in.Snapshot.PersistentData.Value)[0]
+	f.Storage.Current.BootID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	f.Storage.Current.RootDirectory.Device += 50
+	f.Storage.Current.RootDirectory.MountID += 50
+	f.Storage.Current.Directory.Device = f.Storage.Current.RootDirectory.Device
+	f.Storage.Current.Directory.MountID = f.Storage.Current.RootDirectory.MountID
+	f.Storage.Current.Root.Device = f.Storage.Current.RootDirectory.Device
+	f.Root = f.Storage.Current.Root
+	original := build(t, in)
+	if original.Kind == Conflict {
+		t.Fatal(original.Conflicts)
+	}
+	historical, _ := json.Marshal(f.Storage.History)
+	f.Root.FreeBytes++
+	f.Root.FreeInodes++
+	f.Root.ObservedAt = f.Root.ObservedAt.Add(time.Minute)
+	f.Root.OperatorQuota = &data.QuotaObservation{LimitBytes: 4096, UsedBytes: 100, EnforcedBy: "operator"}
+	f.Storage.Current.Root = f.Root
+	f.Schema.ObservedAt = f.Schema.ObservedAt.Add(time.Minute)
+	input, _ := json.Marshal(in)
+	fresh := build(t, in)
+	if fresh.Hash != original.Hash {
+		t.Fatal("duplicated current capacity/time drift changed decision")
+	}
+	after, _ := json.Marshal(in)
+	historyAfter, _ := json.Marshal(f.Storage.History)
+	if string(input) != string(after) || string(historical) != string(historyAfter) {
+		t.Fatal("normalization changed input/history")
+	}
+}
+
+func TestSQLiteStoragePlanStableKeysAndReferencesAreDecisions(t *testing.T) {
+	for _, name := range []string{"root key", "directory key", "intent", "release hash", "epoch", "historical capacity", "historical time"} {
+		t.Run(name, func(t *testing.T) { testSQLiteStorageDecisionChange(t, name) })
+	}
+}
+
+func testSQLiteStorageDecisionChange(t *testing.T, name string) {
+	in := sqliteStorageReady(t)
+	original := build(t, in)
+	f := &(*in.Snapshot.PersistentData.Value)[0]
+	v := f.Storage
+	switch name {
+	case "root key":
+		v.History.RootQualification.Observation.RootKey.HandleHex = "2102030405060708"
+		v.Current.RootKey = v.History.RootQualification.Observation.RootKey
+	case "directory key":
+		v.History.RootQualification.Observation.DirectoryKey.HandleHex = "2102030405060708"
+		v.History.Placement.Key = v.History.RootQualification.Observation.DirectoryKey
+		v.Current.DirectoryKey = v.History.Placement.Key
+	case "intent":
+		v.History.RootQualification.ProbeIntentSHA256 = strings.Repeat("e", 64)
+	case "release hash":
+		v.History.Placement.ReleaseSHA256 = strings.Repeat("f", 64)
+	case "historical capacity":
+		v.History.RootQualification.Observation.Root.FreeBytes++
+	case "historical time":
+		v.History.RootQualification.Observation.Root.ObservedAt = v.History.RootQualification.Observation.Root.ObservedAt.Add(-time.Minute)
+	case "epoch":
+		v.History.Placement.EpochID = data.ReplicaEpochID(strings.Repeat("6", 32))
+		f.Credentials.Value.EpochID = v.History.Placement.EpochID
+	}
+	sqliteStorageDecisionReference(t, v)
+	changed := build(t, in)
+	if changed.Kind == Conflict || changed.Hash == original.Hash {
+		t.Fatal("stable evidence omitted from decision", changed.Conflicts)
+	}
+}
+
+func TestSQLiteStoragePlanRejectsCrossedProtectedScope(t *testing.T) {
+	for _, name := range []string{"database", "app", "target", "release", "same boot device", "mapping", "root duplicate", "malformed", "runtime"} {
+		t.Run(name, func(t *testing.T) { testSQLiteStoragePlanRefusal(t, name) })
+	}
+}
+
+func testSQLiteStoragePlanRefusal(t *testing.T, name string) {
+	in := sqliteStorageReady(t)
+	f := &(*in.Snapshot.PersistentData.Value)[0]
+	switch name {
+	case "database":
+		f.Storage.History.Database.ReplicaBindingID = data.ReplicaBindingID(strings.Repeat("f", 32))
+	case "app":
+		f.Storage.History.RootQualification.App = "foreign"
+		sqliteStorageDecisionReference(t, f.Storage)
+	case "target":
+		f.Storage.History.RootQualification.TargetSHA256 = strings.Repeat("e", 64)
+		sqliteStorageDecisionReference(t, f.Storage)
+	case "release":
+		in.State.Releases[0].ID = "foreign"
+	case "same boot device":
+		f.Storage.Current.RootDirectory.Device++
+		f.Storage.Current.Directory.Device++
+		f.Storage.Current.Root.Device++
+		f.Root = f.Storage.Current.Root
+	case "mapping":
+		f.Mapping.Value.KeepID = false
+	case "root duplicate":
+		f.Root.FreeBytes++
+	case "malformed":
+		f.Storage.History.QualificationSHA256 = "invalid"
+	case "runtime":
+		in.Desired.Runtime.UID++
+	}
+	p, err := Build(in)
+	if err == nil && p.Kind != Conflict {
+		t.Fatal("crossed storage admitted")
 	}
 }

@@ -279,17 +279,26 @@ func TestSampledDiskMeasurementsPreserveEveryPlanKind(t *testing.T) {
 
 func TestSnapshotFieldsHaveExplicitClassification(t *testing.T) {
 	classified := map[reflect.Type][]string{
-		reflect.TypeFor[target.PersistentDatabase]():    {"credentials", "usage", "definitions", "database", "root", "mapping", "retention", "schema", "fenced"},
-		reflect.TypeFor[data.CredentialEvidence]():      {"binding_id", "epoch_id", "destination", "reference", "version", "policy_hash", "received_at", "expires_at"},
-		reflect.TypeFor[data.StorageUsage]():            {"bytes", "files"},
-		reflect.TypeFor[data.SQLiteSchemaDefinition]():  {"database", "marker", "catalog_sha256"},
-		reflect.TypeFor[data.SQLiteDatabaseBinding]():   {"database_id", "name", "incarnation_id", "root", "relative_directory", "mount_path", "filename", "replica_binding_id"},
-		reflect.TypeFor[data.RootEvidence]():            {"root", "device", "inode", "filesystem", "posix_locks", "durable_rename", "free_bytes", "free_inodes", "observed_at", "operator_quota"},
-		reflect.TypeFor[data.QuotaObservation]():        {"limit_bytes", "used_bytes", "enforced_by"},
-		reflect.TypeFor[data.MappingEvidence]():         {"runtime", "runner_uid", "runner_gid", "image", "root", "device", "keep_id", "private_modes", "host_read_write", "container_read_write", "observed_at"},
-		reflect.TypeFor[data.RuntimeIdentity]():         {"uid", "gid"},
-		reflect.TypeFor[data.RetentionEvidence]():       {"destination", "endpoint", "bucket", "base_prefix", "verification_id", "verified_at", "freshness_seconds", "no_object_expiration"},
-		reflect.TypeFor[data.SQLiteSchemaObservation](): {"state", "database_id", "observed_at", "marker", "catalog_sha256", "unknown_reason"},
+		reflect.TypeFor[target.PersistentDatabase]():     {"storage", "credentials", "usage", "definitions", "database", "root", "mapping", "retention", "schema", "fenced"},
+		reflect.TypeFor[data.SQLiteStorageView]():        {"history", "current"},
+		reflect.TypeFor[data.SQLiteStorageHistory]():     {"database", "original_allocation", "allocation_sha256", "root_qualification", "qualification_sha256", "placement"},
+		reflect.TypeFor[data.SQLiteStoragePlacement]():   {"binding_id", "epoch_id", "release_id", "release_sha256", "origin", "origin_sha256", "basis_sha256", "directory", "key", "boot_id"},
+		reflect.TypeFor[data.SQLiteStorageObservation](): {"boot_id", "root", "root_directory", "root_key", "directory", "directory_key"},
+		reflect.TypeFor[data.AllocationReceipt]():        {"root_proof", "mapping_proof", "database_id", "incarnation_id", "root_device", "root_inode", "directory_device", "directory_inode", "allocated_at"},
+		reflect.TypeFor[data.SQLiteRootQualification]():  {"operation_id", "probe_intent_sequence", "probe_intent_sha256", "plan_id", "requester", "app", "target_sha256", "policy_hash", "desired_hash", "database_id", "incarnation_id", "allocation_sha256", "origin", "observation"},
+		reflect.TypeFor[data.SQLiteRootObservation]():    {"boot_id", "root", "mapping", "root_location", "root_key", "directory", "directory_key", "captured_at"},
+		reflect.TypeFor[data.SQLiteRootLocation]():       {"device", "inode", "mount_id", "uid", "gid", "mode"},
+		reflect.TypeFor[data.SQLiteFileIdentity]():       {"profile", "filesystem_uuid", "handle_type", "handle_hex"},
+		reflect.TypeFor[data.CredentialEvidence]():       {"binding_id", "epoch_id", "destination", "reference", "version", "policy_hash", "received_at", "expires_at"},
+		reflect.TypeFor[data.StorageUsage]():             {"bytes", "files"},
+		reflect.TypeFor[data.SQLiteSchemaDefinition]():   {"database", "marker", "catalog_sha256"},
+		reflect.TypeFor[data.SQLiteDatabaseBinding]():    {"database_id", "name", "incarnation_id", "root", "relative_directory", "mount_path", "filename", "replica_binding_id"},
+		reflect.TypeFor[data.RootEvidence]():             {"root", "device", "inode", "filesystem", "posix_locks", "durable_rename", "free_bytes", "free_inodes", "observed_at", "operator_quota"},
+		reflect.TypeFor[data.QuotaObservation]():         {"limit_bytes", "used_bytes", "enforced_by"},
+		reflect.TypeFor[data.MappingEvidence]():          {"runtime", "runner_uid", "runner_gid", "image", "root", "device", "keep_id", "private_modes", "host_read_write", "container_read_write", "observed_at"},
+		reflect.TypeFor[data.RuntimeIdentity]():          {"uid", "gid"},
+		reflect.TypeFor[data.RetentionEvidence]():        {"destination", "endpoint", "bucket", "base_prefix", "verification_id", "verified_at", "freshness_seconds", "no_object_expiration"},
+		reflect.TypeFor[data.SQLiteSchemaObservation]():  {"state", "database_id", "observed_at", "marker", "catalog_sha256", "unknown_reason"},
 
 		reflect.TypeFor[target.Snapshot]():                 {"persistent_data", "schema_version", "identity", "os", "arch", "versions", "cgroup_v2", "runner", "generation", "caddy_config", "apps", "used_ports", "live_caddy_files", "port_owners", "udp_sockets", "local_addresses", "free_disk_bytes"},
 		reflect.TypeFor[target.Identity]():                 {"id", "host_key_fingerprint"},
@@ -312,14 +321,19 @@ func TestSnapshotFieldsHaveExplicitClassification(t *testing.T) {
 	}
 	for typ, want := range classified {
 		t.Run(typ.Name(), func(t *testing.T) {
-			var fields []string
-			for field := range typ.Fields() {
-				fields = append(fields, strings.Split(field.Tag.Get("json"), ",")[0])
-			}
-			if !slices.Equal(fields, want) {
-				t.Fatalf("inventory shape changed; classify every new field before hashing: got %v, classified %v", fields, want)
-			}
+			assertSnapshotClassification(t, typ, want)
 		})
+	}
+}
+
+func assertSnapshotClassification(t *testing.T, typ reflect.Type, want []string) {
+	t.Helper()
+	var fields []string
+	for field := range typ.Fields() {
+		fields = append(fields, strings.Split(field.Tag.Get("json"), ",")[0])
+	}
+	if !slices.Equal(fields, want) {
+		t.Fatalf("inventory shape changed; classify every new field before hashing: got %v, classified %v", fields, want)
 	}
 }
 
