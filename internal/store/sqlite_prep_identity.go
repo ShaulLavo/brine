@@ -133,7 +133,10 @@ func readSQLitePreparationIdentity(ctx context.Context, tx *sql.Tx, id string) (
 		return out, &IntegrityError{}
 	}
 	if err = validateSQLitePreparationIdentity(ctx, tx, out); err != nil {
-		return out, errors.Join(&IntegrityError{}, err)
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		return out, &IntegrityError{}
 	}
 	return out, nil
 }

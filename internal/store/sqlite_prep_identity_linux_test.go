@@ -134,3 +134,20 @@ func TestSQLitePreparationIdentityRemovalLockOrder(t *testing.T) {
 	}
 	unlock()
 }
+
+func TestSQLitePreparationIdentityAbsentAndCancelledRead(t *testing.T) {
+	s := openTest(t)
+	if _, err := s.ReadSQLitePreparationIdentity(t.Context(), prepID("1")); !errors.Is(err, ErrNotFound) {
+		t.Fatal("missing association must retain absence identity", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.ReadSQLitePreparationIdentity(ctx, prepID("1")); !errors.Is(err, context.Canceled) {
+		t.Fatal("reader lost cancellation identity", err)
+	}
+	deadline, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	if _, err := s.ReadSQLitePreparationIdentity(deadline, prepID("1")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("reader lost deadline identity", err)
+	}
+}
