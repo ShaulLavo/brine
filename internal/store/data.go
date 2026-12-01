@@ -243,6 +243,14 @@ func readSQLiteDatabase(ctx context.Context, q dataQuerier, id data.DatabaseID) 
 	if d.DatabaseID != id || d.IncarnationID != incarnation || d.Name != name || d.ReplicaBindingID != binding || r.DatabaseID != id || r.BindingID != binding || r.EpochID != epoch || r.RemotePrefix != prefix || r.Destination.Endpoint != endpoint || r.Destination.Bucket != bucket || !digestPattern.MatchString(record.policyHash) {
 		return record, &IntegrityError{}
 	}
+	relative, err := data.RelativeDirectory(incarnation, id)
+	if err != nil || relative != d.RelativeDirectory {
+		return record, &IntegrityError{}
+	}
+	wantPrefix, err := data.RemotePrefix(r.Destination.BasePrefix, incarnation, id, epoch)
+	if err != nil || wantPrefix != prefix {
+		return record, &IntegrityError{}
+	}
 	if fenceID.Valid != fenceOwner.Valid || fenceID.Valid && (!data.ValidID(fenceID.String) || fenceOwner.String == "") {
 		return record, &IntegrityError{}
 	}
