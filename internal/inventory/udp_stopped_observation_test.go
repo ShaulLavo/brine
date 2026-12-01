@@ -30,6 +30,8 @@ func TestContradictoryStoppedRuntimeRefusesAbsence(t *testing.T) {
 		{"unavailable inspect, unrelated valid listing", "", otherRow, true},
 		{"unavailable inspect, retained container", "", apiRow, false},
 		{"unavailable inspect, duplicate container name", "", otherRow + "\n" + otherRow, false},
+		{"unavailable inspect, duplicate JSON name field", "", `{"name":"systemd-api","name":"systemd-other","unit":"other.service"}`, false},
+		{"unavailable inspect, duplicate JSON unit field", "", `{"name":"systemd-other","unit":"api.service","unit":"other.service"}`, false},
 		{"unavailable inspect, whitespace in label", "", `{"name":"systemd-other","unit":"other.service extra"}`, false},
 		{"unavailable inspect, newline in label", "", `{"name":"systemd-other","unit":"other.service\n"}`, false},
 		{"observed stopped", `{"name":"systemd-api","running":false,"unit":"api.service","ports":{}}`, apiRow, true},

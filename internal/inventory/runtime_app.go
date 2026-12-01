@@ -35,12 +35,12 @@ func containerStem(units []target.Unit) (string, bool) {
 	return stem, stem != ""
 }
 
-func (c Collector) enrichRuntime(ctx context.Context, s *target.Snapshot, req collectionRequest, artifacts *appArtifacts, control *target.ControlInventory) rawListeners {
+func (c Collector) enrichRuntime(ctx context.Context, s *target.Snapshot, home string, req collectionRequest, artifacts *appArtifacts, control *target.ControlInventory) rawListeners {
 	if !artifacts.runner || s.Apps.Status != target.KnownStatus || s.Apps.Value == nil {
 		return c.readRawListeners(ctx)
 	}
 	if req.mode == collectStatus {
-		return c.enrichStatusRuntime(ctx, s, req.app, artifacts, control)
+		return c.enrichStatusRuntime(ctx, s, home, req.app, artifacts, control)
 	}
 	names := make([]string, 0, len(artifacts.stems))
 	for name := range artifacts.stems {
@@ -55,12 +55,12 @@ func (c Collector) enrichRuntime(ctx context.Context, s *target.Snapshot, req co
 	return c.readRawListeners(ctx)
 }
 
-func (c Collector) enrichStatusRuntime(ctx context.Context, s *target.Snapshot, app string, artifacts *appArtifacts, control *target.ControlInventory) rawListeners {
+func (c Collector) enrichStatusRuntime(ctx context.Context, s *target.Snapshot, home, app string, artifacts *appArtifacts, control *target.ControlInventory) rawListeners {
 	if _, ok := artifacts.stems[app]; ok {
 		c.enrichAppSet(ctx, s, []string{app}, app, artifacts)
 	}
 	raw := c.readRawListeners(ctx)
-	deps := c.statusDependencyApps(ctx, app, *s, *artifacts, control, raw)
+	deps := c.statusDependencyApps(ctx, home, app, *s, *artifacts, control, raw)
 	if len(deps) > 0 {
 		c.enrichAppSet(ctx, s, deps, "", artifacts)
 	}
@@ -335,7 +335,7 @@ func classifySystemdState(state string) unitActivity {
 	}
 }
 
-func (c Collector) statusDependencyApps(ctx context.Context, selected string, s target.Snapshot, artifacts appArtifacts, control *target.ControlInventory, raw rawListeners) []string {
+func (c Collector) statusDependencyApps(ctx context.Context, home, selected string, s target.Snapshot, artifacts appArtifacts, control *target.ControlInventory, raw rawListeners) []string {
 	if !raw.ok || s.Apps.Value == nil {
 		return nil
 	}
@@ -348,12 +348,16 @@ func (c Collector) statusDependencyApps(ctx context.Context, selected string, s 
 	if len(appByUnit) == 0 {
 		return nil
 	}
+	sliceRoot, ok := c.runnerAppSliceRoot(ctx, home)
+	if !ok {
+		return nil
+	}
 	deps := map[string]bool{}
 	if absenceCandidate && len(retiredPorts) > 0 {
-		c.addTCPUnitDependencies(ctx, raw.tcpLines, retiredPorts, appByUnit, pinnedByApp, deps)
+		c.addTCPUnitDependencies(ctx, raw.tcpLines, retiredPorts, sliceRoot, appByUnit, pinnedByApp, deps)
 	}
 	if len(udpScope) > 0 && !malformedUDPAffectsScope(raw.malformedUDPPorts, udpScope) {
-		c.addUDPUnitDependencies(ctx, raw.udpSockets, udpScope, appByUnit, pinnedByApp, deps)
+		c.addUDPUnitDependencies(ctx, raw.udpSockets, udpScope, sliceRoot, appByUnit, pinnedByApp, deps)
 	}
 	out := make([]string, 0, len(deps))
 	for name := range deps {
@@ -384,18 +388,18 @@ func neighborBindings(selected string, artifacts appArtifacts) (map[string]strin
 	return appByUnit, pinnedByApp
 }
 
-func (c Collector) addTCPUnitDependencies(ctx context.Context, lines []listenerLine, retiredPorts []target.Port, appByUnit map[string]string, pinnedByApp map[string]publication, deps map[string]bool) {
+func (c Collector) addTCPUnitDependencies(ctx context.Context, lines []listenerLine, retiredPorts []target.Port, sliceRoot string, appByUnit map[string]string, pinnedByApp map[string]publication, deps map[string]bool) {
 	for _, line := range lines {
 		if line.Address != "127.0.0.1" || !slices.Contains(retiredPorts, line.Port) {
 			continue
 		}
-		c.addMatchingTCPProcDeps(ctx, line, appByUnit, pinnedByApp, deps)
+		c.addMatchingTCPProcDeps(ctx, line, sliceRoot, appByUnit, pinnedByApp, deps)
 	}
 }
 
-func (c Collector) addMatchingTCPProcDeps(ctx context.Context, line listenerLine, appByUnit map[string]string, pinnedByApp map[string]publication, deps map[string]bool) {
+func (c Collector) addMatchingTCPProcDeps(ctx context.Context, line listenerLine, sliceRoot string, appByUnit map[string]string, pinnedByApp map[string]publication, deps map[string]bool) {
 	for _, proc := range processPattern.FindAllStringSubmatch(line.Text, -1) {
-		app, ok := c.cgroupApp(ctx, proc[2], appByUnit)
+		app, ok := c.cgroupApp(ctx, proc[2], sliceRoot, appByUnit)
 		if !ok || pinnedByApp[app].Host != line.Port {
 			continue
 		}
@@ -403,7 +407,7 @@ func (c Collector) addMatchingTCPProcDeps(ctx context.Context, line listenerLine
 	}
 }
 
-func (c Collector) addUDPUnitDependencies(ctx context.Context, rows []rawUDPSocket, scope []plan.UDPEndpoint, appByUnit map[string]string, pinnedByApp map[string]publication, deps map[string]bool) {
+func (c Collector) addUDPUnitDependencies(ctx context.Context, rows []rawUDPSocket, scope []plan.UDPEndpoint, sliceRoot string, appByUnit map[string]string, pinnedByApp map[string]publication, deps map[string]bool) {
 	for _, row := range rows {
 		if row.socket.Interface != "" || row.socket.Process == "" || !udpScopeOverlaps(scope, row.socket.Address, row.socket.Port) {
 			continue
@@ -412,7 +416,7 @@ func (c Collector) addUDPUnitDependencies(ctx context.Context, rows []rawUDPSock
 		if len(matches) != 1 {
 			continue
 		}
-		app, ok := c.cgroupApp(ctx, matches[0][2], appByUnit)
+		app, ok := c.cgroupApp(ctx, matches[0][2], sliceRoot, appByUnit)
 		pinned := pinnedByApp[app]
 		if !ok || !pinned.hasUDP() || pinned.UDPAddress != row.socket.Address || pinned.UDPHost != row.socket.Port {
 			continue
@@ -421,12 +425,21 @@ func (c Collector) addUDPUnitDependencies(ctx context.Context, rows []rawUDPSock
 	}
 }
 
-func (c Collector) cgroupApp(ctx context.Context, pid string, appByUnit map[string]string) (string, bool) {
+func (c Collector) cgroupApp(ctx context.Context, pid, sliceRoot string, appByUnit map[string]string) (string, bool) {
 	data, err := c.FS.ReadFile(ctx, "/proc/"+pid+"/cgroup")
 	if err != nil {
 		return "", false
 	}
-	app, ok := appByUnit[unitFromCgroup(string(data))]
+	group, unified := strings.CutPrefix(strings.TrimSpace(string(data)), "0::")
+	if !unified || strings.ContainsRune(group, '\n') {
+		return "", false
+	}
+	rel, underSlice := strings.CutPrefix(group, sliceRoot)
+	if !underSlice || rel == "" {
+		return "", false
+	}
+	unit, _, _ := strings.Cut(rel, "/")
+	app, ok := appByUnit[unit]
 	return app, ok
 }
 

@@ -216,7 +216,7 @@ func (c Collector) collect(ctx context.Context, req collectionRequest) (target.S
 	}
 	var raw rawListeners
 	if !c.hostOnly && artifacts.ready {
-		raw = c.enrichRuntime(ctx, &s, req, &artifacts, control)
+		raw = c.enrichRuntime(ctx, &s, home, req, &artifacts, control)
 	} else {
 		raw = c.readRawListeners(ctx)
 	}

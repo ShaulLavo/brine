@@ -3,12 +3,12 @@ package inventory
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/ShaulLavo/brine/internal/strictjson"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -86,22 +86,22 @@ func parseContainerListing(out string) containerListing {
 }
 
 func decodeContainerListingLine(line string) (containerListingRecord, bool) {
-	dec := json.NewDecoder(strings.NewReader(line))
-	dec.DisallowUnknownFields()
-	var record containerListingRecord
-	if dec.Decode(&record) != nil {
+	fields, err := strictjson.Object([]byte(line), "name", "unit")
+	if err != nil {
 		return containerListingRecord{}, false
 	}
-	if dec.Decode(&struct{}{}) != io.EOF {
+	name, err := strictjson.Value[string](fields["name"])
+	if err != nil || !safeToken.MatchString(name) {
 		return containerListingRecord{}, false
 	}
-	if record.Name == nil || record.Unit == nil || !safeToken.MatchString(*record.Name) {
+	unit, err := strictjson.Value[string](fields["unit"])
+	if err != nil {
 		return containerListingRecord{}, false
 	}
-	if *record.Unit != "" && !safeToken.MatchString(*record.Unit) {
+	if unit != "" && !safeToken.MatchString(unit) {
 		return containerListingRecord{}, false
 	}
-	return record, true
+	return containerListingRecord{Name: &name, Unit: &unit}, true
 }
 
 type runtimeRecord struct {

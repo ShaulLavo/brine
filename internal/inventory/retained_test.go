@@ -154,6 +154,12 @@ func TestRetainedAbsenceRequiresAffirmativeEvidence(t *testing.T) {
 		{"duplicate container name", func(_ *Collector, r fakeRunner) {
 			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"systemd-other","unit":"other.service"}` + "\n" + `{"name":"systemd-other","unit":"other.service"}`
 		}},
+		{"duplicate JSON name field", func(_ *Collector, r fakeRunner) {
+			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"systemd-fixture","name":"systemd-other","unit":"other.service"}`
+		}},
+		{"duplicate JSON unit field", func(_ *Collector, r fakeRunner) {
+			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"systemd-other","unit":"fixture.service","unit":"other.service"}`
+		}},
 		{"whitespace in container label", func(_ *Collector, r fakeRunner) {
 			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"systemd-other","unit":"other.service extra"}`
 		}},

@@ -55,6 +55,9 @@ func malformedUDPPort(line listenerLine) target.Port {
 	if strings.ContainsRune(line.Address, '[') && !strings.ContainsRune(line.Address, ']') {
 		return 0
 	}
+	if strings.ContainsRune(line.Address, ':') && (!strings.HasPrefix(line.Address, "[") || !strings.HasSuffix(line.Address, "]")) {
+		return 0
+	}
 	return line.Port
 }
 
@@ -265,30 +268,41 @@ type listenerBinding struct {
 	UDP  *target.UDPPublication
 }
 
-func (c Collector) listenerBindings(ctx context.Context, s *target.Snapshot, home string, publications map[string]publication) map[string]listenerBinding {
-	bindings := map[string]listenerBinding{}
-	if s.Apps.Status != target.KnownStatus || !c.isRunner(ctx, home) {
-		return bindings
+func (c Collector) runnerAppSliceRoot(ctx context.Context, home string) (string, bool) {
+	if !c.isRunner(ctx, home) {
+		return "", false
 	}
 	passwd, err := c.FS.ReadFile(ctx, "/etc/passwd")
 	if err != nil {
-		return bindings
+		return "", false
 	}
 	uid := ""
 	for _, line := range strings.Split(string(passwd), "\n") {
 		fields := strings.Split(line, ":")
-		if len(fields) == 7 && fields[0] == c.RunnerUser && fields[5] == home {
-			n, err := strconv.ParseUint(fields[2], 10, 32)
-			if err != nil {
-				return bindings
-			}
-			uid = strconv.FormatUint(n, 10)
+		if len(fields) != 7 || fields[0] != c.RunnerUser || fields[5] != home {
+			continue
 		}
+		n, err := strconv.ParseUint(fields[2], 10, 32)
+		if err != nil {
+			return "", false
+		}
+		uid = strconv.FormatUint(n, 10)
 	}
 	if uid == "" {
+		return "", false
+	}
+	return "/user.slice/user-" + uid + ".slice/user@" + uid + ".service/app.slice/", true
+}
+
+func (c Collector) listenerBindings(ctx context.Context, s *target.Snapshot, home string, publications map[string]publication) map[string]listenerBinding {
+	bindings := map[string]listenerBinding{}
+	if s.Apps.Status != target.KnownStatus {
 		return bindings
 	}
-	root := "/user.slice/user-" + uid + ".slice/user@" + uid + ".service/app.slice/"
+	root, ok := c.runnerAppSliceRoot(ctx, home)
+	if !ok {
+		return bindings
+	}
 	for _, app := range *s.Apps.Value {
 		if app.QuadletUnits.Status != target.KnownStatus || app.AllocatedHostPort.Status != target.KnownStatus {
 			continue

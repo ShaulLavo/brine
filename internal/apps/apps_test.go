@@ -759,30 +759,38 @@ type appsCollectorRunner struct {
 
 func (r appsCollectorRunner) CaptureStdout(_ context.Context, limit int, p string, args ...string) (localexec.Capture, error) {
 	if p == "systemctl" && len(args) >= 5 && args[0] == "--user" && args[1] == "show" && args[3] == "--" {
-		blocks := make([]string, 0, len(args)-4)
-		for _, unit := range args[4:] {
-			blocks = append(blocks, "Id="+unit+"\nActiveState=active")
-		}
-		out := strings.Join(blocks, "\n\n") + "\n"
-		return localexec.Capture{Stdout: out, Overflow: len(out) > limit}, nil
+		return captureAppsSystemdShow(limit, args[4:]), nil
 	}
 	if p == "podman" && len(args) >= 7 && args[0] == "--remote=false" && args[1] == "inspect" {
-		lines := make([]string, 0, len(args)-6)
-		for _, name := range args[6:] {
-			rec, ok := r.inspectRecords[name]
-			if !ok {
-				return localexec.Capture{}, errors.New("no such object: " + name)
-			}
-			lines = append(lines, rec)
-		}
-		out := strings.Join(lines, "\n") + "\n"
-		return localexec.Capture{Stdout: out, Overflow: len(out) > limit}, nil
+		return r.captureAppsPodmanInspect(limit, args[6:])
 	}
 	full := strings.Join(append([]string{p}, args...), " ")
 	out, ok := r.base[full]
 	if !ok {
 		return localexec.Capture{}, fs.ErrNotExist
 	}
+	return localexec.Capture{Stdout: out, Overflow: len(out) > limit}, nil
+}
+
+func captureAppsSystemdShow(limit int, units []string) localexec.Capture {
+	blocks := make([]string, 0, len(units))
+	for _, unit := range units {
+		blocks = append(blocks, "Id="+unit+"\nActiveState=active")
+	}
+	out := strings.Join(blocks, "\n\n") + "\n"
+	return localexec.Capture{Stdout: out, Overflow: len(out) > limit}
+}
+
+func (r appsCollectorRunner) captureAppsPodmanInspect(limit int, names []string) (localexec.Capture, error) {
+	lines := make([]string, 0, len(names))
+	for _, name := range names {
+		rec, ok := r.inspectRecords[name]
+		if !ok {
+			return localexec.Capture{}, errors.New("no such object: " + name)
+		}
+		lines = append(lines, rec)
+	}
+	out := strings.Join(lines, "\n") + "\n"
 	return localexec.Capture{Stdout: out, Overflow: len(out) > limit}, nil
 }
 

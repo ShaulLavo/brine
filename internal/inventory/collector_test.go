@@ -1042,54 +1042,7 @@ func TestBatchRuntimeEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("large_valid_inspect_records_respect_output_budget_without_overflow", func(t *testing.T) {
-		// 32 valid active containers each carrying ~10 KiB of unbound image EXPOSE entries
-		// (each < 16 KiB runtimeOutputLimit, combined ~320 KiB > 256 KiB containerOutputLimit).
-		// Budget-derived chunking must preserve every valid allocation without chunk overflow.
-		f, r, control := manyAppFixture(t, 32)
-		var exposed strings.Builder
-		for port := 10000; port < 10650; port++ {
-			fmt.Fprintf(&exposed, `,"%d/tcp":null`, port)
-		}
-		extra := exposed.String()
-		var ps []string
-		totalBytes := 0
-		for i := range 32 {
-			name := fmt.Sprintf("app-%02d", i)
-			r.unitStates[name+".service"] = "active"
-			ps = append(ps, fmt.Sprintf(`{"name":"systemd-%s","unit":"%s.service"}`, name, name))
-			rec := fmt.Sprintf(`{"name":"systemd-%s","running":true,"unit":"%s.service","network":"pasta","ports":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"%d"}]%s}}`, name, name, 20100+i, extra)
-			if len(rec) >= runtimeOutputLimit {
-				t.Fatalf("single fixture record %d exceeds per-record cap %d", len(rec), runtimeOutputLimit)
-			}
-			totalBytes += len(rec) + 1
-			r.inspectRecords["systemd-"+name] = rec
-		}
-		if totalBytes <= containerOutputLimit {
-			t.Fatalf("combined fixture size %d did not exceed aggregate cap %d", totalBytes, containerOutputLimit)
-		}
-		r.base["podman --remote=false ps --all --format "+containerInventoryFormat] = strings.Join(ps, "\n") + "\n"
-		snap, err := (Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}).Collect(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(r.inspectCalls) != 2 || len(r.inspectCalls[0]) != 16 || len(r.inspectCalls[1]) != 16 {
-			t.Fatalf("expected 2 chunks of 16, got %d chunks: %v", len(r.inspectCalls), r.inspectCalls)
-		}
-		seen := 0
-		for _, a := range *snap.Apps.Value {
-			if !strings.HasPrefix(a.Name, "app-") {
-				continue
-			}
-			if a.AllocatedHostPort.Status != target.KnownStatus || a.AllocatedHostPort.Value == nil {
-				t.Fatalf("valid allocation dropped for %s: %+v", a.Name, a)
-			}
-			seen++
-		}
-		if seen != 32 {
-			t.Fatalf("verified %d apps, want 32", seen)
-		}
-	})
+	t.Run("large_valid_inspect_records_respect_output_budget_without_overflow", testLargeValidInspectRecordsRespectOutputBudget)
 
 	t.Run("canceled_probe_and_malformed_secret_metadata", func(t *testing.T) {
 		for _, badSecrets := range []string{
@@ -1112,4 +1065,50 @@ func TestBatchRuntimeEdgeCases(t *testing.T) {
 			t.Fatalf("canceled collection did not return canceled error: %v", err)
 		}
 	})
+}
+
+func testLargeValidInspectRecordsRespectOutputBudget(t *testing.T) {
+	f, r, control := manyAppFixture(t, 32)
+	var exposed strings.Builder
+	for port := 10000; port < 10650; port++ {
+		fmt.Fprintf(&exposed, `,"%d/tcp":null`, port)
+	}
+	extra := exposed.String()
+	ps := make([]string, 0, 32)
+	totalBytes := 0
+	for i := range 32 {
+		name := fmt.Sprintf("app-%02d", i)
+		r.unitStates[name+".service"] = "active"
+		ps = append(ps, fmt.Sprintf(`{"name":"systemd-%s","unit":"%s.service"}`, name, name))
+		rec := fmt.Sprintf(`{"name":"systemd-%s","running":true,"unit":"%s.service","network":"pasta","ports":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"%d"}]%s}}`, name, name, 20100+i, extra)
+		if len(rec) >= runtimeOutputLimit {
+			t.Fatalf("single fixture record %d exceeds per-record cap %d", len(rec), runtimeOutputLimit)
+		}
+		totalBytes += len(rec) + 1
+		r.inspectRecords["systemd-"+name] = rec
+	}
+	if totalBytes <= containerOutputLimit {
+		t.Fatalf("combined fixture size %d did not exceed aggregate cap %d", totalBytes, containerOutputLimit)
+	}
+	r.base["podman --remote=false ps --all --format "+containerInventoryFormat] = strings.Join(ps, "\n") + "\n"
+	snap, err := (Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}).Collect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.inspectCalls) != 2 || len(r.inspectCalls[0]) != 16 || len(r.inspectCalls[1]) != 16 {
+		t.Fatalf("expected 2 chunks of 16, got %d chunks: %v", len(r.inspectCalls), r.inspectCalls)
+	}
+	seen := 0
+	for _, a := range *snap.Apps.Value {
+		if !strings.HasPrefix(a.Name, "app-") {
+			continue
+		}
+		if a.AllocatedHostPort.Status != target.KnownStatus || a.AllocatedHostPort.Value == nil {
+			t.Fatalf("valid allocation dropped for %s: %+v", a.Name, a)
+		}
+		seen++
+	}
+	if seen != 32 {
+		t.Fatalf("verified %d apps, want 32", seen)
+	}
 }
