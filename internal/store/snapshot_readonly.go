@@ -16,9 +16,23 @@ func OpenSnapshotReadOnly(ctx context.Context, stateDir string) (_ *Store, err e
 	if err != nil {
 		return nil, err
 	}
-	tmp, err := os.MkdirTemp("", "brine-preview-")
+	tmp, cleanup, err := copyControlSnapshot(ctx, dir)
 	if err != nil {
 		return nil, err
+	}
+	read, err := OpenReadOnly(ctx, tmp)
+	if err != nil {
+		return nil, errors.Join(err, cleanup())
+	}
+	read.dir = dir
+	read.cleanup = cleanup
+	return read, nil
+}
+
+func copyControlSnapshot(ctx context.Context, dir string) (_ string, _ func() error, err error) {
+	tmp, err := os.MkdirTemp("", "brine-preview-")
+	if err != nil {
+		return "", nil, err
 	}
 	cleanup := func() error { return os.RemoveAll(tmp) }
 	defer func() {
@@ -27,7 +41,7 @@ func OpenSnapshotReadOnly(ctx context.Context, stateDir string) (_ *Store, err e
 		}
 	}()
 	if err := readOnlyDirectory(dir); err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	captures := map[string][]byte{}
 	total := int64(0)
@@ -37,15 +51,15 @@ func OpenSnapshotReadOnly(ctx context.Context, stateDir string) (_ *Store, err e
 			continue
 		}
 		if e != nil {
-			return nil, e
+			return "", nil, e
 		}
 		total += int64(len(data))
 		if total > maxPreviewBytes {
-			return nil, ErrPreviewUnavailable
+			return "", nil, ErrPreviewUnavailable
 		}
 		captures[name] = data
 		if e = os.WriteFile(filepath.Join(tmp, name), data, 0600); e != nil {
-			return nil, e
+			return "", nil, e
 		}
 	}
 	// A plan writer need not hold the host lock. Refuse a torn file capture rather
@@ -57,19 +71,13 @@ func OpenSnapshotReadOnly(ctx context.Context, stateDir string) (_ *Store, err e
 			e = nil
 		}
 		if e != nil {
-			return nil, e
+			return "", nil, e
 		}
 		if !bytes.Equal(data, captures[name]) {
-			return nil, ErrPreviewUnavailable
+			return "", nil, ErrPreviewUnavailable
 		}
 	}
-	read, err := OpenReadOnly(ctx, tmp)
-	if err != nil {
-		return nil, err
-	}
-	read.dir = dir
-	read.cleanup = cleanup
-	return read, nil
+	return tmp, cleanup, nil
 }
 
 func readOnlyDirectory(dir string) error {

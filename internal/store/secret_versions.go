@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -9,37 +11,47 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 )
 
-// LatestSecretVersion includes durable assignments from uncertain or failed
-// attempts. A later operation must never reuse their names even if Podman has
-// not yet exposed an indeterminate creation.
+// LatestSecretVersion includes all retained incarnations because the Podman
+// artifact name may still exist after the app's name is reused.
 func (s *Store) LatestSecretVersion(ctx context.Context, app, ref string) (uint64, error) {
 	if !ops.ValidIntent(ops.Intent{Kind: ops.SecretSet, App: app, SecretRef: ref}) {
 		return 0, ErrInvalid
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT e.payload FROM events e JOIN operations o ON o.id=e.operation_id WHERE o.kind='secret_set' AND o.app=? AND o.secret_ref=? AND e.kind='secret_version' ORDER BY o.id,e.seq`, app, ref)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
 	var latest uint64
-	prefix := "brine." + app + "." + ref + ".v"
-	for rows.Next() {
-		var raw []byte
-		if err = rows.Scan(&raw); err != nil {
-			return 0, err
-		}
-		var p ops.SecretVersionPayload
-		if ops.ValidateEvent(ops.Event{Kind: "secret_version", Payload: raw}) != nil || json.Unmarshal(raw, &p) != nil {
-			return 0, &IntegrityError{}
-		}
-		suffix, ok := strings.CutPrefix(p.Name, prefix)
-		n, e := strconv.ParseUint(suffix, 10, 64)
-		if !ok || e != nil {
-			return 0, &IntegrityError{}
-		}
-		if n > latest {
-			latest = n
-		}
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(max(s.version),0) FROM secrets s
+		JOIN apps a ON a.id=s.app_id WHERE a.name=? AND s.name=? AND s.database_id IS NULL`, app, ref).Scan(&latest)
+	return latest, err
+}
+
+func recordSecretVersion(ctx context.Context, tx *sql.Tx, op ops.Operation, payload []byte) error {
+	var value ops.SecretVersionPayload
+	if json.Unmarshal(payload, &value) != nil {
+		return ErrInvalid
 	}
-	return latest, rows.Err()
+	if value.Outcome != "intent" {
+		return nil
+	}
+	suffix, ok := strings.CutPrefix(value.Name, "brine."+op.App+"."+op.SecretRef+".v")
+	version, err := strconv.ParseUint(suffix, 10, 63)
+	if !ok || err != nil || version == 0 {
+		return ErrInvalid
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO secrets(app_id,name,version,artifact,producing_operation_id)
+		SELECT o.app_id,?,?,?,o.id FROM operations o JOIN apps a ON a.id=o.app_id AND a.retired_at IS NULL
+		WHERE o.id=? ON CONFLICT(app_id,name,version) WHERE database_id IS NULL DO NOTHING`,
+		op.SecretRef, version, payload, op.ID)
+	if err != nil {
+		return err
+	}
+	var recorded []byte
+	err = tx.QueryRowContext(ctx, `SELECT s.artifact FROM secrets s JOIN operations o ON o.id=s.producing_operation_id
+		WHERE o.id=? AND s.app_id=o.app_id AND s.database_id IS NULL AND s.name=? AND s.version=?`,
+		op.ID, op.SecretRef, version).Scan(&recorded)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(recorded, payload) {
+		return ErrConflict
+	}
+	return nil
 }

@@ -69,7 +69,7 @@ func TestStoreCrashHelper(t *testing.T) {
 	if os.Getenv("BRINE_STORE_CHILD") != "1" {
 		return
 	}
-	s, e := OpenContext(t.Context(), os.Getenv("BRINE_STORE_DIR"))
+	s, e := OpenReadWrite(t.Context(), os.Getenv("BRINE_STORE_DIR"))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -143,7 +143,7 @@ func assertSIGKILLJournalConsistency(t *testing.T, stage string) {
 	t.Helper()
 	ctx := context.Background()
 	dir := stateDir(t)
-	s, e := OpenContext(t.Context(), dir)
+	s, e := OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -157,7 +157,7 @@ func assertSIGKILLJournalConsistency(t *testing.T, stage string) {
 	}
 	cmd := startHelper(t, dir, op, stage)
 	killHelper(t, cmd)
-	s, e = OpenContext(t.Context(), dir)
+	s, e = OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -208,7 +208,7 @@ func assertSIGKILLJournalConsistency(t *testing.T, stage string) {
 func TestHostLockExclusionAndSIGKILLRecovery(t *testing.T) {
 	dir := stateDir(t)
 	cmd := startHelper(t, dir, "", "lock")
-	s, e := OpenContext(t.Context(), dir)
+	s, e := OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
 	}

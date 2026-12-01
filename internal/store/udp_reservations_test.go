@@ -3,8 +3,6 @@
 package store
 
 import (
-	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -82,7 +80,7 @@ func TestUDPRealSQLiteReservationInvariants(t *testing.T) {
 func TestUDPRealSQLiteEndpointRace(t *testing.T) {
 	a := openTest(t)
 	op := operation(t, a)
-	b, err := OpenContext(t.Context(), a.dir)
+	b, err := OpenReadWrite(t.Context(), a.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,37 +129,6 @@ func TestUDPIncarnationFoundedKeptAndReadBack(t *testing.T) {
 		t.Fatal("head incarnation mutable")
 	}
 }
-func TestUDPMigrationBackfillsExistingHead(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	_, err = db.Exec(`CREATE TABLE schema_version(version INTEGER);INSERT INTO schema_version VALUES(33);
-CREATE TABLE plans(id TEXT PRIMARY KEY);CREATE TABLE operations(id TEXT PRIMARY KEY);
-CREATE TABLE releases(app TEXT,id TEXT,plan_id TEXT,PRIMARY KEY(app,id));
-CREATE TABLE release_heads(app TEXT PRIMARY KEY,current_id TEXT NOT NULL,previous_id TEXT);
-INSERT INTO plans VALUES('founding-plan');INSERT INTO releases VALUES('hello','release','founding-plan');INSERT INTO release_heads VALUES('hello','release',NULL);`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx, err := db.BeginTx(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err = migrateUDPReservations(t.Context(), tx); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	var incarnation string
-	if err = db.QueryRow("SELECT incarnation_id FROM release_heads WHERE app='hello'").Scan(&incarnation); err != nil || incarnation != "founding-plan" {
-		t.Fatal(incarnation, err)
-	}
-}
-
 func TestUDPFoundingIdentityChangesOnlyAfterHeadRetirement(t *testing.T) {
 	s := openTest(t)
 	in := fixture(t)

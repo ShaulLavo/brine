@@ -64,7 +64,7 @@ func assertPreviewNeverInitializesDatabase(t *testing.T, fixture string) {
 	writable := 0
 	f := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) {
 		writable++
-		s, err := store.OpenContext(t.Context(), dir)
+		s, err := store.OpenReadWrite(t.Context(), dir)
 		if err != nil {
 			return nil, err
 		}
@@ -116,7 +116,7 @@ func assertPreviewNeverInitializesDatabase(t *testing.T, fixture string) {
 
 func TestPreviewLiveWALDoesNotChangeFiles(t *testing.T) {
 	dir := t.TempDir()
-	s, err := store.OpenContext(t.Context(), dir)
+	s, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func seedPreviewSchema(t *testing.T, dir, fixture string) {
 	if fixture == "missing" {
 		return
 	}
-	s, err := store.OpenContext(t.Context(), dir)
+	s, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

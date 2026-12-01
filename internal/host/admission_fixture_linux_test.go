@@ -127,7 +127,7 @@ func runAdmissionNamespace(m *testing.M) int {
 }
 
 func writeAdmissionFixture(raw []byte) error {
-	for _, name := range []string{"state.json", "lock", "stage.lock"} {
+	for _, name := range []string{"state.json", "lock"} {
 		if err := os.WriteFile(filepath.Join(admissionRoot, name), raw, 0644); err != nil {
 			return err
 		} // #nosec G306 -- Exact admission metadata in the private namespace.

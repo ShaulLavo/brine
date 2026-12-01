@@ -12,20 +12,12 @@ import (
 // CompleteTask commits the bounded typed outcome, terminal state and state event
 // atomically. A concurrent or restarted executor cannot overwrite the winner.
 func (s *Store) CompleteTask(ctx context.Context, id string, state ops.State, outcome ops.TaskOutcome) error {
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := refuseGenericSQLiteCompletion(ctx, tx, id, state); err != nil {
-		return err
-	}
-	if err := completeTaskTx(ctx, tx, id, state, outcome); err != nil {
-		return err
-	}
-
-	return tx.Commit()
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		if err := refuseGenericSQLiteCompletion(ctx, tx, id, state); err != nil {
+			return err
+		}
+		return completeTaskTx(ctx, tx, id, state, outcome)
+	})
 }
 
 // refuseGenericSQLiteCompletion keeps SQLite preparation success and failure on
@@ -54,11 +46,17 @@ func completeTaskTx(ctx context.Context, tx *sql.Tx, id string, state ops.State,
 	if err != nil || len(canonical) > ops.MaxTaskOutcomeBytes || !outcome.Valid(op) {
 		return ErrInvalid
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO operation_outcomes VALUES(?,?)", id, canonical); err != nil {
+	updated, err := tx.ExecContext(ctx, "UPDATE operations SET state=?,updated_at=?,outcome=? WHERE id=? AND state=? AND outcome IS NULL",
+		state, timestamp(), canonical, id, ops.Preflight)
+	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE operations SET state=?,updated_at=? WHERE id=?", state, timestamp(), id); err != nil {
+	count, err := updated.RowsAffected()
+	if err != nil {
 		return err
+	}
+	if count != 1 {
+		return ErrConflict
 	}
 	if _, err = appendEvent(ctx, tx, id, ops.Event{Kind: "state", State: state}); err != nil {
 		return err
@@ -86,12 +84,18 @@ func (s *Store) ReadTaskOutcome(ctx context.Context, id string) (*ops.TaskOutcom
 		return readSQLiteRetireOutcome(ctx, tx, op, in)
 	}
 	var canonical []byte
-	err = tx.QueryRowContext(ctx, "SELECT canonical FROM operation_outcomes WHERE operation_id=?", id).Scan(&canonical)
+	err = tx.QueryRowContext(ctx, "SELECT outcome FROM operations WHERE id=?", id).Scan(&canonical)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if canonical == nil {
+		if op.Kind.IsTask() && op.State == ops.Succeeded {
+			return nil, &IntegrityError{}
+		}
+		return nil, nil
 	}
 	outcome, err := ops.DecodeTaskOutcome(op, canonical)
 	if err != nil {

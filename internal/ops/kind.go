@@ -154,6 +154,13 @@ func ValidateOperationEvent(op Operation, e Event) error {
 		}
 		return nil
 	}
+	if op.Kind == DataInitApply && e.Kind == "step" {
+		var payload StepPayload
+		if json.Unmarshal(e.Payload, &payload) == nil && strings.HasPrefix(payload.Step, "init_") {
+			return nil
+		}
+		return ErrInvalidEvent
+	}
 	if op.Kind == Reconcile || op.Kind.IsTask() {
 		if e.Kind != "launch" && e.Kind != "state" && e.Kind != "failure" {
 			return ErrInvalidEvent

@@ -5,31 +5,29 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 )
 
-// RetireApp atomically releases the live head (and its port reservation) and
-// records immutable removal evidence. Retained releases and D5 secrets survive.
+// RetireApp records a settled stateless removal and releases the active name.
 func (s *Store) RetireApp(ctx context.Context, operationID, app, releaseID string) error {
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		return retireAppTx(ctx, tx, operationID, app, releaseID)
+	})
+}
+
+func retireAppTx(ctx context.Context, tx *sql.Tx, operationID, app, releaseID string) error {
+	done, err := readAppRetirement(ctx, tx, operationID, app, releaseID)
+	if err != nil || done {
+		return err
+	}
+	var planID, actualApp string
+	var kind ops.Kind
+	var state ops.State
+	var incarnation sql.NullString
+	err = tx.QueryRowContext(ctx, "SELECT plan_id,app,app_id,kind,state FROM operations WHERE id=?", operationID).
+		Scan(&planID, &actualApp, &incarnation, &kind, &state)
 	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var oldApp, oldRelease string
-	err = tx.QueryRowContext(ctx, "SELECT app,release_id FROM app_removals WHERE operation_id=?", operationID).Scan(&oldApp, &oldRelease)
-	if err == nil {
-		if oldApp != app || oldRelease != releaseID {
-			return ErrConflict
-		}
-		return tx.Commit()
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	var planID, opApp, kind string
-	if err = tx.QueryRowContext(ctx, "SELECT plan_id,app,kind FROM operations WHERE id=?", operationID).Scan(&planID, &opApp, &kind); err != nil {
 		return err
 	}
 	p, desired, err := loadPlan(ctx, tx, planID)
@@ -39,8 +37,8 @@ func (s *Store) RetireApp(ctx context.Context, operationID, app, releaseID strin
 	if err := plan.ValidateUDPExecution(p, desired); err != nil {
 		return err
 	}
-	if kind != "deploy" && kind != "resolve" || opApp != app || p.App != app || p.Lifecycle != plan.RemoveApp || p.Removal == nil || p.Removal.ReleaseID != releaseID {
-		return ErrInvalid
+	if (kind != ops.Deploy && kind != ops.Resolve) || state != ops.Committing || actualApp != app || !incarnation.Valid || p.App != app || p.Lifecycle != plan.RemoveApp || p.Removal == nil || p.Removal.ReleaseID != releaseID || !desired.Stateless() {
+		return ErrConflict
 	}
 	if err := verifyUDPCommit(ctx, tx, operationID, p, false); err != nil {
 		return err
@@ -50,33 +48,39 @@ func (s *Store) RetireApp(ctx context.Context, operationID, app, releaseID strin
 			return err
 		}
 	}
-	result, err := tx.ExecContext(ctx, "DELETE FROM release_heads WHERE app=? AND current_id=?", app, releaseID)
+	updated, err := tx.ExecContext(ctx, `UPDATE apps SET retired_at=?,retiring_operation_id=?,writer_start_operation_id=NULL
+		WHERE id=? AND name=? AND current_release_id=? AND retired_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM databases WHERE app_id=apps.id)`,
+		timestamp(), operationID, incarnation.String, app, releaseID)
 	if err != nil {
 		return err
 	}
-	n, err := result.RowsAffected()
+	n, err := updated.RowsAffected()
 	if err != nil {
 		return err
 	}
 	if n != 1 {
 		return ErrConflict
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO app_removals VALUES(?,?,?,?,?)", operationID, app, releaseID, planID, timestamp()); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = tx.ExecContext(ctx, "UPDATE target SET generation=generation+1 WHERE singleton=1")
+	return err
 }
 
 func (s *Store) AppRetired(ctx context.Context, operationID, app, releaseID string) (bool, error) {
-	var a, r string
-	err := s.db.QueryRowContext(ctx, "SELECT app,release_id FROM app_removals WHERE operation_id=?", operationID).Scan(&a, &r)
+	return readAppRetirement(ctx, s.db, operationID, app, releaseID)
+}
+
+func readAppRetirement(ctx context.Context, q catalogQuery, operationID, app, releaseID string) (bool, error) {
+	var name, release string
+	err := q.QueryRowContext(ctx, `SELECT name,COALESCE(current_release_id,'') FROM apps
+		WHERE retiring_operation_id=? AND retired_at IS NOT NULL AND archive_id IS NULL`, operationID).Scan(&name, &release)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if a != app || r != releaseID {
+	if name != app || release != releaseID {
 		return false, ErrConflict
 	}
 	return true, nil

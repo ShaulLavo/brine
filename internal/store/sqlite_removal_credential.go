@@ -37,11 +37,11 @@ func (s *Store) ReadSQLiteRemovalCredential(ctx context.Context, planID string, 
 	if err := checkRemovalCredentialClaim(ctx, tx, p, prep); err != nil {
 		return CredentialRecord{}, err
 	}
-	replica, err := readSQLiteRetainedReplica(ctx, tx, prep.intent.Scope)
+	binding, err := readSQLiteDatabase(ctx, tx, database)
 	if err != nil {
 		return CredentialRecord{}, err
 	}
-	record, err := readSQLiteCredential(ctx, tx, p.Candidate.App, replica, ref.CredentialVersion)
+	record, err := readSQLiteCredential(ctx, tx, p.Candidate.App, binding.replica, ref.CredentialVersion)
 	if err != nil {
 		return CredentialRecord{}, err
 	}

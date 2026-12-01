@@ -156,7 +156,7 @@ func TestUDPPrepareSQLiteRaceAndFamilyIsolation(t *testing.T) {
 	in := udpStoreInput(t)
 	first, p := saveUDPOperation(t, s, in, "first")
 	second, _ := saveUDPOperation(t, s, in, "second")
-	other, err := OpenContext(t.Context(), s.dir)
+	other, err := OpenReadWrite(t.Context(), s.dir)
 	if err != nil {
 		t.Fatal(err)
 	}

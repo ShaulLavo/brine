@@ -3,13 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
-	"errors"
-	"strings"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
-	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
 )
 
@@ -73,93 +69,65 @@ type SQLitePreparedSource struct {
 	Replica       data.ReplicaBinding
 }
 
-// ReadSQLitePreparedSource works through OpenReadOnly. ErrNotFound means the
-// ID is not a SQLite preparation, so the caller may use its ordinary point
-// path. Any other failure, including a preparation of another app or
-// database, refuses rather than falling back.
+// ReadSQLitePreparedSource admits only a prepared selector in the active incarnation.
 func (s *Store) ReadSQLitePreparedSource(ctx context.Context, app, database, id string) (SQLitePreparedSource, error) {
-	if !data.ValidID(id) {
-		return SQLitePreparedSource{}, ErrNotFound
+	return s.readSQLitePreparedSelection(ctx, id, sqlitePointScope{app: app, database: data.DatabaseName(database)})
+}
+
+func (s *Store) ReadArchivedSQLitePreparedSource(ctx context.Context, archive data.ArchiveID, app, database, id string) (SQLitePreparedSource, error) {
+	if !data.ValidID(string(archive)) {
+		return SQLitePreparedSource{}, ErrInvalid
 	}
+	return s.readSQLitePreparedSelection(ctx, id, sqlitePointScope{app: app, database: data.DatabaseName(database), archive: archive})
+}
+
+func (s *Store) readSQLitePreparedSelection(ctx context.Context, id string, scope sqlitePointScope) (SQLitePreparedSource, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return SQLitePreparedSource{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var exists int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_sqlite_preparations WHERE id=?", id).Scan(&exists); err != nil {
+	selected, err := resolveSQLitePoint(ctx, tx, id, scope)
+	if err != nil {
 		return SQLitePreparedSource{}, err
 	}
-	if exists == 0 {
+	if selected.prepared == nil {
 		return SQLitePreparedSource{}, ErrNotFound
 	}
-	// A recorded preparation never falls back: inner not-found errors are
-	// not propagated as "not a preparation".
-	out, err := readSQLitePreparedSource(ctx, tx, app, database, id)
+	out, err := readSQLitePreparedExecution(ctx, tx, selected)
 	if err != nil {
-		return SQLitePreparedSource{}, ErrConflict
+		return SQLitePreparedSource{}, err
 	}
 	return out, tx.Commit()
 }
 
-func readSQLitePreparedSource(ctx context.Context, tx *sql.Tx, app, database, id string) (SQLitePreparedSource, error) {
-	p, err := readSQLitePreparation(ctx, tx, id)
+func readSQLitePreparedExecution(ctx context.Context, tx *sql.Tx, selected sqlitePointSelection) (SQLitePreparedSource, error) {
+	scope := *selected.prepared
+	out := SQLitePreparedSource{
+		PreparationID: selected.selector, Scope: scope, Point: selected.point,
+		Cutoff: selected.cutoff, Replica: selected.replica,
+	}
+	var err error
+	out.Definitions, err = readSQLiteRetainedDefinition(ctx, tx, scope)
 	if err != nil {
 		return SQLitePreparedSource{}, err
 	}
-	scope := p.intent.Scope
-	if p.intent.Task.App != app || database != "" && string(scope.DatabaseName) != database || p.point == nil || p.state != ops.Succeeded {
-		return SQLitePreparedSource{}, ErrConflict
-	}
-	op, _, err := readSQLiteOperation(ctx, tx, p.intent.Task)
-	if err != nil {
-		return SQLitePreparedSource{}, err
-	}
-	if _, err = readSQLiteSuccess(ctx, tx, op, p.intent.Task); err != nil {
-		return SQLitePreparedSource{}, err
-	}
-	out := SQLitePreparedSource{PreparationID: id, Scope: scope, Point: p.point.Source.Point, Cutoff: p.point.Source.Cutoff}
-	if out.Replica, err = readSQLiteRetainedReplica(ctx, tx, scope); err != nil {
-		return SQLitePreparedSource{}, err
-	}
-	if out.Definitions, err = readSQLiteRetainedDefinition(ctx, tx, scope); err != nil {
-		return SQLitePreparedSource{}, err
-	}
-	out.Credential, err = readSQLiteCredential(ctx, tx, app, out.Replica, scope.CredentialVersion)
+	out.Credential, err = readSQLiteCredential(ctx, tx, scope.App, out.Replica, scope.CredentialVersion)
 	return out, err
 }
 
-// readSQLiteRetainedReplica requires the active incarnation's current binding
-// to be the retained source's binding, epoch, destination and prefix.
-func readSQLiteRetainedReplica(ctx context.Context, tx *sql.Tx, scope sqliteprep.Scope) (data.ReplicaBinding, error) {
-	if err := checkSQLiteTaskDatabase(ctx, tx, scope.App, scope.DatabaseID); err != nil {
-		if retiredErr := readSQLiteRetiredScope(ctx, tx, scope); retiredErr != nil {
-			return data.ReplicaBinding{}, errors.Join(ErrConflict, err, retiredErr)
-		}
-	}
-	permit, err := readReplicaPermit(ctx, tx, scope.DatabaseID)
-	if err != nil {
-		return data.ReplicaBinding{}, err
-	}
-	r := permit.Replica
-	destination, err := json.Marshal(r.Destination)
-	if err != nil || permit.Database.IncarnationID != scope.IncarnationID || permit.Database.Name != scope.DatabaseName || r.BindingID != scope.BindingID || r.EpochID != scope.EpochID || sqliteHash(destination) != scope.TargetSHA256 || strings.TrimSuffix(r.RemotePrefix, "/")+"/" != scope.RemotePrefix {
-		return data.ReplicaBinding{}, ErrConflict
-	}
-	return r, nil
-}
-
-// readSQLiteRetainedDefinition returns the immutable registry entry of the
-// recorded schema. The empty marker needs no definition.
 func readSQLiteRetainedDefinition(ctx context.Context, tx *sql.Tx, scope sqliteprep.Scope) ([]data.SQLiteSchemaDefinition, error) {
 	schema := scope.Schema
 	if schema.Marker == data.EmptyMarker {
 		return []data.SQLiteSchemaDefinition{}, nil
 	}
-	var catalog string
-	err := tx.QueryRowContext(ctx, "SELECT catalog_sha256 FROM data_schema_definitions WHERE database_id=? AND marker=?", scope.DatabaseID, schema.Marker).Scan(&catalog)
-	if err != nil || catalog != schema.CatalogSHA256 {
-		return nil, errors.Join(ErrConflict, err)
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, "SELECT definitions FROM databases WHERE id=?", scope.DatabaseID).Scan(&raw); err != nil {
+		return nil, err
 	}
-	return []data.SQLiteSchemaDefinition{{Database: scope.DatabaseName, Marker: schema.Marker, CatalogSHA256: catalog}}, nil
+	definitions, err := decodeSchemaRegistry(raw)
+	if err != nil || definitions[schema.Marker] != schema.CatalogSHA256 {
+		return nil, ErrConflict
+	}
+	return []data.SQLiteSchemaDefinition{{Database: scope.DatabaseName, Marker: schema.Marker, CatalogSHA256: schema.CatalogSHA256}}, nil
 }

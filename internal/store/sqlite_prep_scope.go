@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -240,25 +239,14 @@ func (c *sqliteCurrent) readCredential(ctx context.Context, tx *sql.Tx) error {
 // app, destination, binding, epoch and credential reference. It never selects
 // the newest delivery and never reads the credential packet itself.
 func readSQLiteCredential(ctx context.Context, q dataQuerier, app string, replica data.ReplicaBinding, version uint64) (CredentialRecord, error) {
-	var raw []byte
-	var count int
-	if err := q.QueryRowContext(ctx, "SELECT count(*) FROM data_credential_records WHERE binding_id=? AND kind='receipt' AND json_extract(canonical,'$.version')=?", replica.BindingID, version).Scan(&count); err != nil || count != 1 {
-		return CredentialRecord{}, errors.Join(ErrConflict, err)
+	if version == 0 {
+		return CredentialRecord{}, ErrInvalid
 	}
-	var id string
-	err := q.QueryRowContext(ctx, "SELECT id,canonical FROM data_credential_records WHERE binding_id=? AND kind='receipt' AND json_extract(canonical,'$.version')=?", replica.BindingID, version).Scan(&id, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CredentialRecord{}, sqliteRefuse(sqliteprep.InvalidEvidence)
-	}
+	record, err := readCredentialReceipt(ctx, q, replica.BindingID, version)
 	if err != nil {
-		return CredentialRecord{}, err
+		return record, err
 	}
-	var record CredentialRecord
-	if version == 0 || len(raw) > 8192 || json.Unmarshal(raw, &record) != nil || record.ID != id || !data.ValidID(id) || record.App != app || record.Destination != replica.Destination.Reference || record.Kind != "receipt" || record.BindingID != replica.BindingID || record.EpochID != replica.EpochID || record.Version != version || record.CredentialRef != replica.Destination.CredentialRef || record.ReceivedAt.IsZero() {
-		return CredentialRecord{}, &IntegrityError{}
-	}
-	canonical, err := json.Marshal(record)
-	if err != nil || !bytes.Equal(raw, canonical) {
+	if record.App != app || record.Destination != replica.Destination.Reference || record.EpochID != replica.EpochID || record.CredentialRef != replica.Destination.CredentialRef || record.Version != version {
 		return CredentialRecord{}, &IntegrityError{}
 	}
 	return record, nil

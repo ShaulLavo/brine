@@ -13,28 +13,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/data"
 )
 
-func migrateArchives(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `
- CREATE TABLE data_archive_plans(id TEXT PRIMARY KEY,archive_id TEXT NOT NULL UNIQUE,canonical BLOB NOT NULL CHECK(length(canonical)<=1048576));
- CREATE TABLE data_archive_operations(id TEXT PRIMARY KEY,plan_id TEXT NOT NULL UNIQUE REFERENCES data_archive_plans(id),incarnation_id TEXT NOT NULL UNIQUE REFERENCES data_incarnations(id));
- CREATE TABLE data_archive_fences(operation_id TEXT NOT NULL REFERENCES data_archive_operations(id),database_id TEXT NOT NULL REFERENCES data_databases(id),fence_id TEXT NOT NULL UNIQUE REFERENCES data_fences(id),PRIMARY KEY(operation_id,database_id));
- CREATE TABLE data_archive_events(operation_id TEXT NOT NULL REFERENCES data_archive_operations(id),sequence INTEGER NOT NULL CHECK(sequence>0),stage TEXT NOT NULL,created_at TEXT NOT NULL,coverage BLOB CHECK(coverage IS NULL OR length(coverage)<=1048576),PRIMARY KEY(operation_id,sequence));
- CREATE TABLE data_archive_manifests(archive_id TEXT PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE REFERENCES data_archive_operations(id),canonical BLOB NOT NULL CHECK(length(canonical)<=1048576));
- UPDATE schema_version SET version=12;
- `)
-	if err != nil {
-		return err
-	}
-	for _, table := range []string{"data_archive_plans", "data_archive_operations", "data_archive_fences", "data_archive_events", "data_archive_manifests"} {
-		for _, action := range []string{"UPDATE", "DELETE"} {
-			if _, err = tx.ExecContext(ctx, "CREATE TRIGGER "+table+"_no_"+action+" BEFORE "+action+" ON "+table+" BEGIN SELECT RAISE(ABORT,'immutable archive history'); END;"); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func (s *Store) SaveArchivePlan(ctx context.Context, p archive.Plan) error {
 	if !p.Valid() {
 		return ErrInvalid

@@ -147,11 +147,7 @@ func TestSQLiteStatusVerificationRequiresProtectedSuccessfulReceipt(t *testing.T
 func sqliteStatusCompletedRestore(t *testing.T, s *Store, b data.ReplicaBinding, app, database string, txid uint64) (ops.Operation, restore.SQLiteReceipt) {
 	t.Helper()
 	input := ops.RestoreTaskInput{App: app, Database: database, TXID: fmt.Sprintf("%x", txid)}
-	ref, err := s.SaveRestoreTaskInput(t.Context(), "operator", input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	op, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.RestoreTest, App: app, SecretRef: ref}, "operator", fmt.Sprintf("verify-%s-%d", database, txid))
+	op, _, err := s.CreateRestoreTestOperation(t.Context(), "operator", fmt.Sprintf("verify-%s-%d", database, txid), input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +249,7 @@ func TestSQLiteStatusRefusesSnapshotWithoutSelectedPoint(t *testing.T) {
 	digest := sha256.Sum256(append([]byte("operator\x00"), raw...))
 	op := ops.Operation{Requester: "operator", SecretRef: fmt.Sprintf("%x", digest)}
 	receipt := restore.SQLiteReceipt{Source: restore.SQLiteSource{Kind: restore.SQLiteSnapshot, Snapshot: &restore.SnapshotSource{PointID: strings.Repeat("a", 32)}}}
-	if sqliteStatusInput(raw, op, "example", "main", receipt) {
+	if _, err := decodeSQLiteStatusInput(raw, op, "example", "main", receipt); err == nil {
 		t.Fatal("latest restore input was joined to an unselected snapshot")
 	}
 }

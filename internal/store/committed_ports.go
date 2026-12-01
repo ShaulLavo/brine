@@ -10,7 +10,7 @@ import (
 )
 
 func reserveCommittedPorts(ctx context.Context, tx *sql.Tx, inventory *target.ControlInventory, apps map[string]target.ControlApp, own map[string]bool) error {
-	rows, err := tx.QueryContext(ctx, "SELECT app,current_id FROM release_heads ORDER BY app")
+	rows, err := tx.QueryContext(ctx, "SELECT name,current_release_id FROM apps WHERE retired_at IS NULL AND current_release_id IS NOT NULL ORDER BY name")
 	if err != nil {
 		return err
 	}
@@ -54,7 +54,7 @@ func reserveCommittedPort(ctx context.Context, tx *sql.Tx, inventory *target.Con
 	owned := apps[app]
 	if planned.UDP != nil && planned.UDP.Next != nil {
 		var incarnation string
-		if err := tx.QueryRowContext(ctx, "SELECT incarnation_id FROM release_heads WHERE app=? AND current_id=?", app, id).Scan(&incarnation); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM apps WHERE name=? AND current_release_id=? AND retired_at IS NULL", app, id).Scan(&incarnation); err != nil {
 			return err
 		}
 		owned.UDP = controlUDPRelease(planned, release.Units, incarnation)

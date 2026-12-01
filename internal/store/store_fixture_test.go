@@ -55,7 +55,7 @@ func TestPristineTestControlDBInitialized(t *testing.T) {
 	if err := db.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatal("seed lacks current initialization", version, err)
 	}
-	fresh, err := OpenContext(t.Context(), stateDir(t))
+	fresh, err := OpenReadWrite(t.Context(), stateDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

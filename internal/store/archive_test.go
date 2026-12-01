@@ -171,37 +171,3 @@ func TestArchiveManifestCannotReplaceVerifiedCoverage(t *testing.T) {
 		t.Fatal("changed coverage admitted", err)
 	}
 }
-
-func dropArchiveMigrationFixture(t *testing.T, ctx context.Context, s *Store) {
-	t.Helper()
-	dropEngineMigrationFixture(t, ctx, s)
-	for _, table := range []string{"data_archive_credential_receipts", "data_archive_credential_plans", "data_archive_retention_proofs", "data_archive_deletions", "data_archive_maintenance_plans", "data_archive_retirements", "data_archive_dispositions", "data_archive_manifests", "data_archive_events", "data_archive_fences", "data_archive_operations", "data_archive_plans"} {
-		if _, err := s.db.ExecContext(ctx, "DROP TABLE "+table); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-func TestArchiveMigrationFromSchemaTenPreservesAllocations(t *testing.T) {
-	ctx := context.Background()
-	s := openTest(t)
-	p := storedArchivePlan(t, s)
-	dropArchiveMigrationFixture(t, ctx, s)
-	for _, table := range []string{"data_init_reviews", "data_init_artifacts"} {
-		if _, err := s.db.ExecContext(ctx, "DROP TABLE "+table); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := s.db.ExecContext(ctx, "UPDATE schema_version SET version=10"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	candidate, err := s.ArchiveCandidate(ctx, p.Candidate.App)
-	if err != nil || candidate.Incarnation != p.Candidate.Incarnation || sqliteArchiveDatabase(t, candidate.Databases[0]).Allocation == nil {
-		t.Fatal("migration lost allocation", err)
-	}
-	if err = s.SaveArchivePlan(ctx, p); err != nil {
-		t.Fatal("archive table unavailable", err)
-	}
-}

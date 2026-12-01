@@ -11,94 +11,92 @@ import (
 )
 
 // RecordAllocation persists affirmative host evidence before any writer starts.
-// The store does not inspect/create files. Callers hold the host mutation lock.
-func (s *Store) RecordAllocation(ctx context.Context, receipt data.AllocationReceipt) (resultErr error) {
+func (s *Store) RecordAllocation(ctx context.Context, receipt data.AllocationReceipt) error {
 	if !receipt.Valid() {
 		return ErrInvalid
 	}
-	raw, err := json.Marshal(receipt)
-	if err != nil || len(raw) > 4096 {
+	body, err := json.Marshal(receipt)
+	if err != nil || len(body) > 4096 {
 		return ErrInvalid
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		return recordAllocationTx(ctx, tx, receipt, body)
+	})
+}
+
+func recordAllocationTx(ctx context.Context, tx *sql.Tx, receipt data.AllocationReceipt, body []byte) error {
+	var app data.AppIncarnationID
+	var used bool
+	var existing []byte
+	err := tx.QueryRowContext(ctx, `SELECT app_id,writer_attempted OR initialized_by IS NOT NULL,allocation
+		FROM databases WHERE id=?`, receipt.DatabaseID).Scan(&app, &used, &existing)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
 	if err != nil {
 		return err
 	}
-	defer rollbackOnExit(tx, &resultErr)
-	var incarnation string
-	if err = tx.QueryRowContext(ctx, "SELECT incarnation_id FROM data_databases WHERE id=?", receipt.DatabaseID).Scan(&incarnation); err != nil {
-		return err
-	}
-	if incarnation != string(receipt.IncarnationID) {
+	if used || app != receipt.IncarnationID {
 		return ErrConflict
 	}
-	var history int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_writer_history WHERE database_id=?", receipt.DatabaseID).Scan(&history); err != nil {
-		return err
+	if existing != nil {
+		if !bytes.Equal(existing, body) {
+			return ErrConflict
+		}
+		return nil
 	}
-	if history != 0 {
-		return ErrConflict
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_allocations VALUES(?,?) ON CONFLICT(database_id) DO NOTHING", receipt.DatabaseID, raw); err != nil {
-		return err
-	}
-	var existing []byte
-	if err = tx.QueryRowContext(ctx, "SELECT canonical FROM data_allocations WHERE database_id=?", receipt.DatabaseID).Scan(&existing); err != nil {
-		return err
-	}
-	if !bytes.Equal(existing, raw) {
-		return ErrConflict
-	}
-	return tx.Commit()
-}
-func readAllocation(ctx context.Context, q dataQuerier, database data.DatabaseID) (*data.AllocationReceipt, error) {
-	return readAllocationRecord(ctx, q, "SELECT canonical FROM data_allocations a WHERE database_id=? AND NOT EXISTS(SELECT 1 FROM data_writer_history h WHERE h.database_id=a.database_id)", database)
+	_, err = tx.ExecContext(ctx, "UPDATE databases SET allocation=? WHERE id=?", body, receipt.DatabaseID)
+	return err
 }
 
-// readAllocationRecord decodes one canonical allocation receipt row.
+func readAllocation(ctx context.Context, q dataQuerier, database data.DatabaseID) (*data.AllocationReceipt, error) {
+	return readAllocationRecord(ctx, q, `SELECT allocation FROM databases
+		WHERE id=? AND writer_attempted=0 AND initialized_by IS NULL`, database)
+}
+
 func readAllocationRecord(ctx context.Context, q dataQuerier, query string, database data.DatabaseID) (*data.AllocationReceipt, error) {
-	var raw []byte
-	err := q.QueryRowContext(ctx, query, database).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
+	var body []byte
+	err := q.QueryRowContext(ctx, query, database).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && body == nil {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	var receipt data.AllocationReceipt
-	if len(raw) > 4096 || json.Unmarshal(raw, &receipt) != nil || !receipt.Valid() || receipt.DatabaseID != database {
-		return nil, &IntegrityError{}
-	}
-	encoded, err := json.Marshal(receipt)
-	if err != nil || !bytes.Equal(encoded, raw) {
+	if len(body) > 4096 || !decodePointRecord(body, &receipt) || !receipt.Valid() || receipt.DatabaseID != database {
 		return nil, &IntegrityError{}
 	}
 	return &receipt, nil
 }
+
 func (s *Store) ReadAllocation(ctx context.Context, database data.DatabaseID) (*data.AllocationReceipt, error) {
 	return readAllocation(ctx, s.db, database)
 }
 
-// RecordWriterAttempt consumes untouched absence evidence, including unknown
-// start outcomes. It does not imply that the writer or its health check succeeded.
+// RecordWriterAttempt consumes untouched allocation evidence before execution.
 func (s *Store) RecordWriterAttempt(ctx context.Context, incarnation data.AppIncarnationID, operationID string) error {
 	if !data.ValidID(string(incarnation)) || operationID == "" || len(operationID) > 256 {
 		return ErrInvalid
 	}
-	_, err := s.db.ExecContext(ctx, "INSERT INTO data_writer_history SELECT id,? FROM data_databases WHERE incarnation_id=? ON CONFLICT(database_id,operation_id) DO NOTHING", operationID, incarnation)
-	return err
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE databases SET writer_attempted=1
+			WHERE app_id=? AND writer_attempted=0 AND EXISTS (SELECT 1 FROM apps WHERE id=? AND retired_at IS NULL)`,
+			incarnation, incarnation)
+		return err
+	})
 }
 
-// AllocationHistory distinguishes a never-allocated reservation from retained
-// allocation/writer evidence. Callers must not recreate an old missing directory.
 func (s *Store) AllocationHistory(ctx context.Context, database data.DatabaseID) (bool, error) {
-	var exists int
-	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM data_allocations WHERE database_id=? UNION ALL SELECT 1 FROM data_writer_history WHERE database_id=?)", database, database).Scan(&exists)
-	return exists != 0, err
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM databases
+		WHERE id=? AND (allocation IS NOT NULL OR writer_attempted OR initialized_by IS NOT NULL))`, database).Scan(&exists)
+	return exists, err
 }
+
 func (s *Store) ActiveDataIncarnation(ctx context.Context, app string) (data.AppIncarnationID, error) {
 	var id data.AppIncarnationID
-	err := s.db.QueryRowContext(ctx, "SELECT incarnation_id FROM data_active_incarnations WHERE app=?", app).Scan(&id)
+	err := s.db.QueryRowContext(ctx, "SELECT id FROM apps WHERE name=? AND retired_at IS NULL", app).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -108,12 +106,10 @@ func (s *Store) ActiveDataIncarnation(ctx context.Context, app string) (data.App
 	return id, err
 }
 
-// ReadPreparationEvidence retains measured root/mapping evidence after the
-// untouched-empty receipt has been consumed. It grants no empty-schema proof.
 func (s *Store) ReadPreparationEvidence(ctx context.Context, database data.DatabaseID) (*data.AllocationReceipt, error) {
 	return readPreparationEvidence(ctx, s.db, database)
 }
 
 func readPreparationEvidence(ctx context.Context, q dataQuerier, database data.DatabaseID) (*data.AllocationReceipt, error) {
-	return readAllocationRecord(ctx, q, "SELECT canonical FROM data_allocations WHERE database_id=?", database)
+	return readAllocationRecord(ctx, q, "SELECT allocation FROM databases WHERE id=?", database)
 }

@@ -12,7 +12,7 @@ func TestOpenContextCanceledDoesNotCreateControlFiles(t *testing.T) {
 	root := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	s, err := OpenContext(ctx, root)
+	s, err := OpenReadWrite(ctx, root)
 	if s != nil || !errors.Is(err, context.Canceled) {
 		t.Fatal("canceled startup admitted", err)
 	}

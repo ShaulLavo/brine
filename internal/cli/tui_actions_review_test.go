@@ -242,7 +242,7 @@ func TestReviewU4StopMenuDoesNotPromiseUnchangedRoute(t *testing.T) {
 	m := start(fixtureModel(fixtureHost(), "fixture"))
 	m, _ = press(m, "enter", "p")
 	if strings.Contains(view(m), "stop app; route and data unchanged") {
-		t.Fatal("unconditional stop menu promises unchanged route, but managed StopApp withdraws its route")
+		t.Fatal("unconditional stop menu promises unchanged route, but StopApp withdraws its route")
 	}
 }
 

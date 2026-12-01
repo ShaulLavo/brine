@@ -26,8 +26,6 @@ const (
 	artifactRunnerStorage
 	artifactAdmissionState
 	artifactAdmissionLock
-	artifactAdmissionStageLock
-	artifactAdmissionSettle
 	artifactCount
 )
 
@@ -54,8 +52,6 @@ func enrollmentArtifacts() [artifactCount]enrollmentArtifact {
 	return [artifactCount]enrollmentArtifact{
 		artifactAdmissionState:     {admissionDir + "/state.json", 0644, artifactAdmission, func(*host) []byte { return []byte(`{"version":1,"open":true}`) }},
 		artifactAdmissionLock:      {admissionDir + "/lock", 0644, artifactAdmission, func(*host) []byte { return nil }},
-		artifactAdmissionStageLock: {admissionDir + "/stage.lock", 0644, artifactAdmission, func(*host) []byte { return nil }},
-		artifactAdmissionSettle:    {settleUnitPath, 0644, artifactUpdatable, func(*host) []byte { return []byte(settleUnit) }},
 		artifactBinary:             {binaryPath, 0755, artifactUpdatable, func(h *host) []byte { return h.source }},
 		artifactReconcileUnit:      {reconcileUnitPath, 0644, artifactUpdatable, func(*host) []byte { return []byte(reconcileUnit) }},
 		artifactReconcileGenerator: {reconcileGeneratorPath, 0755, artifactUpdatable, func(*host) []byte { return []byte(reconcileGenerator) }},

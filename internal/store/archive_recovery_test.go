@@ -88,7 +88,7 @@ func assertArchiveReconcileAfterReopen(t *testing.T, boundary string) {
 	t.Helper()
 	ctx := context.Background()
 	home := stateDir(t)
-	s, err := OpenContext(t.Context(), home)
+	s, err := OpenReadWrite(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func assertArchiveReconcileAfterReopen(t *testing.T, boundary string) {
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err = OpenContext(t.Context(), home)
+	s, err = OpenReadWrite(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}

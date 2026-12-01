@@ -3,6 +3,7 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"github.com/ShaulLavo/brine/internal/data"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -69,10 +70,13 @@ func (p Plan) ResolvedIncarnation() string {
 	if p.UDP.Incarnation != "" {
 		return p.UDP.Incarnation
 	}
-	if p.Kind == Create {
-		return p.Hash
+	if p.Kind != Create || !validHash(p.Hash) {
+		return ""
 	}
-	return ""
+	if len(p.DataMounts) != 0 {
+		return string(p.DataMounts[0].Database.IncarnationID)
+	}
+	return strings.TrimPrefix(p.Hash, "sha256:")[:32]
 }
 
 // ValidateUDPExecution rejects incomplete direct-consumer payloads. Fresh
@@ -88,7 +92,7 @@ func ValidateUDPExecution(p Plan, d policy.Desired) error {
 		return nil
 	}
 	u := p.UDP
-	if u == nil || !validHash(p.Hash) || !validHash(p.ResolvedIncarnation()) || u.Keep != "" && (u.Next == nil || u.Retire != nil) {
+	if u == nil || !validHash(p.Hash) || !data.ValidID(p.ResolvedIncarnation()) || u.Keep != "" && (u.Next == nil || u.Retire != nil) {
 		return ErrInvalidUDPExecution
 	}
 	if p.Lifecycle != RemoveApp && (u.Next != nil) != (d.UDP != nil) {
@@ -216,13 +220,13 @@ func canonicalUDPState(s *UDPState) error {
 	}
 	slices.SortFunc(s.Incarnations, func(a, b AppIncarnation) int { return strings.Compare(a.App, b.App) })
 	for i, v := range s.Incarnations {
-		if v.App == "" || !validHash(v.ID) || i > 0 && s.Incarnations[i-1].App == v.App {
+		if v.App == "" || !data.ValidID(v.ID) || i > 0 && s.Incarnations[i-1].App == v.App {
 			return fmt.Errorf("invalid app incarnation")
 		}
 	}
 	slices.SortFunc(s.Reservations, func(a, b UDPReservation) int { return strings.Compare(a.ID, b.ID) })
 	for i, r := range s.Reservations {
-		if r.ID == "" || r.App == "" || !validHash(r.Incarnation) || r.Endpoint.Validate() != nil || i > 0 && s.Reservations[i-1].ID == r.ID {
+		if r.ID == "" || r.App == "" || !data.ValidID(r.Incarnation) || r.Endpoint.Validate() != nil || i > 0 && s.Reservations[i-1].ID == r.ID {
 			return fmt.Errorf("invalid UDP reservation")
 		}
 		if r.State != "active" && r.State != "staged" && r.State != "releasing" || (r.State != "active") != (r.Owner != "") {
