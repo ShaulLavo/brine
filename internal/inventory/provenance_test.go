@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -613,6 +614,67 @@ func TestManyAppConnectedPlanAndApplyParity(t *testing.T) {
 		}
 		if !reflect.DeepEqual(driftOp, driftFull) || driftOp.Changed == 0 {
 			t.Fatalf("drift paths diverged: op=%+v full=%+v", driftOp, driftFull)
+		}
+	})
+
+	t.Run("foreign_listener_taken_during_inspect_changes_rebuilt_plan_hash", func(t *testing.T) {
+		f, r, control, baseIn := manyAppParityFixture(t)
+		c := Collector{
+			FS:             f,
+			Runner:         r,
+			IdentityKey:    []byte("fixture-only-key"),
+			StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil },
+			OperationState: func(context.Context, string, string) (target.ControlInventory, error) { return control, nil },
+		}
+		initialSnap, err := c.CollectPlan(t.Context(), "newapp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := baseIn
+		in.Snapshot = initialSnap
+		in.State.Target = initialSnap.Identity
+		in.State.Generation = *initialSnap.Generation.Value
+		planned, err := plan.Build(in)
+		if err != nil || planned.Kind != plan.Create || planned.HostPort != 20002 {
+			t.Fatalf("initial plan=%+v err=%v", planned, err)
+		}
+		// Simulate a foreign process binding approved port 20002 DURING podman inspect.
+		r.commands = nil
+		r.onInspect = func(_ context.Context, _ []string) (string, error, bool) {
+			r.mu.Lock()
+			r.base["ss -H -ltnpe"] = "LISTEN 0 128 127.0.0.1:20001 0.0.0.0:*\nLISTEN 0 128 127.0.0.1:20002 0.0.0.0:*"
+			r.mu.Unlock()
+			return "", nil, false
+		}
+		opAfter, err := c.CollectPlanFor(t.Context(), "op-mid-inspect", planned.Hash, "newapp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lastInspect, firstSS := -1, -1
+		for i, cmd := range r.commands {
+			if strings.HasPrefix(cmd, "podman --remote=false inspect ") {
+				lastInspect = i
+			}
+			if firstSS == -1 && strings.HasPrefix(cmd, "ss -H ") {
+				firstSS = i
+			}
+		}
+		if lastInspect < 0 || firstSS < 0 || firstSS < lastInspect {
+			t.Fatalf("expected ss capture after inspect batches: lastInspect=%d firstSS=%d cmds=%v", lastInspect, firstSS, r.commands)
+		}
+		if opAfter.UsedPorts.Value == nil || !slices.Contains(*opAfter.UsedPorts.Value, target.Port(20002)) {
+			t.Fatalf("operation-bound collection missed foreign listener taken during inspect: used=%+v", opAfter.UsedPorts)
+		}
+		inAfter := baseIn
+		inAfter.Snapshot = opAfter
+		inAfter.State.Target = opAfter.Identity
+		inAfter.State.Generation = *opAfter.Generation.Value
+		rebuilt, err := plan.Build(inAfter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rebuilt.Hash == planned.Hash || rebuilt.HostPort == planned.HostPort {
+			t.Fatalf("rebuilt plan missed port taken during inspect: planned=(%s port=%d) rebuilt=(%s port=%d)", planned.Hash, planned.HostPort, rebuilt.Hash, rebuilt.HostPort)
 		}
 	})
 }

@@ -184,7 +184,7 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 			}
 			collector := Collector{FS: f, Runner: r, RunnerUser: "brine"}
 			artifacts := collector.discoverApps(context.Background(), &snapshot, "/home/brine", true, nil)
-			collector.enrichRuntime(context.Background(), &snapshot, collectionRequest{mode: collectFull}, &artifacts, nil, rawListeners{})
+			collector.enrichRuntime(context.Background(), &snapshot, collectionRequest{mode: collectFull}, &artifacts, nil)
 			imageContext := context.Background()
 			if tc.name == "running after deploy within request budget" {
 				var cancel context.CancelFunc
@@ -266,7 +266,7 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 					t.Fatal(firstStop, err)
 				}
 				artifacts = collector.discoverApps(context.Background(), &snapshot, "/home/brine", true, nil)
-				collector.enrichRuntime(context.Background(), &snapshot, collectionRequest{mode: collectFull}, &artifacts, nil, rawListeners{})
+				collector.enrichRuntime(context.Background(), &snapshot, collectionRequest{mode: collectFull}, &artifacts, nil)
 				collector.images(context.Background(), &snapshot, "/home/brine", collectionRequest{mode: collectFull}, artifacts)
 				in.Snapshot = snapshot
 				next, err := plan.Build(in)

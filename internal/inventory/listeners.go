@@ -23,11 +23,11 @@ type rawUDPSocket struct {
 }
 
 type rawListeners struct {
-	ok             bool
-	tcpLines       []listenerLine
-	udpLines       []listenerLine
-	udpSockets     []rawUDPSocket
-	udpParseFailed bool
+	ok                bool
+	tcpLines          []listenerLine
+	udpLines          []listenerLine
+	udpSockets        []rawUDPSocket
+	malformedUDPPorts []target.Port
 }
 
 func (c Collector) readRawListeners(ctx context.Context) rawListeners {
@@ -43,12 +43,19 @@ func (c Collector) readRawListeners(ctx context.Context) rawListeners {
 	for _, line := range udpLines {
 		socket, ok := observedUDPSocket(line.Address, line.Port, line.Text)
 		if !ok {
-			raw.udpParseFailed = true
+			raw.malformedUDPPorts = append(raw.malformedUDPPorts, malformedUDPPort(line))
 			continue
 		}
 		raw.udpSockets = append(raw.udpSockets, rawUDPSocket{line: line, socket: socket})
 	}
 	return raw
+}
+
+func malformedUDPPort(line listenerLine) target.Port {
+	if strings.ContainsRune(line.Address, '[') && !strings.ContainsRune(line.Address, ']') {
+		return 0
+	}
+	return line.Port
 }
 
 func (c Collector) readListenerProtocol(ctx context.Context, protocol string) ([]listenerLine, error) {
@@ -123,20 +130,10 @@ func (c Collector) resolveListeners(ctx context.Context, s *target.Snapshot, hom
 }
 
 func (c Collector) resolveUDPSockets(ctx context.Context, s *target.Snapshot, home string, req collectionRequest, artifacts appArtifacts, control *target.ControlInventory, raw rawListeners, bindings map[string]listenerBinding, applyControl bool) {
-	if raw.udpParseFailed {
+	rows, ok := selectUDPRows(req, s, artifacts, control, raw)
+	if !ok {
 		s.UDPSockets = unknown[[]target.UDPSocket]()
 		return
-	}
-	rows := raw.udpSockets
-	if req.mode == collectStatus {
-		scope := statusUDPScope(req.app, artifacts, control)
-		filtered := make([]rawUDPSocket, 0, len(rows))
-		for _, row := range rows {
-			if udpScopeOverlaps(scope, row.socket.Address, row.socket.Port) {
-				filtered = append(filtered, row)
-			}
-		}
-		rows = filtered
 	}
 	seen := map[target.UDPSocket]bool{}
 	sockets := make([]target.UDPSocket, 0, len(rows))
@@ -153,6 +150,27 @@ func (c Collector) resolveUDPSockets(ctx context.Context, s *target.Snapshot, ho
 	if applyControl {
 		c.bindUDPControl(ctx, s, control, artifacts.publications, home)
 	}
+}
+
+func selectUDPRows(req collectionRequest, s *target.Snapshot, artifacts appArtifacts, control *target.ControlInventory, raw rawListeners) ([]rawUDPSocket, bool) {
+	if req.mode != collectStatus {
+		return raw.udpSockets, len(raw.malformedUDPPorts) == 0
+	}
+	var apps []target.App
+	if s.Apps.Value != nil {
+		apps = *s.Apps.Value
+	}
+	scope := statusUDPScope(req.app, apps, artifacts, control)
+	if malformedUDPAffectsScope(raw.malformedUDPPorts, scope) {
+		return nil, false
+	}
+	filtered := make([]rawUDPSocket, 0, len(raw.udpSockets))
+	for _, row := range raw.udpSockets {
+		if udpScopeOverlaps(scope, row.socket.Address, row.socket.Port) {
+			filtered = append(filtered, row)
+		}
+	}
+	return filtered, true
 }
 
 type listenerLine struct {

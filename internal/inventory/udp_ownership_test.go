@@ -272,17 +272,84 @@ func TestNamedStatusUDPDuplicateAndMalformedRowScoping(t *testing.T) {
 	})
 
 	t.Run("malformed_row_of_unknown_scope_remains_unknown", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			row  string
+		}{
+			{"unparseable_port", "UNCONN 0 0 [unparseable-endpoint 0.0.0.0:*"},
+			{"unclosed_bracket_port_ambiguous", "UNCONN 0 0 [fe80::1:5353 [::]:*"},
+			{"malformed_address_on_overlapping_port", "UNCONN 0 0 [fe80::1%eth0]:4433 [::]:*"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f, r, control, current, state := setup()
+				r["ss -H -lunpe"] = udpOwnedLine + "\n" + tc.row + "\n"
+				c := Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}
+				scopedSnap, err := c.CollectStatus(t.Context(), "api")
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := udpready.Check(scopedSnap, "api", *current.UDP, current.Units)
+				status := apps.UDPStatusFor(scopedSnap, state, current)
+				if scopedSnap.UDPSockets.Status != target.Unknown || got.Local != udpready.Unknown || status.Local != udpready.Unknown {
+					t.Fatalf("%s: malformed row was ignored: check=%+v status=%+v sockets=%+v", tc.name, got, status, scopedSnap.UDPSockets)
+				}
+			})
+		}
+	})
+
+	t.Run("malformed_address_on_disjoint_parsed_port_leaves_named_app_ready", func(t *testing.T) {
+		for _, badRow := range []string{
+			"UNCONN 0 0 [fe80::1%eth0]:5353 [::]:* ino:99001",
+			"UNCONN 0 0 bad-host:5353 0.0.0.0:* ino:99002",
+		} {
+			f, r, control, current, state := setup()
+			r["ss -H -lunpe"] = udpOwnedLine + "\n" + badRow + "\n"
+			c := Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}
+			// Whole-host full inventory still rejects malformed UDP addresses.
+			fullSnap, err := c.Collect(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fullSnap.UDPSockets.Status != target.Unknown {
+				t.Fatalf("full inventory ignored malformed UDP row %q: %+v", badRow, fullSnap.UDPSockets)
+			}
+			// Named status rules out overlap on port 5353 and leaves app on 4433 Ready.
+			scopedSnap, err := c.CollectStatus(t.Context(), "api")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := udpready.Check(scopedSnap, "api", *current.UDP, current.Units)
+			status := apps.UDPStatusFor(scopedSnap, state, current)
+			if got.Local != udpready.Ready || status.Local != udpready.Ready {
+				t.Fatalf("disjoint malformed row %q broke named UDP readiness: check=%+v status=%+v sockets=%+v", badRow, got, status, scopedSnap.UDPSockets)
+			}
+		}
+	})
+
+	t.Run("duplicates_on_unchecked_former_port_leave_current_socket_ready", func(t *testing.T) {
 		f, r, control, current, state := setup()
-		r["ss -H -lunpe"] = udpOwnedLine + "\nUNCONN 0 0 [unparseable-endpoint 0.0.0.0:*\n"
+		// Active app "api" previously used 4434 (recorded in RetiredUDP), but its current
+		// live release is on 4433 and retired-absence does not run for an active app.
+		former := target.Known([]target.ControlUDPEndpoint{{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4434}})
+		control.Apps[0].RetiredUDP = &former
+		dupFormer := `UNCONN 0 0 192.0.2.10:4434 0.0.0.0:* users:(("other",pid=9003,fd=12)) ino:90003 sk:3`
+		r["ss -H -lunpe"] = udpOwnedLine + "\n" + dupFormer + "\n" + dupFormer
 		c := Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}
+		fullSnap, err := c.Collect(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fullSnap.UDPSockets.Status != target.Unknown {
+			t.Fatalf("full inventory should reject duplicates on 4434: %+v", fullSnap.UDPSockets)
+		}
 		scopedSnap, err := c.CollectStatus(t.Context(), "api")
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := udpready.Check(scopedSnap, "api", *current.UDP, current.Units)
 		status := apps.UDPStatusFor(scopedSnap, state, current)
-		if scopedSnap.UDPSockets.Status != target.Unknown || got.Local != udpready.Unknown || status.Local != udpready.Unknown {
-			t.Fatalf("malformed row of unknown scope was ignored: check=%+v status=%+v sockets=%+v", got, status, scopedSnap.UDPSockets)
+		if got.Local != udpready.Ready || status.Local != udpready.Ready {
+			t.Fatalf("duplicates on unchecked former port 4434 broke current socket 4433: check=%+v status=%+v sockets=%+v", got, status, scopedSnap.UDPSockets)
 		}
 	})
 
@@ -294,8 +361,13 @@ func TestNamedStatusUDPDuplicateAndMalformedRowScoping(t *testing.T) {
 		f.dirs[dir] = append(f.dirs[dir], fixtureEntry("blocked.container"))
 		f.files[dir+"/blocked.container"] = "# Brine-owned plan=sha256:" + strings.Repeat("a", 64) + "\n[Container]\nPublishPort=127.0.0.1:20099:8080\n"
 		retired := target.Known([]target.ControlUDPEndpoint{{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433}})
+		id, err := (Collector{FS: f, IdentityKey: []byte("fixture")}).Identity(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
 		control := target.ControlInventory{
 			Generation: 1,
+			Target:     &id,
 			Apps: []target.ControlApp{
 				{
 					Name:   "api",
@@ -323,7 +395,7 @@ func TestNamedStatusUDPDuplicateAndMalformedRowScoping(t *testing.T) {
 				"ip -j addr show": baseR["ip -j addr show"],
 				"passt --version": "passt 1",
 				"podman --remote=false secret ls --format {{.ID}} {{.Name}}":          "",
-				"podman --remote=false ps --all --format " + containerInventoryFormat: "systemd-api api.service\nsystemd-blocked blocked.service\n",
+				"podman --remote=false ps --all --format " + containerInventoryFormat: `{"name":"systemd-api","unit":"api.service"}` + "\n" + `{"name":"systemd-blocked","unit":"blocked.service"}` + "\n",
 			},
 			unitStates: map[string]string{
 				"api.service":     "active",
@@ -345,9 +417,64 @@ func TestNamedStatusUDPDuplicateAndMalformedRowScoping(t *testing.T) {
 		if br.blockedInvoked != 0 {
 			t.Fatalf("blocked unrelated app was invoked %d times", br.blockedInvoked)
 		}
-		// api was enriched because it holds the overlapping reservation, proving old's retired UDP endpoint is legitimately reused!
+		// api was enriched because it owns the matching observed socket, proving old's retired UDP endpoint is legitimately reused.
 		if !retiredUDPAbsent(scopedSnap, control.Apps[2]) {
 			t.Fatalf("retired UDP absence proof failed when api legitimately reused endpoint: sockets=%+v", scopedSnap.UDPSockets)
+		}
+	})
+
+	t.Run("configured_blocked_neighbor_not_probed_when_no_matching_socket_observed", func(t *testing.T) {
+		f, baseR, _, _, _ := setup()
+		dir := "/home/brine/.config/containers/systemd"
+		// Neighbor "blocked" pins BOTH old's retired TCP port (20080) and retired UDP endpoint
+		// (192.0.2.10:4433), but ss observes zero sockets on either port.
+		f.dirs[dir] = []fs.DirEntry{fixtureEntry("blocked.container")}
+		delete(f.files, dir+"/api.container")
+		f.files[dir+"/blocked.container"] = "# Brine-owned plan=sha256:" + strings.Repeat("a", 64) + "\n[Container]\nPublishPort=127.0.0.1:20080:8080\nPublishPort=192.0.2.10:4433:7777/udp\n"
+		retired := target.Known([]target.ControlUDPEndpoint{{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433}})
+		id, err := (Collector{FS: f, IdentityKey: []byte("fixture")}).Identity(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		control := target.ControlInventory{
+			Generation: 1,
+			Target:     &id,
+			Apps: []target.ControlApp{
+				{Name: "blocked", Status: target.KnownStatus},
+				{Name: "old", Status: target.Absent, RetiredPorts: []target.Port{20080}, RetiredUDP: &retired},
+			},
+		}
+		br := &batchFakeRunner{
+			base: fakeRunner{
+				"uname -m":        "aarch64",
+				"ss -H -ltnpe":    "",
+				"ss -H -lunpe":    "",
+				"ip -j addr show": baseR["ip -j addr show"],
+				"passt --version": "passt 1",
+				"podman --remote=false secret ls --format {{.ID}} {{.Name}}":          "",
+				"podman --remote=false ps --all --format " + containerInventoryFormat: `{"name":"systemd-blocked","unit":"blocked.service"}` + "\n",
+			},
+			blockedUnits: map[string]bool{"blocked.service": true},
+			blockedNames: map[string]bool{"systemd-blocked": true},
+		}
+		c := Collector{FS: f, Runner: br, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		scopedSnap, err := c.CollectStatus(ctx, "old")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if br.blockedInvoked != 0 || len(br.systemdCalls) != 0 || len(br.inspectCalls) != 0 {
+			t.Fatalf("blocked neighbor probed without matching sockets: blocked=%d systemd=%v inspect=%v", br.blockedInvoked, br.systemdCalls, br.inspectCalls)
+		}
+		var oldApp target.App
+		for _, a := range *scopedSnap.Apps.Value {
+			if a.Name == "old" {
+				oldApp = a
+			}
+		}
+		if oldApp.AllocatedHostPort.Status != target.Absent || oldApp.Image.Status != target.Absent {
+			t.Fatalf("old absence not established with zero sockets: %+v", oldApp)
 		}
 	})
 }

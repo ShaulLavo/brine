@@ -214,9 +214,11 @@ func (c Collector) collect(ctx context.Context, req collectionRequest) (target.S
 	if !c.hostOnly {
 		artifacts = c.discoverApps(ctx, &s, home, exists, control)
 	}
-	raw := c.readRawListeners(ctx)
+	var raw rawListeners
 	if !c.hostOnly && artifacts.ready {
-		c.enrichRuntime(ctx, &s, req, &artifacts, control, raw)
+		raw = c.enrichRuntime(ctx, &s, req, &artifacts, control)
+	} else {
+		raw = c.readRawListeners(ctx)
 	}
 	udpPorts := c.resolveListeners(ctx, &s, home, req, artifacts, control, raw, !c.hostOnly)
 	if !c.hostOnly {

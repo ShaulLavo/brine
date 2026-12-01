@@ -706,7 +706,7 @@ func manyAppFixture(t *testing.T, count int) (fixtureFS, *batchFakeRunner, targe
 			r.unitStates[name+".service"] = "inactive"
 		} else {
 			r.unitStates[name+".service"] = "active"
-			psLines = append(psLines, fmt.Sprintf("systemd-%s %s.service", name, name))
+			psLines = append(psLines, fmt.Sprintf(`{"name":"systemd-%s","unit":"%s.service"}`, name, name))
 			r.inspectRecords["systemd-"+name] = fmt.Sprintf(`{"name":"systemd-%s","running":true,"unit":"%s.service","network":"pasta","ports":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"%d"}]}}`, name, name, port)
 		}
 		if i < 4 {
@@ -752,9 +752,10 @@ func TestManyAppBatchingAndSingleMetadataListing(t *testing.T) {
 	if len(r.systemdCalls) != 2 || len(r.systemdCalls[0]) != maxBatchCount || len(r.systemdCalls[1]) != 8 {
 		t.Fatalf("unexpected systemd batching: %d batches (%v)", len(r.systemdCalls), r.systemdCalls)
 	}
-	// 32 active apps (8 inactive missing containers skipped!) -> 1 inspect batch of 32.
-	if len(r.inspectCalls) != 1 || len(r.inspectCalls[0]) != 32 {
-		t.Fatalf("unexpected inspect batching: %d batches (len0=%d)", len(r.inspectCalls), len(r.inspectCalls[0]))
+	// 32 active apps (8 inactive missing containers skipped!) -> 2 inspect batches of 16 (256 KiB / 16 KiB).
+	maxInspectChunk := maxBatchForOutput(maxBatchCount, runtimeOutputLimit, containerOutputLimit)
+	if len(r.inspectCalls) != 2 || len(r.inspectCalls[0]) != maxInspectChunk || len(r.inspectCalls[1]) != maxInspectChunk {
+		t.Fatalf("unexpected inspect batching: %d batches (lens=%d,%d)", len(r.inspectCalls), len(r.inspectCalls[0]), len(r.inspectCalls[1]))
 	}
 	appsByName := map[string]target.App{}
 	for _, a := range *snap.Apps.Value {
@@ -815,6 +816,18 @@ func TestNamedStatusNeverInvokesBlockedUnrelatedDetailProbe(t *testing.T) {
 	}
 	if len(r.inspectCalls) != 1 || !slices.Equal(r.inspectCalls[0], []string{"systemd-app-01"}) {
 		t.Fatalf("expected only app-01 inspect call, got %v", r.inspectCalls)
+	}
+	inspectIdx, ssIdx := -1, -1
+	for i, cmd := range r.commands {
+		if strings.HasPrefix(cmd, "podman --remote=false inspect ") {
+			inspectIdx = i
+		}
+		if ssIdx == -1 && strings.HasPrefix(cmd, "ss -H ") {
+			ssIdx = i
+		}
+	}
+	if inspectIdx < 0 || ssIdx < 0 || ssIdx < inspectIdx {
+		t.Fatalf("named status should capture ss after selected app direct reads: inspect=%d ss=%d", inspectIdx, ssIdx)
 	}
 	for _, a := range *snap.Apps.Value {
 		if a.Name == "app-01" {
@@ -993,8 +1006,8 @@ func TestBatchRuntimeEdgeCases(t *testing.T) {
 	})
 
 	t.Run("disappeared_container_partial_stdout_discards_only_failed_chunk", func(t *testing.T) {
-		// 42 active apps -> 2 inspect chunks: chunk 0 (32 containers) succeeds, chunk 1 (10 containers)
-		// returns partial stdout + error because one container disappeared between ps --all and inspect.
+		// 45 active apps -> 3 inspect chunks (16 + 16 + 13): chunks 0 and 1 succeed, chunk 2 (13 containers)
+		// returns partial stdout + error because app-40 disappeared between ps --all and inspect.
 		f, r, control := manyAppFixture(t, 45)
 		for i := range 45 {
 			name := fmt.Sprintf("app-%02d", i)
@@ -1003,7 +1016,7 @@ func TestBatchRuntimeEdgeCases(t *testing.T) {
 		}
 		var ps []string
 		for i := range 45 {
-			ps = append(ps, fmt.Sprintf("systemd-app-%02d app-%02d.service", i, i))
+			ps = append(ps, fmt.Sprintf(`{"name":"systemd-app-%02d","unit":"app-%02d.service"}`, i, i))
 		}
 		r.base["podman --remote=false ps --all --format "+containerInventoryFormat] = strings.Join(ps, "\n") + "\n"
 		delete(r.inspectRecords, "systemd-app-40") // disappeared between listing and inspect!
@@ -1011,9 +1024,9 @@ func TestBatchRuntimeEdgeCases(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Exactly 2 inspect calls (no per-app retry storm!).
-		if len(r.inspectCalls) != 2 {
-			t.Fatalf("expected 2 bounded inspect chunks without per-app retries, got %d", len(r.inspectCalls))
+		// Exactly 3 bounded inspect chunks (no per-app retry storm!).
+		if len(r.inspectCalls) != 3 {
+			t.Fatalf("expected 3 bounded inspect chunks without per-app retries, got %d", len(r.inspectCalls))
 		}
 		for _, a := range *snap.Apps.Value {
 			if !strings.HasPrefix(a.Name, "app-") {
@@ -1021,11 +1034,60 @@ func TestBatchRuntimeEdgeCases(t *testing.T) {
 			}
 			if a.Name < "app-32" {
 				if a.AllocatedHostPort.Status != target.KnownStatus {
-					t.Fatalf("healthy chunk 0 app %s poisoned: %+v", a.Name, a)
+					t.Fatalf("healthy chunk app %s poisoned: %+v", a.Name, a)
 				}
 			} else if a.AllocatedHostPort.Status != target.Unknown {
-				t.Fatalf("failed chunk 1 app %s trusted partial stdout: %+v", a.Name, a)
+				t.Fatalf("failed chunk 2 app %s trusted partial stdout: %+v", a.Name, a)
 			}
+		}
+	})
+
+	t.Run("large_valid_inspect_records_respect_output_budget_without_overflow", func(t *testing.T) {
+		// 32 valid active containers each carrying ~10 KiB of unbound image EXPOSE entries
+		// (each < 16 KiB runtimeOutputLimit, combined ~320 KiB > 256 KiB containerOutputLimit).
+		// Budget-derived chunking must preserve every valid allocation without chunk overflow.
+		f, r, control := manyAppFixture(t, 32)
+		var exposed strings.Builder
+		for port := 10000; port < 10650; port++ {
+			fmt.Fprintf(&exposed, `,"%d/tcp":null`, port)
+		}
+		extra := exposed.String()
+		var ps []string
+		totalBytes := 0
+		for i := range 32 {
+			name := fmt.Sprintf("app-%02d", i)
+			r.unitStates[name+".service"] = "active"
+			ps = append(ps, fmt.Sprintf(`{"name":"systemd-%s","unit":"%s.service"}`, name, name))
+			rec := fmt.Sprintf(`{"name":"systemd-%s","running":true,"unit":"%s.service","network":"pasta","ports":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"%d"}]%s}}`, name, name, 20100+i, extra)
+			if len(rec) >= runtimeOutputLimit {
+				t.Fatalf("single fixture record %d exceeds per-record cap %d", len(rec), runtimeOutputLimit)
+			}
+			totalBytes += len(rec) + 1
+			r.inspectRecords["systemd-"+name] = rec
+		}
+		if totalBytes <= containerOutputLimit {
+			t.Fatalf("combined fixture size %d did not exceed aggregate cap %d", totalBytes, containerOutputLimit)
+		}
+		r.base["podman --remote=false ps --all --format "+containerInventoryFormat] = strings.Join(ps, "\n") + "\n"
+		snap, err := (Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}).Collect(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.inspectCalls) != 2 || len(r.inspectCalls[0]) != 16 || len(r.inspectCalls[1]) != 16 {
+			t.Fatalf("expected 2 chunks of 16, got %d chunks: %v", len(r.inspectCalls), r.inspectCalls)
+		}
+		seen := 0
+		for _, a := range *snap.Apps.Value {
+			if !strings.HasPrefix(a.Name, "app-") {
+				continue
+			}
+			if a.AllocatedHostPort.Status != target.KnownStatus || a.AllocatedHostPort.Value == nil {
+				t.Fatalf("valid allocation dropped for %s: %+v", a.Name, a)
+			}
+			seen++
+		}
+		if seen != 32 {
+			t.Fatalf("verified %d apps, want 32", seen)
 		}
 	})
 

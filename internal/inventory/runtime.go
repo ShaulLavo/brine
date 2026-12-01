@@ -3,13 +3,12 @@ package inventory
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"io"
 	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
 
-	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -62,23 +61,47 @@ func (c Collector) readContainerListing(ctx context.Context) containerListing {
 	return parseContainerListing(out)
 }
 
+type containerListingRecord struct {
+	Name *string `json:"name"`
+	Unit *string `json:"unit"`
+}
+
 func parseContainerListing(out string) containerListing {
 	names := map[string]bool{}
 	units := map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if len(fields) > 2 || !safeToken.MatchString(fields[0]) || len(fields) == 2 && !safeToken.MatchString(fields[1]) {
+		record, ok := decodeContainerListingLine(line)
+		if !ok || names[*record.Name] {
 			return containerListing{}
 		}
-		names[fields[0]] = true
-		if len(fields) == 2 {
-			units[fields[1]] = true
+		names[*record.Name] = true
+		if *record.Unit != "" {
+			units[*record.Unit] = true
 		}
 	}
 	return containerListing{valid: true, names: names, units: units}
+}
+
+func decodeContainerListingLine(line string) (containerListingRecord, bool) {
+	dec := json.NewDecoder(strings.NewReader(line))
+	dec.DisallowUnknownFields()
+	var record containerListingRecord
+	if dec.Decode(&record) != nil {
+		return containerListingRecord{}, false
+	}
+	if dec.Decode(&struct{}{}) != io.EOF {
+		return containerListingRecord{}, false
+	}
+	if record.Name == nil || record.Unit == nil || !safeToken.MatchString(*record.Name) {
+		return containerListingRecord{}, false
+	}
+	if *record.Unit != "" && !safeToken.MatchString(*record.Unit) {
+		return containerListingRecord{}, false
+	}
+	return record, true
 }
 
 type runtimeRecord struct {
@@ -89,51 +112,51 @@ type runtimeRecord struct {
 	Ports   map[string][]runtimeBinding `json:"ports"`
 }
 
-type inspectOutcome struct {
-	pub           target.Observation[publication]
-	failed        bool
-	outputLimited bool
-}
-
-func (c Collector) queryInspectBatches(ctx context.Context, stems []string, criticalStem string) map[string]inspectOutcome {
-	results := make(map[string]inspectOutcome, len(stems))
-	for _, chunk := range buildBatches(stems, criticalStem) {
+func (c Collector) queryInspectBatches(ctx context.Context, stems []string, criticalStem string) map[string]target.Observation[publication] {
+	results := make(map[string]target.Observation[publication], len(stems))
+	maxChunk := maxBatchForOutput(maxBatchCount, runtimeOutputLimit, containerOutputLimit)
+	for _, chunk := range buildBatches(stems, criticalStem, maxChunk) {
 		if ctx.Err() != nil {
 			break
 		}
-		names := make([]string, len(chunk))
-		stemByName := make(map[string]string, len(chunk))
-		for i, stem := range chunk {
-			name := "systemd-" + stem
-			names[i] = name
-			stemByName[name] = stem
-		}
-		args := append([]string{"--remote=false", "inspect", "--type", "container", "--format", runtimePortFormat}, names...)
-		limit := batchLimit(len(names), runtimeOutputLimit, containerOutputLimit)
-		out, err := c.probe(ctx, limit, "podman", args...)
-		if err != nil {
-			limited := errors.Is(err, localexec.ErrOutputLimit)
-			for _, stem := range chunk {
-				results[stem] = inspectOutcome{pub: unknown[publication](), failed: true, outputLimited: limited}
-			}
-			continue
-		}
-		parsed, ok := parseInspectBatch(out, stemByName)
-		if !ok {
-			for _, stem := range chunk {
-				results[stem] = inspectOutcome{pub: unknown[publication]()}
-			}
-			continue
-		}
-		for _, stem := range chunk {
-			pub, found := parsed[stem]
-			if !found {
-				pub = unknown[publication]()
-			}
-			results[stem] = inspectOutcome{pub: pub}
-		}
+		c.queryInspectChunk(ctx, chunk, results)
 	}
 	return results
+}
+
+func (c Collector) queryInspectChunk(ctx context.Context, chunk []string, results map[string]target.Observation[publication]) {
+	names := make([]string, len(chunk))
+	stemByName := make(map[string]string, len(chunk))
+	for i, stem := range chunk {
+		name := "systemd-" + stem
+		names[i] = name
+		stemByName[name] = stem
+	}
+	args := append([]string{"--remote=false", "inspect", "--type", "container", "--format", runtimePortFormat}, names...)
+	limit := batchLimit(len(names), runtimeOutputLimit, containerOutputLimit)
+	out, err := c.probe(ctx, limit, "podman", args...)
+	if err != nil {
+		markInspectUnknown(chunk, results)
+		return
+	}
+	parsed, ok := parseInspectBatch(out, stemByName)
+	if !ok {
+		markInspectUnknown(chunk, results)
+		return
+	}
+	for _, stem := range chunk {
+		pub, found := parsed[stem]
+		if !found {
+			pub = unknown[publication]()
+		}
+		results[stem] = pub
+	}
+}
+
+func markInspectUnknown(chunk []string, results map[string]target.Observation[publication]) {
+	for _, stem := range chunk {
+		results[stem] = unknown[publication]()
+	}
 }
 
 func parseInspectBatch(out string, stemByName map[string]string) (map[string]target.Observation[publication], bool) {

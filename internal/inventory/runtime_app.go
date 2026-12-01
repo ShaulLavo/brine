@@ -35,19 +35,12 @@ func containerStem(units []target.Unit) (string, bool) {
 	return stem, stem != ""
 }
 
-func (c Collector) enrichRuntime(ctx context.Context, s *target.Snapshot, req collectionRequest, artifacts *appArtifacts, control *target.ControlInventory, raw rawListeners) {
+func (c Collector) enrichRuntime(ctx context.Context, s *target.Snapshot, req collectionRequest, artifacts *appArtifacts, control *target.ControlInventory) rawListeners {
 	if !artifacts.runner || s.Apps.Status != target.KnownStatus || s.Apps.Value == nil {
-		return
+		return c.readRawListeners(ctx)
 	}
 	if req.mode == collectStatus {
-		if _, ok := artifacts.stems[req.app]; ok {
-			c.enrichAppSet(ctx, s, []string{req.app}, req.app, artifacts)
-		}
-		deps := c.statusDependencyApps(ctx, req.app, *s, *artifacts, control, raw)
-		if len(deps) > 0 {
-			c.enrichAppSet(ctx, s, deps, "", artifacts)
-		}
-		return
+		return c.enrichStatusRuntime(ctx, s, req.app, artifacts, control)
 	}
 	names := make([]string, 0, len(artifacts.stems))
 	for name := range artifacts.stems {
@@ -59,6 +52,19 @@ func (c Collector) enrichRuntime(ctx context.Context, s *target.Snapshot, req co
 		critical = req.app
 	}
 	c.enrichAppSet(ctx, s, names, critical, artifacts)
+	return c.readRawListeners(ctx)
+}
+
+func (c Collector) enrichStatusRuntime(ctx context.Context, s *target.Snapshot, app string, artifacts *appArtifacts, control *target.ControlInventory) rawListeners {
+	if _, ok := artifacts.stems[app]; ok {
+		c.enrichAppSet(ctx, s, []string{app}, app, artifacts)
+	}
+	raw := c.readRawListeners(ctx)
+	deps := c.statusDependencyApps(ctx, app, *s, *artifacts, control, raw)
+	if len(deps) > 0 {
+		c.enrichAppSet(ctx, s, deps, "", artifacts)
+	}
+	return raw
 }
 
 func (c Collector) enrichAppSet(ctx context.Context, s *target.Snapshot, appNames []string, criticalApp string, artifacts *appArtifacts) {
@@ -96,25 +102,7 @@ func (c Collector) enrichAppSet(ctx context.Context, s *target.Snapshot, appName
 		artifacts.inactive[name] = state.stopped
 	}
 	listing := c.ensureContainerListing(ctx, artifacts)
-	inspectStems := make([]string, 0, len(appNames))
-	for _, name := range appNames {
-		stem, ok := artifacts.stems[name]
-		app := appIndex[name]
-		if !ok || app == nil {
-			continue
-		}
-		stopped := artifacts.inactive[name]
-		if listing.valid {
-			if stopped && !listing.hasApp(name) {
-				app.UDPPublication = absent[target.UDPPublication]()
-				continue
-			}
-			if !stopped && !listing.hasContainer("systemd-"+stem) {
-				continue
-			}
-		}
-		inspectStems = append(inspectStems, stem)
-	}
+	inspectStems := selectInspectStems(appNames, appIndex, artifacts, listing)
 	outcomes := c.queryInspectBatches(ctx, inspectStems, criticalStem)
 	for _, name := range appNames {
 		stem, ok := artifacts.stems[name]
@@ -122,20 +110,51 @@ func (c Collector) enrichAppSet(ctx context.Context, s *target.Snapshot, appName
 		if !ok || app == nil {
 			continue
 		}
-		outcome, inspected := outcomes[stem]
+		measured, inspected := outcomes[stem]
 		if !inspected {
 			continue
 		}
-		applyPublicationOutcome(app, outcome, artifacts.inactive[name], listing, artifacts.publications)
+		applyPublicationOutcome(app, measured, artifacts.inactive[name], artifacts.publications)
 	}
 }
 
-func applyPublicationOutcome(app *target.App, outcome inspectOutcome, stopped bool, listing containerListing, publications map[string]publication) {
-	measured := outcome.pub
-	if stopped && (measured.Status == target.Absent || outcome.failed && !outcome.outputLimited && listing.valid && !listing.hasApp(app.Name)) {
-		app.UDPPublication = absent[target.UDPPublication]()
+func selectInspectStems(appNames []string, appIndex map[string]*target.App, artifacts *appArtifacts, listing containerListing) []string {
+	inspectStems := make([]string, 0, len(appNames))
+	for _, name := range appNames {
+		stem, ok := artifacts.stems[name]
+		app := appIndex[name]
+		if !ok || app == nil {
+			continue
+		}
+		if shouldInspectApp(app, name, stem, artifacts.inactive[name], listing) {
+			inspectStems = append(inspectStems, stem)
+		}
 	}
-	if measured.Status != target.KnownStatus || stopped {
+	return inspectStems
+}
+
+func shouldInspectApp(app *target.App, name, stem string, stopped bool, listing containerListing) bool {
+	if !listing.valid {
+		return true
+	}
+	if stopped && !listing.hasApp(name) {
+		app.UDPPublication = absent[target.UDPPublication]()
+		return false
+	}
+	if !stopped && !listing.hasContainer("systemd-"+stem) {
+		return false
+	}
+	return true
+}
+
+func applyPublicationOutcome(app *target.App, measured target.Observation[publication], stopped bool, publications map[string]publication) {
+	if stopped {
+		if measured.Status == target.Absent {
+			app.UDPPublication = absent[target.UDPPublication]()
+		}
+		return
+	}
+	if measured.Status != target.KnownStatus {
 		return
 	}
 	publications[app.Name] = *measured.Value
@@ -146,12 +165,26 @@ func applyPublicationOutcome(app *target.App, outcome inspectOutcome, stopped bo
 	}
 }
 
-func buildBatches(items []string, critical string) [][]string {
+func maxBatchForOutput(maxCount, singleLimit, aggregateLimit int) int {
+	if singleLimit <= 0 || aggregateLimit <= 0 {
+		return maxCount
+	}
+	byOutput := aggregateLimit / singleLimit
+	if byOutput < 1 {
+		return 1
+	}
+	if byOutput < maxCount {
+		return byOutput
+	}
+	return maxCount
+}
+
+func buildBatches(items []string, critical string, maxCount int) [][]string {
 	sorted := slices.Clone(items)
 	slices.Sort(sorted)
 	sorted = slices.Compact(sorted)
 	if critical == "" || !slices.Contains(sorted, critical) {
-		return batchStrings(sorted, maxBatchCount, maxBatchArgBytes)
+		return batchStrings(sorted, maxCount, maxBatchArgBytes)
 	}
 	rest := make([]string, 0, len(sorted)-1)
 	for _, item := range sorted {
@@ -160,7 +193,7 @@ func buildBatches(items []string, critical string) [][]string {
 		}
 	}
 	chunks := [][]string{{critical}}
-	return append(chunks, batchStrings(rest, maxBatchCount, maxBatchArgBytes)...)
+	return append(chunks, batchStrings(rest, maxCount, maxBatchArgBytes)...)
 }
 
 func batchStrings(items []string, maxCount, maxArgBytes int) [][]string {
@@ -199,7 +232,7 @@ func batchLimit(count, singleLimit, maxLimit int) int {
 
 func (c Collector) querySystemdBatches(ctx context.Context, stems []string, criticalStem string) map[string]unitActivity {
 	results := make(map[string]unitActivity, len(stems))
-	for _, chunk := range buildBatches(stems, criticalStem) {
+	for _, chunk := range buildBatches(stems, criticalStem, maxBatchCount) {
 		if ctx.Err() != nil {
 			break
 		}
@@ -254,14 +287,14 @@ func splitBlankLineBlocks(out string) [][]string {
 	var blocks [][]string
 	var current []string
 	for _, line := range strings.Split(out, "\n") {
-		if strings.TrimSpace(line) == "" {
-			if len(current) > 0 {
-				blocks = append(blocks, current)
-				current = nil
-			}
+		if strings.TrimSpace(line) != "" {
+			current = append(current, line)
 			continue
 		}
-		current = append(current, line)
+		if len(current) > 0 {
+			blocks = append(blocks, current)
+			current = nil
+		}
 	}
 	if len(current) > 0 {
 		blocks = append(blocks, current)
@@ -271,28 +304,22 @@ func splitBlankLineBlocks(out string) [][]string {
 
 func parseSystemdBlock(lines []string) (string, string, bool) {
 	id, state := "", ""
-	hasID, hasState := false, false
 	for _, line := range lines {
 		key, value, ok := strings.Cut(line, "=")
-		if !ok {
+		if !ok || value == "" {
 			return "", "", false
 		}
-		switch key {
-		case "Id":
-			if hasID || value == "" {
-				return "", "", false
-			}
-			id, hasID = value, true
-		case "ActiveState":
-			if hasState || value == "" {
-				return "", "", false
-			}
-			state, hasState = value, true
-		default:
-			return "", "", false
+		if key == "Id" && id == "" {
+			id = value
+			continue
 		}
+		if key == "ActiveState" && state == "" {
+			state = value
+			continue
+		}
+		return "", "", false
 	}
-	return id, state, hasID && hasState
+	return id, state, id != "" && state != ""
 }
 
 func classifySystemdState(state string) unitActivity {
@@ -312,36 +339,21 @@ func (c Collector) statusDependencyApps(ctx context.Context, selected string, s 
 	if !raw.ok || s.Apps.Value == nil {
 		return nil
 	}
-	retiredPorts, retiredUDP, absenceCandidate := statusRetiredScope(selected, *s.Apps.Value, control)
-	udpScope := statusUDPScope(selected, artifacts, control)
+	retiredPorts, _, absenceCandidate := statusRetiredScope(selected, *s.Apps.Value, control)
+	udpScope := statusUDPScope(selected, *s.Apps.Value, artifacts, control)
 	if !absenceCandidate && len(udpScope) == 0 {
 		return nil
 	}
+	appByUnit, pinnedByApp := neighborBindings(selected, artifacts)
+	if len(appByUnit) == 0 {
+		return nil
+	}
 	deps := map[string]bool{}
-	appByUnit := map[string]string{}
-	for name, stem := range artifacts.stems {
-		if name == selected {
-			continue
-		}
-		appByUnit[stem+".service"] = name
-		pinned, ok := pinnedListenerPort(string(artifacts.containers[stem+".container"]))
-		if !ok {
-			continue
-		}
-		if absenceCandidate && slices.Contains(retiredPorts, pinned.Host) {
-			deps[name] = true
-		}
-		if pinned.hasUDP() && (udpScopeOverlaps(retiredUDP, pinned.UDPAddress, pinned.UDPHost) || udpScopeOverlaps(udpScope, pinned.UDPAddress, pinned.UDPHost)) {
-			deps[name] = true
-		}
-	}
 	if absenceCandidate && len(retiredPorts) > 0 {
-		c.addLineUnitDependencies(ctx, raw.tcpLines, func(line listenerLine) bool {
-			return slices.Contains(retiredPorts, line.Port)
-		}, appByUnit, deps)
+		c.addTCPUnitDependencies(ctx, raw.tcpLines, retiredPorts, appByUnit, pinnedByApp, deps)
 	}
-	if len(udpScope) > 0 && !raw.udpParseFailed {
-		c.addUDPLineUnitDependencies(ctx, raw.udpSockets, udpScope, appByUnit, deps)
+	if len(udpScope) > 0 && !malformedUDPAffectsScope(raw.malformedUDPPorts, udpScope) {
+		c.addUDPUnitDependencies(ctx, raw.udpSockets, udpScope, appByUnit, pinnedByApp, deps)
 	}
 	out := make([]string, 0, len(deps))
 	for name := range deps {
@@ -351,117 +363,181 @@ func (c Collector) statusDependencyApps(ctx context.Context, selected string, s 
 	return out
 }
 
-func (c Collector) addLineUnitDependencies(ctx context.Context, lines []listenerLine, match func(listenerLine) bool, appByUnit map[string]string, deps map[string]bool) {
-	for _, line := range lines {
-		if !match(line) {
+func neighborBindings(selected string, artifacts appArtifacts) (map[string]string, map[string]publication) {
+	appByUnit := map[string]string{}
+	pinnedByApp := map[string]publication{}
+	for name, stem := range artifacts.stems {
+		if name == selected {
 			continue
 		}
-		for _, proc := range processPattern.FindAllStringSubmatch(line.Text, -1) {
-			data, err := c.FS.ReadFile(ctx, "/proc/"+proc[2]+"/cgroup")
-			if err != nil {
-				continue
-			}
-			if app, ok := appByUnit[unitFromCgroup(string(data))]; ok {
-				deps[app] = true
-			}
+		raw := artifacts.containers[stem+".container"]
+		if !renderedUnitMarker.Match(raw) {
+			continue
 		}
+		pinned, ok := pinnedListenerPort(string(raw))
+		if !ok {
+			continue
+		}
+		appByUnit[stem+".service"] = name
+		pinnedByApp[name] = pinned
+	}
+	return appByUnit, pinnedByApp
+}
+
+func (c Collector) addTCPUnitDependencies(ctx context.Context, lines []listenerLine, retiredPorts []target.Port, appByUnit map[string]string, pinnedByApp map[string]publication, deps map[string]bool) {
+	for _, line := range lines {
+		if line.Address != "127.0.0.1" || !slices.Contains(retiredPorts, line.Port) {
+			continue
+		}
+		c.addMatchingTCPProcDeps(ctx, line, appByUnit, pinnedByApp, deps)
 	}
 }
 
-func (c Collector) addUDPLineUnitDependencies(ctx context.Context, rows []rawUDPSocket, scope []plan.UDPEndpoint, appByUnit map[string]string, deps map[string]bool) {
+func (c Collector) addMatchingTCPProcDeps(ctx context.Context, line listenerLine, appByUnit map[string]string, pinnedByApp map[string]publication, deps map[string]bool) {
+	for _, proc := range processPattern.FindAllStringSubmatch(line.Text, -1) {
+		app, ok := c.cgroupApp(ctx, proc[2], appByUnit)
+		if !ok || pinnedByApp[app].Host != line.Port {
+			continue
+		}
+		deps[app] = true
+	}
+}
+
+func (c Collector) addUDPUnitDependencies(ctx context.Context, rows []rawUDPSocket, scope []plan.UDPEndpoint, appByUnit map[string]string, pinnedByApp map[string]publication, deps map[string]bool) {
 	for _, row := range rows {
-		if !udpScopeOverlaps(scope, row.socket.Address, row.socket.Port) {
+		if row.socket.Interface != "" || row.socket.Process == "" || !udpScopeOverlaps(scope, row.socket.Address, row.socket.Port) {
 			continue
 		}
 		matches := processPattern.FindAllStringSubmatch(row.line.Text, -1)
 		if len(matches) != 1 {
 			continue
 		}
-		data, err := c.FS.ReadFile(ctx, "/proc/"+matches[0][2]+"/cgroup")
-		if err != nil {
+		app, ok := c.cgroupApp(ctx, matches[0][2], appByUnit)
+		pinned := pinnedByApp[app]
+		if !ok || !pinned.hasUDP() || pinned.UDPAddress != row.socket.Address || pinned.UDPHost != row.socket.Port {
 			continue
 		}
-		if app, ok := appByUnit[unitFromCgroup(string(data))]; ok {
-			deps[app] = true
-		}
+		deps[app] = true
 	}
+}
+
+func (c Collector) cgroupApp(ctx context.Context, pid string, appByUnit map[string]string) (string, bool) {
+	data, err := c.FS.ReadFile(ctx, "/proc/"+pid+"/cgroup")
+	if err != nil {
+		return "", false
+	}
+	app, ok := appByUnit[unitFromCgroup(string(data))]
+	return app, ok
 }
 
 func statusRetiredScope(selected string, apps []target.App, control *target.ControlInventory) ([]target.Port, []plan.UDPEndpoint, bool) {
-	var selectedApp *target.App
-	for i := range apps {
-		if apps[i].Name == selected {
-			selectedApp = &apps[i]
-			break
-		}
-	}
+	selectedApp := findTargetApp(apps, selected)
 	if selectedApp == nil || !selectedApp.UnitsAbsent() || control == nil {
 		return nil, nil, false
 	}
-	for _, ca := range control.Apps {
-		if ca.Name != selected {
-			continue
-		}
-		retired := ca.Status == target.Absent && (control.Target != nil || ca.NeverReleased)
-		if !retired {
-			return nil, nil, false
-		}
-		var udp []plan.UDPEndpoint
-		if ca.RetiredUDP != nil && ca.RetiredUDP.Status == target.KnownStatus && ca.RetiredUDP.Value != nil {
-			for _, ep := range *ca.RetiredUDP.Value {
-				udp = append(udp, plan.UDPEndpoint{Family: ep.Family, BindAddress: ep.BindAddress, HostPort: ep.HostPort})
-			}
-		}
-		return ca.RetiredPorts, udp, true
+	ca, ok := findControlApp(control.Apps, selected)
+	if !ok || ca.Status != target.Absent || (control.Target == nil && !ca.NeverReleased) {
+		return nil, nil, false
 	}
-	return nil, nil, false
+	return ca.RetiredPorts, controlUDPEndpoints(ca.RetiredUDP), true
 }
 
-func statusUDPScope(app string, artifacts appArtifacts, control *target.ControlInventory) []plan.UDPEndpoint {
+func findTargetApp(apps []target.App, name string) *target.App {
+	for i := range apps {
+		if apps[i].Name == name {
+			return &apps[i]
+		}
+	}
+	return nil
+}
+
+func findControlApp(apps []target.ControlApp, name string) (target.ControlApp, bool) {
+	for _, ca := range apps {
+		if ca.Name == name {
+			return ca, true
+		}
+	}
+	return target.ControlApp{}, false
+}
+
+func controlUDPEndpoints(obs *target.Observation[[]target.ControlUDPEndpoint]) []plan.UDPEndpoint {
+	if obs == nil || obs.Status != target.KnownStatus || obs.Value == nil {
+		return nil
+	}
+	out := make([]plan.UDPEndpoint, 0, len(*obs.Value))
+	for _, ep := range *obs.Value {
+		out = append(out, plan.UDPEndpoint{Family: ep.Family, BindAddress: ep.BindAddress, HostPort: ep.HostPort})
+	}
+	return out
+}
+
+func statusUDPScope(app string, apps []target.App, artifacts appArtifacts, control *target.ControlInventory) []plan.UDPEndpoint {
 	var endpoints []plan.UDPEndpoint
-	add := func(addr string, port target.Port) {
-		if addr == "" || port == 0 {
-			return
-		}
-		family := "ipv6"
-		if parsed, err := netip.ParseAddr(addr); err == nil && parsed.Is4() {
-			family = "ipv4"
-		}
-		ep := plan.UDPEndpoint{Family: family, BindAddress: addr, HostPort: port}
-		if !slices.Contains(endpoints, ep) {
-			endpoints = append(endpoints, ep)
-		}
-	}
 	if pub, ok := artifacts.publications[app]; ok && pub.hasUDP() {
-		add(pub.UDPAddress, pub.UDPHost)
+		endpoints = appendUDPEndpoint(endpoints, pub.UDPAddress, pub.UDPHost)
 	}
-	if stem, ok := artifacts.stems[app]; ok {
-		if pinned, ok := pinnedListenerPort(string(artifacts.containers[stem+".container"])); ok && pinned.hasUDP() {
-			add(pinned.UDPAddress, pinned.UDPHost)
-		}
+	if pinned, ok := pinnedAppUDP(app, artifacts); ok {
+		endpoints = appendUDPEndpoint(endpoints, pinned.UDPAddress, pinned.UDPHost)
 	}
 	if control == nil {
 		return endpoints
 	}
-	for _, ca := range control.Apps {
-		if ca.Name != app {
-			continue
-		}
-		if ca.UDP != nil {
-			add(ca.UDP.Publication.BindAddress, ca.UDP.Publication.HostPort)
-		}
-		if ca.RetiredUDP != nil && ca.RetiredUDP.Status == target.KnownStatus && ca.RetiredUDP.Value != nil {
-			for _, ep := range *ca.RetiredUDP.Value {
-				add(ep.BindAddress, ep.HostPort)
-			}
+	if ca, ok := findControlApp(control.Apps, app); ok && ca.UDP != nil {
+		endpoints = appendUDPEndpoint(endpoints, ca.UDP.Publication.BindAddress, ca.UDP.Publication.HostPort)
+	}
+	if _, retiredUDP, active := statusRetiredScope(app, apps, control); active {
+		for _, ep := range retiredUDP {
+			endpoints = appendUDPEndpoint(endpoints, ep.BindAddress, ep.HostPort)
 		}
 	}
 	for _, row := range control.UDPReservations {
 		if row.App == app {
-			add(row.BindAddress, row.HostPort)
+			endpoints = appendUDPEndpoint(endpoints, row.BindAddress, row.HostPort)
 		}
 	}
 	return endpoints
+}
+
+func pinnedAppUDP(app string, artifacts appArtifacts) (publication, bool) {
+	stem, ok := artifacts.stems[app]
+	if !ok {
+		return publication{}, false
+	}
+	pinned, ok := pinnedListenerPort(string(artifacts.containers[stem+".container"]))
+	return pinned, ok && pinned.hasUDP()
+}
+
+func appendUDPEndpoint(endpoints []plan.UDPEndpoint, addr string, port target.Port) []plan.UDPEndpoint {
+	if addr == "" || port == 0 {
+		return endpoints
+	}
+	family := "ipv6"
+	if parsed, err := netip.ParseAddr(addr); err == nil && parsed.Is4() {
+		family = "ipv4"
+	}
+	ep := plan.UDPEndpoint{Family: family, BindAddress: addr, HostPort: port}
+	if slices.Contains(endpoints, ep) {
+		return endpoints
+	}
+	return append(endpoints, ep)
+}
+
+func malformedUDPAffectsScope(ports []target.Port, scope []plan.UDPEndpoint) bool {
+	for _, port := range ports {
+		if port == 0 || udpScopeHasPort(scope, port) {
+			return true
+		}
+	}
+	return false
+}
+
+func udpScopeHasPort(scope []plan.UDPEndpoint, port target.Port) bool {
+	for _, ep := range scope {
+		if ep.HostPort == port {
+			return true
+		}
+	}
+	return false
 }
 
 func udpScopeOverlaps(endpoints []plan.UDPEndpoint, addr string, port target.Port) bool {

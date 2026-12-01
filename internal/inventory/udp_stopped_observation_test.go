@@ -17,16 +17,23 @@ type stoppedRuntimeCase struct {
 }
 
 func TestContradictoryStoppedRuntimeRefusesAbsence(t *testing.T) {
+	const apiRow = `{"name":"systemd-api","unit":"api.service"}`
+	const otherRow = `{"name":"systemd-other","unit":"other.service"}`
 	for _, tc := range []stoppedRuntimeCase{
-		{"running", udpRuntimeRecord, "systemd-api api.service", false},
-		{"retained bindings", strings.Replace(udpRuntimeRecord, `"running":true`, `"running":false`, 1), "systemd-api api.service", false},
-		{"malformed", `{`, "systemd-api api.service", false},
-		{"missing running", `{"name":"systemd-api","unit":"api.service","ports":{}}`, "systemd-api api.service", false},
-		{"missing ports", `{"name":"systemd-api","running":false,"unit":"api.service"}`, "systemd-api api.service", false},
-		{"overflow", strings.Repeat("x", runtimeOutputLimit+1), "systemd-api api.service", false},
+		{"running", udpRuntimeRecord, apiRow, false},
+		{"retained bindings", strings.Replace(udpRuntimeRecord, `"running":true`, `"running":false`, 1), apiRow, false},
+		{"malformed", `{`, apiRow, false},
+		{"missing running", `{"name":"systemd-api","unit":"api.service","ports":{}}`, apiRow, false},
+		{"missing ports", `{"name":"systemd-api","running":false,"unit":"api.service"}`, apiRow, false},
+		{"overflow", strings.Repeat("x", runtimeOutputLimit+1), apiRow, false},
 		{"unavailable inspect, absent listing", "", "", true},
-		{"unavailable inspect, retained container", "", "systemd-api api.service", false},
-		{"observed stopped", `{"name":"systemd-api","running":false,"unit":"api.service","ports":{}}`, "systemd-api api.service", true},
+		{"unavailable inspect, unrelated valid listing", "", otherRow, true},
+		{"unavailable inspect, retained container", "", apiRow, false},
+		{"unavailable inspect, duplicate container name", "", otherRow + "\n" + otherRow, false},
+		{"unavailable inspect, whitespace in label", "", `{"name":"systemd-other","unit":"other.service extra"}`, false},
+		{"unavailable inspect, newline in label", "", `{"name":"systemd-other","unit":"other.service\n"}`, false},
+		{"observed stopped", `{"name":"systemd-api","running":false,"unit":"api.service","ports":{}}`, apiRow, true},
+		{"observed stopped with invalid duplicate listing retains inspect", `{"name":"systemd-api","running":false,"unit":"api.service","ports":{}}`, otherRow + "\n" + otherRow, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) { checkStoppedRuntimeObservation(t, tc) })
 	}

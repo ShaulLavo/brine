@@ -7,7 +7,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
-const containerInventoryFormat = `{{.Names}} {{.Label "PODMAN_SYSTEMD_UNIT"}}`
+const containerInventoryFormat = `{"name":{{json .Names}},"unit":{{json (.Label "PODMAN_SYSTEMD_UNIT")}}}`
 
 func (c Collector) absence(ctx context.Context, s *target.Snapshot, req collectionRequest, artifacts *appArtifacts, control *target.ControlInventory, udpPorts target.Observation[[]target.Port]) {
 	if udpPorts.Status != target.KnownStatus || !artifacts.runner || s.Apps.Status != target.KnownStatus || s.Generation.Status != target.KnownStatus || s.UsedPorts.Status != target.KnownStatus || s.PortOwners.Status != target.KnownStatus {
