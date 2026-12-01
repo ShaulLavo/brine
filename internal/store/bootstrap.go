@@ -11,9 +11,16 @@ import (
 	"path/filepath"
 )
 
-const controlFilename = "control.db"
+const (
+	controlFilename      = "control.db"
+	controlStageFilename = ".control.db.init"
+)
 
-var bootstrapLocks = [...]string{"mutation.lock", "launch.lock"}
+var (
+	bootstrapLocks    = [...]string{"mutation.lock", "launch.lock"}
+	controlSidecars   = [...]string{controlFilename + "-wal", controlFilename + "-shm"}
+	controlStageFiles = [...]string{controlStageFilename, controlStageFilename + "-wal", controlStageFilename + "-shm"}
+)
 
 type catalogQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -40,42 +47,92 @@ func Initialize(ctx context.Context, stateDir string) error {
 	return ensureBootstrapLocks(ctx, dir)
 }
 
+// CheckInitialized verifies an enrolled v38 control store and its lock files
+// without mutating the state directory or creating WAL sidecars.
+func CheckInitialized(ctx context.Context, stateDir string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dir, err := filepath.Abs(stateDir)
+	if err != nil {
+		return err
+	}
+	if err := readOnlyDirectory(dir); err != nil {
+		return err
+	}
+	if err := privateRegularFile(filepath.Join(dir, controlFilename)); err != nil {
+		return err
+	}
+	for _, name := range controlSidecars {
+		if err := privateRegularFile(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	for _, name := range bootstrapLocks {
+		if err := privateRegularFile(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	snap, err := OpenSnapshotReadOnly(ctx, dir)
+	if err != nil {
+		return err
+	}
+	var generation, revision int64
+	err = snap.db.QueryRowContext(ctx, "SELECT generation,store_revision FROM target WHERE singleton=1").Scan(&generation, &revision)
+	return errors.Join(err, snap.Close())
+}
+
 func inspectBootstrap(ctx context.Context, dir string) error {
-	err := privateRegularFile(filepath.Join(dir, controlFilename))
+	controlPath := filepath.Join(dir, controlFilename)
+	err := privateRegularFile(controlPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return inspectEmptyBootstrapDirectory(dir)
+		return validateBootstrapEntries(dir, false, true)
 	}
 	if err != nil {
 		return err
 	}
-	// Classify existing bytes on a private copy, including committed WAL frames.
+	version, err := snapshotCatalogVersion(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if version == SchemaVersion {
+		return nil
+	}
+	if version != 0 {
+		return &SchemaError{Version: version}
+	}
+	// Only a 0-byte empty control.db (from an interrupted non-atomic create) may be resumed.
+	info, err := os.Lstat(controlPath)
+	if err != nil {
+		return err
+	}
+	if info.Size() != 0 {
+		return ErrInvalid
+	}
+	return validateBootstrapEntries(dir, true, true)
+}
+
+func snapshotCatalogVersion(ctx context.Context, dir string) (int, error) {
 	snap, cleanup, err := copyControlSnapshot(ctx, dir)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = cleanup() }()
 	db, err := openControlDB(snap, false)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	defer func() { _ = db.Close() }()
 	version, err := controlCatalogVersion(ctx, db)
-	if err != nil {
-		return err
-	}
-	if version != 0 && version != SchemaVersion {
-		return &SchemaError{Version: version}
-	}
-	return nil
+	return version, errors.Join(err, db.Close())
 }
 
-func inspectEmptyBootstrapDirectory(dir string) error {
+func validateBootstrapEntries(dir string, allowSidecars, allowStage bool) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Name() != bootstrapLocks[0] && entry.Name() != bootstrapLocks[1] {
+		if !allowedBootstrapEntry(entry.Name(), allowSidecars, allowStage) {
 			return ErrInvalid
 		}
 		if err := privateRegularFile(filepath.Join(dir, entry.Name())); err != nil {
@@ -85,25 +142,14 @@ func inspectEmptyBootstrapDirectory(dir string) error {
 	return nil
 }
 
-func validateBootstrapEntries(dir string, allowSidecars bool) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if !allowedBootstrapEntry(entry.Name(), allowSidecars) {
-			return ErrInvalid
-		}
-	}
-	return nil
-}
-
-func allowedBootstrapEntry(name string, allowSidecars bool) bool {
+func allowedBootstrapEntry(name string, allowSidecars, allowStage bool) bool {
 	switch name {
 	case controlFilename, bootstrapLocks[0], bootstrapLocks[1]:
 		return true
-	case controlFilename + "-wal", controlFilename + "-shm":
+	case controlSidecars[0], controlSidecars[1]:
 		return allowSidecars
+	case controlStageFiles[0], controlStageFiles[1], controlStageFiles[2]:
+		return allowStage
 	default:
 		return false
 	}
@@ -111,34 +157,125 @@ func allowedBootstrapEntry(name string, allowSidecars bool) bool {
 
 func ensureBootstrapDatabase(ctx context.Context, dir string) error {
 	path := filepath.Join(dir, controlFilename)
-	// #nosec G304 -- Path is fixed controlFilename inside the verified private state directory.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err == nil {
-		err = f.Close()
+	err := privateRegularFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return publishStagedBaseline(ctx, dir)
 	}
-	if err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	if err := privateRegularFile(path); err != nil {
-		return err
-	}
-	db, err := openControlDB(dir, true)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
-	version, err := controlCatalogVersion(ctx, db)
+	version, err := snapshotCatalogVersion(ctx, dir)
 	if err != nil {
 		return err
 	}
-	switch version {
-	case SchemaVersion:
-		return nil
-	case 0:
-		return installBaseline(ctx, db)
-	default:
+	if version == SchemaVersion {
+		return removeNamedFiles(dir, controlStageFiles[:])
+	}
+	if version != 0 {
 		return &SchemaError{Version: version}
 	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Size() != 0 {
+		return ErrInvalid
+	}
+	if err := removeNamedFiles(dir, controlSidecars[:]); err != nil {
+		return err
+	}
+	return publishStagedBaseline(ctx, dir)
+}
+
+func publishStagedBaseline(ctx context.Context, dir string) (retErr error) {
+	if err := removeNamedFiles(dir, controlStageFiles[:]); err != nil {
+		return err
+	}
+	stagePath := filepath.Join(dir, controlStageFilename)
+	// #nosec G304 -- Path is fixed controlStageFilename inside the verified private state directory.
+	f, err := os.OpenFile(stagePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	defer func() {
+		if retErr != nil {
+			_ = removeNamedFiles(dir, controlStageFiles[:])
+		}
+	}()
+	if err := stageBaselineSchema(ctx, stagePath); err != nil {
+		return err
+	}
+	if err := syncFile(stagePath); err != nil {
+		return err
+	}
+	if err := removeNamedFiles(dir, controlStageFiles[1:]); err != nil {
+		return err
+	}
+	if err := os.Rename(stagePath, filepath.Join(dir, controlFilename)); err != nil {
+		return err
+	}
+	return syncDirectory(dir)
+}
+
+func stageBaselineSchema(ctx context.Context, stagePath string) error {
+	db, err := openControlFile(stagePath, true)
+	if err != nil {
+		return err
+	}
+	err = installBaseline(ctx, db)
+	if err == nil {
+		err = checkpointTruncate(ctx, db)
+	}
+	return errors.Join(err, db.Close())
+}
+
+func checkpointTruncate(ctx context.Context, db *sql.DB) error {
+	var busy, logFrames, checkpointed int
+	if err := db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return err
+	}
+	if busy != 0 || logFrames != checkpointed {
+		return ErrConflict
+	}
+	return nil
+}
+
+func removeNamedFiles(dir string, names []string) error {
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		err := privateRegularFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncFile(path string) error {
+	// #nosec G304 -- Path is fixed controlStageFilename inside the verified private state directory.
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+func syncDirectory(dir string) error {
+	// #nosec G304 -- Verified private control-store directory opened only to fsync directory entries.
+	directory, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(directory.Sync(), directory.Close())
 }
 
 func installBaseline(ctx context.Context, db *sql.DB) error {
@@ -245,7 +382,11 @@ func privateRegularFile(path string) error {
 }
 
 func openControlDB(dir string, write bool) (*sql.DB, error) {
-	u := url.URL{Scheme: "file", Path: filepath.Join(dir, controlFilename)}
+	return openControlFile(filepath.Join(dir, controlFilename), write)
+}
+
+func openControlFile(path string, write bool) (*sql.DB, error) {
+	u := url.URL{Scheme: "file", Path: path}
 	q := u.Query()
 	if write {
 		q.Set("mode", "rw")

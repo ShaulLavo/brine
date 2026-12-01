@@ -200,7 +200,7 @@ func (r Reconciler) reconcileUnderLocks(ctx context.Context, lock, launch ops.Lo
 				}
 				outcome.After = current.State
 			} else if op.Kind.IsTask() && op.State == ops.Preflight {
-				if err := r.Store.CompleteTask(ctx, op.ID, outcome.After, ops.TaskOutcome{Error: result.RecoveryRequired}); err != nil {
+				if err := r.completeTaskRecovery(ctx, op, outcome); err != nil {
 					return report, err
 				}
 			} else {
@@ -216,6 +216,25 @@ func (r Reconciler) reconcileUnderLocks(ctx context.Context, lock, launch ops.Lo
 		report.Outcomes = append(report.Outcomes, outcome)
 	}
 	return report, nil
+}
+
+type sqliteRetireRecoveryStore interface {
+	MarkSQLiteRetireRecovery(context.Context, ops.Operation, string) error
+}
+
+func (r Reconciler) completeTaskRecovery(ctx context.Context, op ops.Operation, outcome Outcome) error {
+	if op.Kind != ops.SQLiteRetire && op.Kind != ops.SQLiteRetireResolve {
+		return r.Store.CompleteTask(ctx, op.ID, outcome.After, ops.TaskOutcome{Error: result.RecoveryRequired})
+	}
+	retireStore, ok := r.Store.(sqliteRetireRecoveryStore)
+	if !ok {
+		return errors.New("reconcile: sqlite retire recovery store required")
+	}
+	code := outcome.Code
+	if code == "" {
+		code = "recovery_required"
+	}
+	return retireStore.MarkSQLiteRetireRecovery(ctx, op, code)
 }
 
 type continuation struct {

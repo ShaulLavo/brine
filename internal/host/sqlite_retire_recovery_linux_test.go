@@ -12,8 +12,10 @@ import (
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/reconcile"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/store"
+	"github.com/ShaulLavo/brine/internal/systemd"
 )
 
 func TestSQLiteRetireConnectedPreparationRecovery(t *testing.T) {
@@ -260,4 +262,85 @@ func TestSQLiteRetireFailedAttemptHistorySurvivesLaterClaim(t *testing.T) {
 	if response.Data.(jobs.Status).Operation.State != ops.Failed {
 		t.Fatal("failed history changed")
 	}
+}
+
+func TestSQLiteRetireDeadWorkerReconcileReadableByOperationPolling(t *testing.T) {
+	ctx := t.Context()
+	source := newUnclaimedRemovalHostRigSource(t, false, false)
+	source.service.Journal = removalInterrupt{Store: source.prep.state, stage: archive.Intent}
+	r := connectRemovalRig(t, source)
+	p := r.plan(t)
+	original := r.apply(t, p)
+	state := source.prep.state
+
+	// Simulate a connected worker entering preflight, recording its durable
+	// archive claim, and dying abruptly before Runner.finishSQLiteRetireTask runs.
+	if err := state.TransitionOperation(ctx, original.OperationID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	service := source.service
+	service.Operation = original.OperationID
+	if _, err := service.Prepare(ctx, "hello", p.PlanID); err == nil {
+		t.Fatal("expected simulated crash right after durable archive claim")
+	}
+	if err := state.CompleteTask(ctx, original.OperationID, ops.RecoveryRequired, ops.TaskOutcome{Error: result.RecoveryRequired}); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("generic CompleteTask must refuse sqlite_retire recovery without effect_state: %v", err)
+	}
+
+	dead := &systemd.Fake{
+		ShowFunc: func(context.Context, systemd.Unit) (systemd.Properties, error) {
+			return systemd.Properties{ActiveState: "inactive", SubState: "dead"}, nil
+		},
+		JobPendingFunc: func(context.Context, systemd.Unit) (bool, error) { return false, nil },
+	}
+	reconciler := reconcile.Reconciler{Store: state, Systemd: dead}
+	report, err := reconciler.Reconcile(ctx)
+	if err != nil {
+		t.Fatalf("reconcile dead sqlite_retire worker: %v", err)
+	}
+	if len(report.Outcomes) != 1 || report.Outcomes[0].OperationID != original.OperationID || report.Outcomes[0].After != ops.RecoveryRequired || report.Outcomes[0].Action != "recovery_required" {
+		t.Fatalf("unexpected reconcile report: %+v", report)
+	}
+
+	// Both direct jobs.Service.Operation and the restricted operation endpoint
+	// must read the settled operation cleanly without integrity failure.
+	jobsSvc := jobs.Service{Store: state, Requester: sqlitePrepRequester}
+	polled, err := jobsSvc.Operation(ctx, original.OperationID, 0)
+	if err != nil {
+		t.Fatalf("jobs.Service.Operation failed after reconcile: %v", err)
+	}
+	if polled.Operation.State != ops.RecoveryRequired || polled.Outcome == nil || polled.Outcome.Error != result.RecoveryRequired {
+		t.Fatalf("unexpected polled status: %+v", polled)
+	}
+	if status := r.status(t, original.OperationID); status.Operation.State != ops.RecoveryRequired || status.Outcome == nil || status.Outcome.Error != result.RecoveryRequired {
+		t.Fatalf("unexpected dispatch status: %+v", status)
+	}
+
+	// Verify dead sqlite_retire_resolve worker also reconciles cleanly and polls cleanly.
+	deadResolver := r.resolve(t, original.OperationID, "abandon")
+	if err := state.TransitionOperation(ctx, deadResolver.OperationID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	report, err = reconciler.Reconcile(ctx)
+	if err != nil {
+		t.Fatalf("reconcile dead sqlite_retire_resolve worker: %v", err)
+	}
+	if len(report.Outcomes) != 1 || report.Outcomes[0].OperationID != deadResolver.OperationID || report.Outcomes[0].After != ops.RecoveryRequired {
+		t.Fatalf("unexpected resolver reconcile report: %+v", report)
+	}
+	polledResolver, err := jobsSvc.Operation(ctx, deadResolver.OperationID, 0)
+	if err != nil {
+		t.Fatalf("jobs.Service.Operation failed for reconciled resolver: %v", err)
+	}
+	if polledResolver.Operation.State != ops.RecoveryRequired || polledResolver.Outcome == nil || polledResolver.Outcome.Error != result.RecoveryRequired {
+		t.Fatalf("unexpected reconciled resolver status: %+v", polledResolver)
+	}
+
+	// A follow-up resolver still completes the abandonment cleanly.
+	source.service.Journal = state
+	resolver := r.resolve(t, original.OperationID, "abandon")
+	if err := r.runtime.Runner.Run(ctx, resolver.OperationID); err != nil {
+		t.Fatalf("follow-up resolver: %v", err)
+	}
+	r.checkResolved(t, original.OperationID, resolver.OperationID, "abandon")
 }

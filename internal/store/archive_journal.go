@@ -11,7 +11,6 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/data"
-	"github.com/ShaulLavo/brine/internal/ops"
 )
 
 const (
@@ -312,65 +311,6 @@ func (s *Store) ReadArchiveOperation(ctx context.Context, id string) (archive.Op
 	return o, exists, tx.Commit()
 }
 
-func (s *Store) ClaimArchive(ctx context.Context, p archive.Plan) (archive.Operation, error) {
-	o := archive.Operation{PlanID: p.ID, ArchiveID: p.ArchiveID, Stage: archive.Intent, Sequence: 1, Fences: []data.QuiescenceFence{}}
-	if !p.Valid() || p.Removal != nil {
-		return o, ErrInvalid
-	}
-	err := s.withWrite(ctx, func(tx *sql.Tx) error {
-		retained, err := loadArchivePlan(ctx, tx, p.ID)
-		if err != nil || !reflect.DeepEqual(retained, p) {
-			return ErrConflict
-		}
-		candidate, err := readArchiveCandidate(ctx, tx, p.Candidate.App)
-		if err != nil {
-			return err
-		}
-		if !archiveCandidatesMatch(candidate, p.Candidate) {
-			return ErrConflict
-		}
-		o.ID, err = data.NewID()
-		if err != nil {
-			return err
-		}
-		inputRaw, err := json.Marshal(SQLiteRetireInput{Kind: ops.SQLiteRetire, App: p.Candidate.App, PlanID: p.ID})
-		if err != nil {
-			return err
-		}
-		secretRef := sqliteHash(inputRaw)
-		inputHash := digest(inputRaw)
-		now := timestamp()
-		if _, err = tx.ExecContext(ctx, `INSERT INTO operations
-			(id,plan_id,requester,idempotency_key,state,created_at,updated_at,kind,app,app_id,secret_ref,input,input_hash)
-			VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?)`,
-			o.ID, p.Requester, "archive:"+o.ID, ops.Preflight, now, now, ops.SQLiteRetire, p.Candidate.App, p.Candidate.Incarnation, secretRef, inputRaw, inputHash); err != nil {
-			return err
-		}
-		for _, database := range p.Candidate.Databases {
-			fence, err := holdDataFenceTx(ctx, tx, database.Reference().DatabaseID, o.ID)
-			if err != nil {
-				return err
-			}
-			o.Fences = append(o.Fences, fence)
-		}
-		claimRaw, err := json.Marshal(archiveClaimRecord{Fences: o.Fences})
-		if err != nil || len(claimRaw) > 65536 {
-			return ErrInvalid
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE operations
-			SET archive_id=?,archive_plan_id=?,archive_op_id=?,archive_claim=?
-			WHERE id=?`, p.ArchiveID, p.ID, o.ID, claimRaw, o.ID); err != nil {
-			return err
-		}
-		stageRaw, err := json.Marshal(archiveStagePayload{Sequence: o.Sequence, Stage: o.Stage})
-		if err != nil {
-			return err
-		}
-		return appendArchiveJournalEvent(ctx, tx, o.ID, archiveStageEvent, stageRaw, now)
-	})
-	return o, err
-}
-
 func appendArchiveStage(ctx context.Context, tx *sql.Tx, o archive.Operation, next archive.Stage) (archive.Operation, archiveAttempt, error) {
 	current, exists, err := readArchiveOperation(ctx, tx, o.PlanID)
 	if err != nil || !exists || !reflect.DeepEqual(current, o) || !archive.Next(o.Stage, next) {
@@ -524,8 +464,8 @@ func saveArchiveCoveragePoint(ctx context.Context, tx *sql.Tx, o archive.Operati
 	if err != nil {
 		return err
 	}
-	if p.Removal != nil {
-		return checkSQLiteRemovalCoverage(ctx, tx, o, p, sqlitePoint, raw)
+	if p.Removal == nil {
+		return ErrConflict
 	}
-	return insertOriginPoint(ctx, tx, *sqlitePoint.Point)
+	return checkSQLiteRemovalCoverage(ctx, tx, o, p, sqlitePoint, raw)
 }

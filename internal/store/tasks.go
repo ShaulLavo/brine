@@ -20,14 +20,19 @@ func (s *Store) CompleteTask(ctx context.Context, id string, state ops.State, ou
 	})
 }
 
-// refuseGenericSQLiteCompletion keeps SQLite preparation success and failure on
-// their joined protected paths. Generic completion may only mark recovery.
+// refuseGenericSQLiteCompletion keeps SQLite preparation and retirement tasks
+// on their joined protected paths. Generic completion may only mark recovery
+// for SQLite preparation tasks; SQLite retirement requires MarkSQLiteRetireRecovery
+// so effect_state is recorded atomically alongside the terminal outcome.
 func refuseGenericSQLiteCompletion(ctx context.Context, tx *sql.Tx, id string, state ops.State) error {
 	var kind ops.Kind
 	if err := tx.QueryRowContext(ctx, "SELECT kind FROM operations WHERE id=?", id).Scan(&kind); err != nil {
 		return err
 	}
-	if (isSQLiteTaskKind(kind) || isSQLiteRetireKind(kind)) && state != ops.RecoveryRequired {
+	if isSQLiteRetireKind(kind) {
+		return ErrConflict
+	}
+	if isSQLiteTaskKind(kind) && state != ops.RecoveryRequired {
 		return ErrConflict
 	}
 	return nil

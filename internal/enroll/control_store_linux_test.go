@@ -4,11 +4,15 @@ package enroll
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
+
+	_ "modernc.org/sqlite"
 
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/ops"
@@ -36,6 +40,9 @@ func (r *controlStoreRunner) Execute(ctx context.Context, spec localexec.Command
 			return localexec.Result{}, err
 		}
 		return localexec.Result{Stdout: string(raw)}, nil
+	}
+	if len(rest) == 1 && rest[0] == "--check" {
+		return localexec.Result{}, store.CheckInitialized(ctx, r.stateDir)
 	}
 	if len(rest) == 0 {
 		r.initCalls++
@@ -146,6 +153,105 @@ func TestFreshEnrollmentControlStoreUndoSucceedsAndRefusesAdvancedRevision(t *te
 			t.Fatalf("refused undo damaged store: %+v %v", proof, err)
 		}
 	})
+
+	t.Run("after_live_read_inventory_sidecars", func(t *testing.T) {
+		h, runner, homeDir, stateDir := newControlStoreTestHost(t)
+		h.save = func(Journal) error { return nil }
+		storeMem := &memoryJournalHost{host: h}
+		if err := Apply(ctx, storeMem, &h.r.Journal, controlStoreStep(h)); err != nil {
+			t.Fatal(err)
+		}
+		// Run a real live read (as restricted inventory does at the end of enrollment).
+		read, err := store.OpenReadOnly(ctx, stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := read.InventoryState(ctx); err != nil {
+			_ = read.Close()
+			t.Fatal(err)
+		}
+		if err := read.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, sidecar := range []string{"control.db-wal", "control.db-shm"} {
+			p := filepath.Join(stateDir, sidecar)
+			if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+				if err := os.WriteFile(p, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := h.checkUndoHomeDir(ctx, homeDir); err != nil {
+			t.Fatalf("undo preflight refused live-read WAL sidecars: %v", err)
+		}
+		if err := Undo(ctx, storeMem, &h.r.Journal, controlStoreStep(h)); err != nil {
+			t.Fatalf("undo failed after live read left WAL sidecars: %v", err)
+		}
+		if runner.undoCalls != 1 || h.r.ControlStore != nil {
+			t.Fatalf("undo did not clear control store: calls=%d proof=%+v", runner.undoCalls, h.r.ControlStore)
+		}
+		entries, err := os.ReadDir(stateDir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("state dir not empty after undo: %v %v", entries, err)
+		}
+	})
+
+	t.Run("after_same_schema_binary_swap_and_init_store_check", func(t *testing.T) {
+		h, runner, homeDir, stateDir := newControlStoreTestHost(t)
+		h.save = func(Journal) error { return nil }
+		storeMem := &memoryJournalHost{host: h}
+		if err := Apply(ctx, storeMem, &h.r.Journal, controlStoreStep(h)); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate operator same-schema binary swap verified by verifyUndoFilesWith + real host init-store --check.
+		files := map[string]ownedFile{binaryPath: {Hash: hash([]byte("original binary")), Mode: 0755}}
+		read := func(string) ([]byte, error) { return []byte("swapped same-schema binary"), nil }
+		if err := verifyUndoFilesWith(files, read, func() ([]byte, error) { return []byte(defaultOperatorPolicy), nil }, func(ownedFile) error { return nil }); err != nil {
+			t.Fatalf("same-schema binary swap refused by undo files check: %v", err)
+		}
+		if _, err := h.run(ctx, false, "runuser", "-u", "brine", "--", binaryPath, "host", "init-store", "--check"); err != nil {
+			t.Fatalf("host init-store --check failed: %v", err)
+		}
+		for _, sidecar := range []string{"control.db-wal", "control.db-shm"} {
+			if _, err := os.Lstat(filepath.Join(stateDir, sidecar)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("init-store --check left sidecar %s: %v", sidecar, err)
+			}
+		}
+		if err := h.checkUndoHomeDir(ctx, homeDir); err != nil {
+			t.Fatalf("undo preflight failed after same-schema binary swap + check: %v", err)
+		}
+		if err := Undo(ctx, storeMem, &h.r.Journal, controlStoreStep(h)); err != nil {
+			t.Fatalf("undo failed after same-schema binary swap + check: %v", err)
+		}
+		if runner.undoCalls != 1 || h.r.ControlStore != nil {
+			t.Fatalf("undo did not clear control store: calls=%d proof=%+v", runner.undoCalls, h.r.ControlStore)
+		}
+		entries, err := os.ReadDir(stateDir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("state dir not empty after undo: %v %v", entries, err)
+		}
+	})
+
+	t.Run("foreign_file_refused_with_sidecars", func(t *testing.T) {
+		h, _, homeDir, stateDir := newControlStoreTestHost(t)
+		h.save = func(Journal) error { return nil }
+		storeMem := &memoryJournalHost{host: h}
+		if err := Apply(ctx, storeMem, &h.r.Journal, controlStoreStep(h)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stateDir, "control.db-wal"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stateDir, "stranger.txt"), []byte("foreign"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.checkUndoHomeDir(ctx, homeDir); err == nil {
+			t.Fatal("undo preflight accepted foreign file alongside WAL sidecar")
+		}
+		if err := Undo(ctx, storeMem, &h.r.Journal, controlStoreStep(h)); err == nil {
+			t.Fatal("undo deleted store with foreign file")
+		}
+	})
 }
 
 func TestEnrollmentControlStoreResumesPartialBootstrapAndLostProof(t *testing.T) {
@@ -237,6 +343,98 @@ func TestEnrollmentControlStoreResumesPartialBootstrapAndLostProof(t *testing.T)
 			if err := Apply(ctx, storeMem, &h.r.Journal, controlStoreStep(h)); err == nil {
 				t.Fatalf("enrollment adopted store with durable activity (dropLocks=%v)", dropLocks)
 			}
+		}
+	})
+
+	t.Run("empty_zero_byte_control_db_missing_locks", func(t *testing.T) {
+		h, runner, homeDir, stateDir := newControlStoreTestHost(t)
+		h.save = func(Journal) error { return nil }
+		if err := os.WriteFile(filepath.Join(stateDir, "control.db"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stateDir, "control.db-wal"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		h.r.Journal = Journal{Phase: Applying, Intents: map[string]bool{"control-store": true}}
+		storeMem := &memoryJournalHost{host: h}
+		if err := Apply(ctx, storeMem, &h.r.Journal, controlStoreStep(h)); err != nil {
+			t.Fatalf("empty 0-byte control.db failed to resume: %v", err)
+		}
+		if runner.initCalls != 1 || h.r.ControlStore == nil || h.r.ControlStore.Partial {
+			t.Fatalf("resumed 0-byte bootstrap missing proof: calls=%d proof=%+v", runner.initCalls, h.r.ControlStore)
+		}
+		if err := h.checkUndoHomeDir(ctx, homeDir); err != nil {
+			t.Fatalf("resumed 0-byte store failed undo preflight: %v", err)
+		}
+	})
+
+	t.Run("uncheckpointed_v38_wal_missing_locks", func(t *testing.T) {
+		h, runner, homeDir, stateDir := newControlStoreTestHost(t)
+		h.save = func(Journal) error { return nil }
+		// Initialize a fresh v38 store in a separate dir, hold a write handle while rewriting user_version in WAL,
+		// or capture an actual uncheckpointed WAL snapshot of v38 without locks.
+		srcDir := filepath.Join(t.TempDir(), "src")
+		if err := os.Mkdir(srcDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Initialize(ctx, srcDir); err != nil {
+			t.Fatal(err)
+		}
+		u := url.URL{Scheme: "file", Path: filepath.Join(srcDir, "control.db")}
+		q := u.Query()
+		q.Set("mode", "rw")
+		u.RawQuery = q.Encode()
+		db, err := sql.Open("sqlite", u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		if _, err := db.ExecContext(ctx, "PRAGMA wal_autocheckpoint=0"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE target SET store_revision=0 WHERE singleton=1"); err != nil {
+			t.Fatal(err)
+		}
+		srcRoot, err := os.OpenRoot(srcDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srcRoot.Close() }()
+		dstRoot, err := os.OpenRoot(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = dstRoot.Close() }()
+		for _, name := range []string{"control.db", "control.db-wal", "control.db-shm"} {
+			raw, err := srcRoot.ReadFile(name)
+			if err != nil {
+				t.Fatalf("expected WAL file %s: %v", name, err)
+			}
+			if err := dstRoot.WriteFile(name, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.r.Journal = Journal{Phase: Applying, Intents: map[string]bool{"control-store": true}}
+		storeMem := &memoryJournalHost{host: h}
+		if err := Apply(ctx, storeMem, &h.r.Journal, controlStoreStep(h)); err != nil {
+			t.Fatalf("uncheckpointed v38 WAL with missing locks failed to resume: %v", err)
+		}
+		if runner.initCalls != 1 || h.r.ControlStore == nil || h.r.ControlStore.Partial {
+			t.Fatalf("resumed uncheckpointed WAL missing proof: calls=%d proof=%+v", runner.initCalls, h.r.ControlStore)
+		}
+		if err := h.checkUndoHomeDir(ctx, homeDir); err != nil {
+			t.Fatalf("resumed uncheckpointed WAL failed undo preflight: %v", err)
+		}
+	})
+
+	t.Run("refuses_partial_without_enrollment_intent", func(t *testing.T) {
+		h, _, _, stateDir := newControlStoreTestHost(t)
+		h.save = func(Journal) error { return nil }
+		if err := os.WriteFile(filepath.Join(stateDir, "control.db"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.checkControlStore(ctx); err == nil {
+			t.Fatal("accepted 0-byte control.db without durable enrollment intent")
 		}
 	})
 }

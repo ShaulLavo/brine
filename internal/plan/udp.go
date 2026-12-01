@@ -82,6 +82,9 @@ func (p Plan) ResolvedIncarnation() string {
 // ValidateUDPExecution rejects incomplete direct-consumer payloads. Fresh
 // replanning still binds the complete plan before any effect is authorized.
 func ValidateUDPExecution(p Plan, d policy.Desired) error {
+	if p.Lifecycle == PrepareData {
+		return validateNoUDPExecution(p)
+	}
 	involved := p.UDP != nil || d.UDP != nil || p.Removal != nil && p.Removal.UDP != nil
 	for _, c := range p.Changes {
 		if c.UDP != nil || c.Kind == ReserveUDP || c.Kind == ReleaseUDP || c.Quadlet != nil && (c.Quadlet.UDP != nil || c.Quadlet.Desired.UDP != nil) {
@@ -112,6 +115,18 @@ func ValidateUDPExecution(p Plan, d policy.Desired) error {
 	}
 	for _, c := range p.Changes {
 		if c.Quadlet != nil && !reflect.DeepEqual(c.Quadlet.UDP, u.Next) {
+			return ErrInvalidUDPExecution
+		}
+	}
+	return nil
+}
+
+func validateNoUDPExecution(p Plan) error {
+	if p.UDP != nil || p.Removal != nil {
+		return ErrInvalidUDPExecution
+	}
+	for _, c := range p.Changes {
+		if c.UDP != nil || c.Kind == ReserveUDP || c.Kind == ReleaseUDP || c.Quadlet != nil {
 			return ErrInvalidUDPExecution
 		}
 	}

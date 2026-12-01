@@ -11,7 +11,6 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/data"
-	"github.com/ShaulLavo/brine/internal/ops"
 )
 
 func readArchiveDisposition(ctx context.Context, q dataQuerier, id data.ArchiveID) (out archive.Disposition, exists bool, err error) {
@@ -148,45 +147,6 @@ func (s *Store) AdvanceArchiveDisposition(ctx context.Context, o archive.Operati
 	return next, nil
 }
 
-func (s *Store) FinishArchiveDisposition(ctx context.Context, o archive.Operation, old, next archive.Disposition) (archive.Disposition, error) {
-	if next.Stage != archive.Retired && next.Stage != archive.Abandoned || next.CommittedAt.After(time.Now().UTC()) || time.Since(next.CommittedAt) > archive.MaxEvidenceAge {
-		return old, ErrInvalid
-	}
-	err := s.withWrite(ctx, func(tx *sql.Tx) error {
-		p, err := validateDispositionOperation(ctx, tx, o, old, next)
-		if p.Removal != nil {
-			return ErrConflict
-		}
-		if err != nil {
-			return err
-		}
-		candidate, err := readArchiveCandidateOwned(ctx, tx, p.Candidate.App, o.ID)
-		if err != nil {
-			return err
-		}
-		if !archiveCandidatesMatch(candidate, p.Candidate) {
-			return ErrConflict
-		}
-		if next.Stage == archive.Abandoned {
-			if err = releaseArchiveFencesTx(ctx, tx, o.Fences); err != nil {
-				return err
-			}
-		} else {
-			if err = retireArchiveIdentityTx(ctx, tx, p, o.ID, next); err != nil {
-				return err
-			}
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE operations SET state=?,updated_at=? WHERE id=? AND state=?", ops.Succeeded, timestamp(), o.ID, ops.Preflight); err != nil {
-			return err
-		}
-		return appendDispositionTx(ctx, tx, next)
-	})
-	if err != nil {
-		return old, err
-	}
-	return next, nil
-}
-
 // ArchiveOwnedCandidate admits only held fences belonging to this exact archive
 // operation. It is inspection evidence, never a writer or replica startup permit.
 func (s *Store) ArchiveOwnedCandidate(ctx context.Context, app, operation string) (archive.Candidate, error) {
@@ -236,18 +196,4 @@ func retireArchiveIdentityTx(ctx context.Context, tx *sql.Tx, p archive.Plan, re
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE target SET generation=generation+1 WHERE singleton=1")
 	return err
-}
-
-func releaseArchiveFencesTx(ctx context.Context, tx *sql.Tx, fences []data.QuiescenceFence) error {
-	for _, f := range fences {
-		result, err := tx.ExecContext(ctx, "UPDATE databases SET fence_id=NULL,fence_owner=NULL WHERE id=? AND fence_id=? AND fence_owner=?", f.DatabaseID, f.ID, f.OperationID)
-		if err != nil {
-			return err
-		}
-		n, err := result.RowsAffected()
-		if err != nil || n != 1 {
-			return ErrConflict
-		}
-	}
-	return nil
 }

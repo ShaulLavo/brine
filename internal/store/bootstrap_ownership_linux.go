@@ -16,36 +16,101 @@ func InspectInitializedStore(ctx context.Context, dir string) (*BootstrapProof, 
 	if err := readOnlyDirectory(dir); err != nil {
 		return nil, err
 	}
-	err := privateRegularFile(filepath.Join(dir, controlFilename))
+	controlPath := filepath.Join(dir, controlFilename)
+	dbStamp, err := readBootstrapStamp(controlPath)
 	if errors.Is(err, os.ErrNotExist) {
-		entries, readErr := os.ReadDir(dir)
-		if readErr != nil || len(entries) != 0 {
-			return nil, errors.Join(ErrInvalid, readErr)
+		return inspectAbsentControlStore(dir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	version, generation, revision, err := inspectBootstrapSnapshot(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	if version == 0 {
+		return inspectEmptyControlFile(dir, controlPath, dbStamp)
+	}
+	proof := BootstrapProof{Generation: generation, Revision: revision}
+	proof.Files[0] = dbStamp
+	missingLock, err := fillBootstrapLockStamps(dir, &proof)
+	if err != nil {
+		return nil, err
+	}
+	if missingLock {
+		if proof.Generation != 0 || proof.Revision != 0 {
+			return nil, os.ErrNotExist
 		}
+		if err := validateBootstrapOwnershipEntries(dir, true, true); err != nil {
+			return nil, err
+		}
+		proof.Partial = true
+		return &proof, nil
+	}
+	if proof.Generation == 0 && proof.Revision == 0 {
+		if err := validateBootstrapOwnershipEntries(dir, true, false); err != nil {
+			return nil, err
+		}
+	}
+	return &proof, nil
+}
+
+func inspectAbsentControlStore(dir string) (*BootstrapProof, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 {
 		return nil, nil
 	}
-	if err != nil {
+	if err := validateBootstrapOwnershipEntries(dir, false, true); err != nil {
 		return nil, err
 	}
+	return &BootstrapProof{Partial: true}, nil
+}
+
+func inspectBootstrapSnapshot(ctx context.Context, dir string) (int, uint64, uint64, error) {
 	snapshot, cleanup, err := copyControlSnapshot(ctx, dir)
 	if err != nil {
-		return nil, err
+		return 0, 0, 0, err
 	}
 	defer func() { _ = cleanup() }()
-	state, err := OpenReadOnly(ctx, snapshot)
+	db, err := openControlDB(snapshot, false)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	version, err := controlCatalogVersion(ctx, db)
+	if err != nil {
+		return 0, 0, 0, errors.Join(err, db.Close())
+	}
+	if version == 0 {
+		return 0, 0, 0, db.Close()
+	}
+	if version != SchemaVersion {
+		return version, 0, 0, errors.Join(&SchemaError{Version: version}, db.Close())
+	}
+	var generation, revision uint64
+	err = db.QueryRowContext(ctx, "SELECT generation,store_revision FROM target WHERE singleton=1").Scan(&generation, &revision)
+	return version, generation, revision, errors.Join(err, db.Close())
+}
+
+func inspectEmptyControlFile(dir, controlPath string, dbStamp BootstrapFile) (*BootstrapProof, error) {
+	info, err := os.Lstat(controlPath)
 	if err != nil {
 		return nil, err
 	}
-	var proof BootstrapProof
-	err = state.db.QueryRowContext(ctx, "SELECT generation,store_revision FROM target WHERE singleton=1").Scan(&proof.Generation, &proof.Revision)
-	if err := errors.Join(err, state.Close()); err != nil {
+	if info.Size() != 0 {
+		return nil, ErrInvalid
+	}
+	if err := validateBootstrapOwnershipEntries(dir, true, true); err != nil {
 		return nil, err
 	}
-	dbStamp, err := readBootstrapStamp(filepath.Join(dir, bootstrapFiles[0]))
-	if err != nil {
-		return nil, err
-	}
+	proof := &BootstrapProof{Partial: true}
 	proof.Files[0] = dbStamp
+	return proof, nil
+}
+
+func fillBootstrapLockStamps(dir string, proof *BootstrapProof) (bool, error) {
 	missingLock := false
 	for index := 1; index < len(bootstrapFiles); index++ {
 		stamp, err := readBootstrapStamp(filepath.Join(dir, bootstrapFiles[index]))
@@ -54,26 +119,27 @@ func InspectInitializedStore(ctx context.Context, dir string) (*BootstrapProof, 
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		proof.Files[index] = stamp
 	}
-	if missingLock {
-		if proof.Generation != 0 || proof.Revision != 0 {
-			return nil, os.ErrNotExist
-		}
-		if err := validateBootstrapEntries(dir, false); err != nil {
-			return nil, err
-		}
-		proof.Partial = true
-		return &proof, nil
+	return missingLock, nil
+}
+
+func validateBootstrapOwnershipEntries(dir string, allowSidecars, allowStage bool) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
 	}
-	if proof.Generation == 0 && proof.Revision == 0 {
-		if err := validateBootstrapEntries(dir, false); err != nil {
-			return nil, err
+	for _, entry := range entries {
+		if !allowedBootstrapEntry(entry.Name(), allowSidecars, allowStage) {
+			return ErrInvalid
+		}
+		if _, err := readBootstrapStamp(filepath.Join(dir, entry.Name())); err != nil {
+			return err
 		}
 	}
-	return &proof, nil
+	return nil
 }
 
 func readBootstrapStamp(path string) (BootstrapFile, error) {
@@ -117,28 +183,44 @@ func removeUntouchedStore(ctx context.Context, dir string, expected BootstrapPro
 	if err != nil {
 		return err
 	}
-	if actual == nil || *actual != expected {
+	if actual == nil || actual.Partial || *actual != expected {
 		return ErrConflict
 	}
-	entries, err := os.ReadDir(dir)
+	if err := drainUntouchedStoreReaders(ctx, dir); err != nil {
+		return err
+	}
+	actual, err = InspectInitializedStore(ctx, dir)
 	if err != nil {
 		return err
 	}
-	if len(entries) != len(bootstrapFiles) {
+	if actual == nil || actual.Partial || *actual != expected {
 		return ErrConflict
+	}
+	if err := validateBootstrapOwnershipEntries(dir, true, false); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, name := range bootstrapFiles {
+	if err := os.Remove(filepath.Join(dir, controlFilename)); err != nil {
+		return err
+	}
+	if err := removeNamedFiles(dir, controlSidecars[:]); err != nil {
+		return err
+	}
+	for _, name := range bootstrapLocks {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil {
 			return err
 		}
 	}
-	// #nosec G304 -- Verified private control-store directory opened only to fsync removals.
-	directory, err := os.Open(dir)
+	return syncDirectory(dir)
+}
+
+func drainUntouchedStoreReaders(ctx context.Context, dir string) error {
+	db, err := openControlDB(dir, true)
 	if err != nil {
 		return err
 	}
-	return errors.Join(directory.Sync(), directory.Close())
+	err = checkpointTruncate(ctx, db)
+	return errors.Join(err, db.Close())
 }

@@ -27,7 +27,13 @@ func (h *host) checkControlStore(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if proof == nil || proof.Partial {
+	if proof == nil {
+		return false, nil
+	}
+	if proof.Partial {
+		if !h.r.Journal.Intents["control-store"] {
+			return false, errors.New("preexisting partial control store without enrollment intent")
+		}
 		return false, nil
 	}
 	if h.r.ControlStore != nil {
@@ -35,6 +41,9 @@ func (h *host) checkControlStore(ctx context.Context) (bool, error) {
 	}
 	if proof.Generation != 0 || proof.Revision != 0 {
 		return false, errors.New("preexisting control store has durable activity")
+	}
+	if !h.r.Journal.Intents["control-store"] {
+		return false, errors.New("preexisting control store without enrollment intent")
 	}
 	return false, nil
 }

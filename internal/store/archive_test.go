@@ -13,6 +13,8 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/jobs"
+	"github.com/ShaulLavo/brine/internal/ops"
 )
 
 func storedArchivePlan(t *testing.T, s *Store) archive.Plan {
@@ -50,17 +52,14 @@ func storedArchivePlan(t *testing.T, s *Store) archive.Plan {
 
 func TestArchiveJournalPreparationAndImmutableHistory(t *testing.T) {
 	ctx := context.Background()
-	s := openTest(t)
-	p := storedArchivePlan(t, s)
-	o, err := s.ClaimArchive(ctx, p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := newRemovalFixture(t, false)
+	s, p := r.fx.s, r.plan
+	o := r.claim()
 	permit, err := s.ReadReplicaPermit(ctx, sqliteArchiveDatabase(t, p.Candidate.Databases[0]).Binding.DatabaseID)
 	if err != nil || permit.FenceState != "held" {
 		t.Fatal("no durable fence", permit, err)
 	}
-	if _, err = s.ClaimArchive(ctx, p); err == nil {
+	if _, err = s.ClaimRemoval(ctx, p, r.task.ID, r.guard); err == nil {
 		t.Fatal("second attempt claimed")
 	}
 	stale := o
@@ -76,11 +75,7 @@ func TestArchiveJournalPreparationAndImmutableHistory(t *testing.T) {
 	if _, err = s.AdvanceArchive(ctx, stale, archive.WritersStopIntent); !errors.Is(err, ErrConflict) {
 		t.Fatal("stale operation admitted", err)
 	}
-	d := sqliteArchiveDatabase(t, p.Candidate.Databases[0])
-	now := time.Now().UTC()
-	fresh := *d.Allocation
-	fresh.AllocatedAt = now
-	coverage := []archive.Coverage{archive.SQLiteCoverageVariant(archive.SQLiteCoverage{DatabaseID: d.Binding.DatabaseID, WritersQuiescedAt: now, Empty: &fresh, Observation: data.SQLiteSchemaObservation{DatabaseID: d.Binding.DatabaseID, State: data.AllocatedEmpty, Marker: data.EmptyMarker, CatalogSHA256: data.EmptyCatalogSHA256, ObservedAt: now}})}
+	coverage := r.coverage()
 	o, err = s.SaveArchiveCoverage(ctx, o, coverage)
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +107,7 @@ func TestArchiveJournalPreparationAndImmutableHistory(t *testing.T) {
 		t.Fatal("preparation retired incarnation", err)
 	}
 }
+
 func TestArchiveCandidateRefusesUnsettledInitialization(t *testing.T) {
 	s := openTest(t)
 	p, _ := storeInitPlan(t, s)
@@ -123,25 +119,21 @@ func TestArchiveCandidateRefusesUnsettledInitialization(t *testing.T) {
 		t.Fatal("unsettled initialization admitted", err)
 	}
 }
+
 func TestArchiveManifestCannotReplaceVerifiedCoverage(t *testing.T) {
 	ctx := context.Background()
-	s := openTest(t)
-	p := storedArchivePlan(t, s)
-	o, err := s.ClaimArchive(ctx, p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := newRemovalFixture(t, false)
+	s, p := r.fx.s, r.plan
+	o := r.claim()
 	for _, stage := range []archive.Stage{archive.WritersStopIntent, archive.WritersStopped, archive.CoverageIntent} {
+		var err error
 		o, err = s.AdvanceArchive(ctx, o, stage)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	d := sqliteArchiveDatabase(t, p.Candidate.Databases[0])
-	now := time.Now().UTC()
-	fresh := *d.Allocation
-	fresh.AllocatedAt = now
-	coverage := []archive.Coverage{archive.SQLiteCoverageVariant(archive.SQLiteCoverage{DatabaseID: d.Binding.DatabaseID, WritersQuiescedAt: now, Empty: &fresh, Observation: data.SQLiteSchemaObservation{DatabaseID: d.Binding.DatabaseID, State: data.AllocatedEmpty, Marker: data.EmptyMarker, CatalogSHA256: data.EmptyCatalogSHA256, ObservedAt: now}})}
+	coverage := r.coverage()
+	var err error
 	o, err = s.SaveArchiveCoverage(ctx, o, coverage)
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +150,7 @@ func TestArchiveManifestCannotReplaceVerifiedCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed, _ := coverage[0].SQLite()
-	changed.Observation.ObservedAt = now.Add(time.Nanosecond)
+	changed.Prepared.ClaimedAt = changed.Prepared.ClaimedAt.Add(time.Nanosecond)
 	coverage[0] = archive.SQLiteCoverageVariant(changed)
 	m := archive.Manifest{Plan: p, OperationID: o.ID, Coverage: coverage, QuiescedAt: time.Now().UTC(), PreparedAt: time.Now().UTC()}
 	if _, err = s.SaveArchiveManifest(ctx, o, m); !errors.Is(err, ErrConflict) {
@@ -190,15 +182,12 @@ func explainQueryPlanDetails(t *testing.T, s *Store, query string, args ...any) 
 
 func TestArchiveLookupsUseIndexesAndPlansStayImmutable(t *testing.T) {
 	ctx := t.Context()
-	s := openTest(t)
-	p := storedArchivePlan(t, s)
-	o, err := s.ClaimArchive(ctx, p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var planCount int
-	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM plans").Scan(&planCount); err != nil || planCount != 1 {
-		t.Fatalf("unexpected plans row count %d (expected only immutable archive_plan): %v", planCount, err)
+	r := newRemovalFixture(t, false)
+	s, p := r.fx.s, r.plan
+	o := r.claim()
+	var archivePlanCount int
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM plans WHERE kind=?", archivePlanKind).Scan(&archivePlanCount); err != nil || archivePlanCount != 1 {
+		t.Fatalf("unexpected archive_plan row count %d: %v", archivePlanCount, err)
 	}
 	cases := []struct {
 		name  string
@@ -239,7 +228,7 @@ func TestArchiveLookupsUseIndexesAndPlansStayImmutable(t *testing.T) {
 		{
 			name:  "events_by_operation",
 			query: "SELECT payload,created_at FROM events WHERE operation_id=? AND kind=? ORDER BY seq",
-			args:  []any{o.ID, archiveStageEvent},
+			args:  []any{r.task.ID, archiveStageEvent},
 			want:  "PRIMARY KEY",
 		},
 	}
@@ -256,24 +245,32 @@ func TestArchiveLookupsUseIndexesAndPlansStayImmutable(t *testing.T) {
 	}
 }
 
-func TestClaimArchiveProducesValidOperationForPollingAndListUnfinished(t *testing.T) {
+func TestClaimRemovalProducesValidOperationForPollingAndListUnfinished(t *testing.T) {
 	ctx := t.Context()
-	s := openTest(t)
-	p := storedArchivePlan(t, s)
-	o, err := s.ClaimArchive(ctx, p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := s.GetOperation(ctx, o.ID)
-	if err != nil || loaded.ID != o.ID {
-		t.Fatalf("GetOperation failed for claimed archive: %+v %v", loaded, err)
+	r := newRemovalFixture(t, false)
+	s := r.fx.s
+	o := r.claim()
+	poller := jobs.Service{Store: s, Requester: prepRequester}
+	loaded, err := s.GetOperation(ctx, r.task.ID)
+	if err != nil || loaded.ID != r.task.ID {
+		t.Fatalf("GetOperation failed for claimed removal: %+v %v", loaded, err)
 	}
 	unfinished, err := s.ListUnfinished(ctx)
-	if err != nil || len(unfinished) != 1 || unfinished[0].ID != o.ID {
-		t.Fatalf("ListUnfinished failed for claimed archive: %+v %v", unfinished, err)
+	if err != nil || len(unfinished) != 1 || unfinished[0].ID != r.task.ID {
+		t.Fatalf("ListUnfinished failed for claimed removal: %+v %v", unfinished, err)
 	}
-	events, err := s.EventsAfter(ctx, o.ID, 0, 10)
-	if err != nil || len(events) != 0 {
-		t.Fatalf("EventsAfter failed or leaked internal archive events: %+v %v", events, err)
+	status, err := poller.Operation(ctx, r.task.ID, 0)
+	if err != nil || status.Operation.ID != r.task.ID || status.Operation.State != ops.Preflight || status.Outcome != nil {
+		t.Fatalf("jobs.Service.Operation failed while claimed removal in-flight: %+v %v", status, err)
+	}
+	o = r.preparedArchive(o)
+	receipt := r.retire(o)
+	doneStatus, err := poller.Operation(ctx, r.task.ID, 0)
+	if err != nil || doneStatus.Operation.State != ops.Succeeded || doneStatus.Outcome == nil {
+		t.Fatalf("jobs.Service.Operation failed after removal retirement: %+v %v", doneStatus, err)
+	}
+	got, err := archive.DecodeRemovalReceipt(doneStatus.Outcome.Receipt)
+	if err != nil || got != receipt {
+		t.Fatalf("polled receipt mismatch: got=%+v want=%+v err=%v", got, receipt, err)
 	}
 }

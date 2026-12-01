@@ -4,22 +4,70 @@ package store
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/spec"
+	"github.com/ShaulLavo/brine/internal/sqliteprep"
 	"github.com/ShaulLavo/brine/internal/target"
 )
+
+func retireEmptyRemoval(t *testing.T, r *removalFixture, s *Store, p archive.Plan) {
+	t.Helper()
+	ctx := context.Background()
+	r.plan = p
+	r.task = r.createTask(ops.SQLiteRetire, "", "")
+	o := r.claim()
+	for _, stage := range []archive.Stage{archive.WritersStopIntent, archive.WritersStopped, archive.CoverageIntent} {
+		var err error
+		o, err = s.AdvanceArchive(ctx, o, stage)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := sqliteArchiveDatabase(t, p.Candidate.Databases[0])
+	fresh := *d.Allocation
+	fresh.AllocatedAt = time.Now().UTC()
+	coverage := []archive.Coverage{archive.SQLiteCoverageVariant(archive.SQLiteCoverage{DatabaseID: d.Binding.DatabaseID, WritersQuiescedAt: fresh.AllocatedAt, Empty: &fresh, Observation: data.SQLiteSchemaObservation{DatabaseID: d.Binding.DatabaseID, State: data.AllocatedEmpty, Marker: data.EmptyMarker, CatalogSHA256: data.EmptyCatalogSHA256, ObservedAt: fresh.AllocatedAt}})}
+	var err error
+	o, err = s.SaveArchiveCoverage(ctx, o, coverage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []archive.Stage{archive.ReplicaStopIntent, archive.Quiesced} {
+		o, err = s.AdvanceArchive(ctx, o, stage)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := archive.Manifest{Plan: p, OperationID: o.ID, Coverage: coverage, QuiescedAt: time.Now().UTC(), PreparedAt: time.Now().UTC()}
+	o, err = s.SaveArchiveManifest(ctx, o, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := removalReadyToFinish(t, r, o)
+	done := archive.Disposition{ArchiveID: p.ArchiveID, Sequence: old.Sequence + 1, Stage: archive.Retired}
+	if _, _, err = s.FinishRemoval(ctx, r.task.ID, o, old, done, r.guard); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.guard.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestArchiveOnlyRetirementThroughProductionCollector(t *testing.T) {
 	for _, published := range []bool{false, true} {
 		t.Run(map[bool]string{false: "prepared only", true: "published"}[published], func(t *testing.T) {
 			ctx := context.Background()
+			base := newRemovalFixtureMode(t, false, false)
 			s := openTest(t)
 			collector, runner, _, _, _ := inventoryLifecycleFixture(t, s)
 			runner["podman --remote=false secret ls --format {{.ID}} {{.Name}}"] = ""
@@ -27,52 +75,67 @@ func TestArchiveOnlyRetirementThroughProductionCollector(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p := storedArchivePlan(t, s)
-			in := fixture(t)
-			in.Snapshot = initial
-			in.State.Target = initial.Identity
-			in.Desired.Name = spec.Name(p.Candidate.App)
-			in.Desired.Secrets = []policy.Secret{}
+			req := dataRequest()
+			req.PolicyHash = base.policy.Hash()
+			reserved, err := s.ReserveDatabase(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loc := sqliteprep.Location{Device: 7, Inode: 9, MountID: 1, Mode: 0700}
+			allocation := data.AllocationReceipt{DatabaseID: reserved.Database.DatabaseID, IncarnationID: reserved.Database.IncarnationID, RootDevice: 7, RootInode: 8, DirectoryDevice: loc.Device, DirectoryInode: loc.Inode, AllocatedAt: time.Now().UTC().Add(-time.Minute)}
+			if err = s.RecordAllocation(ctx, allocation); err != nil {
+				t.Fatal(err)
+			}
+			fx := &prepFixture{t: t, s: s, app: req.App, reserved: reserved, location: loc, bundle: sqliteprep.StoppedBundle{Location: loc, DB: sqliteprep.Member{Presence: sqliteprep.Absent}, WAL: sqliteprep.Member{Presence: sqliteprep.Absent}, SHM: sqliteprep.Member{Presence: sqliteprep.Absent}, Journal: sqliteprep.Member{Presence: sqliteprep.Absent}}}
+			if err = os.Mkdir(filepath.Join(s.dir, "replica-locks"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			fx.commitReplica()
+			fx.recordCredential(time.Now().UTC().Add(2 * time.Hour))
+			r := &removalFixture{t: t, fx: fx, databases: []*prepFixture{fx}, policy: base.policy}
 			if published {
+				in := fixture(t)
+				in.Snapshot = initial
+				in.State.Target = initial.Identity
+				in.Desired.Name = spec.Name(req.App)
+				in.Desired.Secrets = []policy.Secret{}
 				created, err := plan.Build(in)
 				if err != nil || created.Kind != plan.Create {
 					t.Fatal(created.Conflicts, err)
 				}
-				id, err := s.SavePlan(ctx, created, in.Desired)
+				planID, err := s.SavePlan(ctx, created, in.Desired)
 				if err != nil {
 					t.Fatal(err)
 				}
-				r := Release{ID: "archived-release", PlanID: id, Image: created.Image, HostPort: created.HostPort, Secrets: created.Secrets, Units: []target.Unit{{Name: p.Candidate.App + ".container", Hash: "sha256:" + strings.Repeat("b", 64)}}, CaddyFile: target.CaddyFile{Name: p.Candidate.App + ".caddy", Hash: "sha256:" + strings.Repeat("c", 64)}}
-				r = commitTestRelease(t, s, p.Candidate.App, r, "archived-release")
-				p.Candidate.ReleaseID, p.Generation = r.ID, 1
-				archiveID, err := data.NewID()
-				if err != nil {
-					t.Fatal(err)
-				}
-				p.ArchiveID = data.ArchiveID(archiveID)
-				p.Trees[0].ArchiveRelative = "archives/" + archiveID
-				p.ID, err = p.Fingerprint()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err = s.SaveArchivePlan(ctx, p); err != nil {
-					t.Fatal(err)
-				}
+				rel := Release{ID: "archived-release", PlanID: planID, Image: created.Image, HostPort: created.HostPort, Secrets: created.Secrets, Units: []target.Unit{{Name: req.App + ".container", Hash: "sha256:" + strings.Repeat("b", 64)}}, CaddyFile: target.CaddyFile{Name: req.App + ".caddy", Hash: "sha256:" + strings.Repeat("c", 64)}}
+				commitTestRelease(t, s, req.App, rel, "archived-release")
 			}
-			p, op, _ := preparedStoredArchive(t, s, p)
-			state := archive.Disposition{}
-			for _, stage := range []archive.DispositionStage{archive.CleanupIntent, archive.RuntimeRetired, archive.RenameIntent, archive.Renamed} {
-				next := archive.Disposition{ArchiveID: p.ArchiveID, Sequence: state.Sequence + 1, Stage: stage}
-				state, err = s.AdvanceArchiveDisposition(ctx, op, state, next)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			done := archive.Disposition{ArchiveID: p.ArchiveID, Sequence: state.Sequence + 1, Stage: archive.Retired, CommittedAt: time.Now().UTC()}
-			done.RetainUntil = done.CommittedAt.Add(30 * 24 * time.Hour)
-			if _, err = s.FinishArchiveDisposition(ctx, op, state, done); err != nil {
+			candidate, refs, err := s.RemovalCandidate(ctx, req.App)
+			if err != nil {
 				t.Fatal(err)
 			}
+			now := time.Now().UTC()
+			bounds, _ := r.policy.SQLiteRemovalBounds()
+			candidate.Databases[0] = candidate.Databases[0].WithRetention(base.plan.Candidate.Databases[0].Retention())
+			// Update policy retention to match candidate retention.
+			id, err := data.NewID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			gen, err := s.Generation(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := archive.Plan{ArchiveID: data.ArchiveID(id), Requester: prepRequester, PolicyHash: r.policy.Hash(), TargetHash: "sha256:" + strings.Repeat("b", 64), Generation: gen, CreatedAt: now, Candidate: candidate, Removal: &archive.Removal{Bounds: bounds, Points: refs, ExpiresAt: now.Add(15 * time.Minute)}, Trees: []data.ArchiveTree{{Root: candidate.Databases[0].Reference().Root, RootDevice: 7, RootInode: 8, SourceDevice: 7, SourceInode: 4, SourceRelative: "apps/" + string(candidate.Incarnation), ArchiveRelative: "archives/" + id}}}
+			p.ID, err = p.Fingerprint()
+			if err != nil || !p.Valid() {
+				t.Fatal("invalid removal plan", err)
+			}
+			if err = s.SaveArchivePlan(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			retireEmptyRemoval(t, r, s, p)
+
 			control, err := s.InventoryState(ctx)
 			if err != nil || published && (control.Target == nil || *control.Target != initial.Identity) {
 				t.Fatal("archive retirement lost deployment target", control, err)
@@ -81,6 +144,9 @@ func TestArchiveOnlyRetirementThroughProductionCollector(t *testing.T) {
 			if err = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM apps WHERE retired_at IS NOT NULL AND archive_id IS NULL").Scan(&removals); err != nil || removals != 0 {
 				t.Fatal("archive-only fixture has non-archive removal receipts", removals, err)
 			}
+			in := fixture(t)
+			in.Desired.Name = spec.Name(p.Candidate.App)
+			in.Desired.Secrets = []policy.Secret{}
 			for _, recreate := range []bool{false, true} {
 				if recreate {
 					if _, err = s.ReserveDatabase(ctx, dataRequest()); err != nil {

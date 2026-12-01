@@ -13,12 +13,20 @@ can send Brine operations only.
 4. Acquire an exclusive flock on `/var/lib/brine-admission/lock` to drain the
    admitted requests and workers. Hold it through the replacement.
 5. While holding the exclusive admission lock, inspect accepted-but-unsettled
-   operations in the control store (for example via a read-only check as the
-   enrolled `brine` runner). Because a request can accept and journal a job just
-   before step 3 whose worker then sees `open: false`, verify no newly accepted
-   job was stranded; if one exists, either reopen admission to let it settle
-   before retrying or reconcile it explicitly after confirming binary
-   compatibility.
+   operations in the control store directly as the enrolled `brine` runner
+   (normal Brine host commands require an open admission marker and will not run
+   while `open` is `false` and `/var/lib/brine-admission/lock` is held):
+
+   ```sh
+   sudo -u brine sqlite3 'file:/home/brine/.local/state/brine/control.db?mode=ro' \
+     "SELECT id, kind, app, state, updated_at FROM operations WHERE state NOT IN ('succeeded','failed','rolled_back','recovery_required') ORDER BY id;"
+   ```
+
+   Use `mode=ro` (not `immutable=1`) so committed frames in `control.db-wal` are
+   still visible. Because a request can accept and journal a job just before
+   step 3 whose worker then sees `open: false`, verify this query returns zero
+   rows; if any row exists, either reopen admission to let it settle before
+   retrying or reconcile it explicitly after confirming binary compatibility.
 6. Stage the verified, root-owned executable with mode `0755` (no hard links)
    beside `/usr/local/bin/brine` and atomically replace it. Enrollment
    verification and untouched-host undo verify the root-owned `0755` executable

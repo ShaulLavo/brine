@@ -114,11 +114,7 @@ func InitializeStore(ctx context.Context, check bool) error {
 	if !check {
 		return store.Initialize(ctx, dir)
 	}
-	current, err := store.OpenReadWrite(ctx, dir)
-	if err != nil {
-		return err
-	}
-	return current.Close()
+	return store.CheckInitialized(ctx, dir)
 }
 
 func InspectInitializedStore(ctx context.Context) (*store.BootstrapProof, error) {

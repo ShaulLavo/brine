@@ -283,15 +283,10 @@ func (h archiveHost) recoveryQuiescent(ctx context.Context, p archive.Plan) erro
 	}
 	return nil
 }
-func (h archiveHost) CheckArchiveRecovery(ctx context.Context, p archive.Plan, o archive.Operation, m archive.Manifest) error {
-	if err := h.service.Store.CheckArchiveUDP(ctx, p.Candidate.App); err != nil {
-		return err
-	}
-	_, err := h.checkArchiveRecovery(ctx, p, o, m, "")
-	return err
-}
-
 func (h archiveHost) checkArchiveRecovery(ctx context.Context, p archive.Plan, o archive.Operation, m archive.Manifest, task string) ([]restore.SQLiteReceipt, error) {
+	if err := h.service.Store.CheckArchiveUDP(ctx, p.Candidate.App); err != nil {
+		return nil, err
+	}
 	if err := h.checkArchiveRecoveryIdentity(ctx, p, o, m); err != nil {
 		return nil, err
 	}

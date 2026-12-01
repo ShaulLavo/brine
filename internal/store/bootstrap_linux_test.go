@@ -471,6 +471,214 @@ func TestV38BootstrapUndoRefusesAdvancedRevision(t *testing.T) {
 	}
 }
 
+func TestV38BootstrapUndoAllowsLiveReadSidecarsAndCheckInitialized(t *testing.T) {
+	ctx := t.Context()
+	dir := bootstrapTestDirectory(t)
+	if err := Initialize(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	owned, err := InspectInitializedStore(ctx, dir)
+	if err != nil || owned == nil || owned.Partial {
+		t.Fatalf("initialized fixture returned %+v: %v", owned, err)
+	}
+	if err := CheckInitialized(ctx, dir); err != nil {
+		t.Fatalf("CheckInitialized failed: %v", err)
+	}
+	for _, sidecar := range controlSidecars {
+		if _, err := os.Lstat(filepath.Join(dir, sidecar)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("CheckInitialized created sidecar %s: %v", sidecar, err)
+		}
+	}
+
+	// Simulate enrollment's restricted inventory live read leaving WAL/SHM sidecars.
+	reader, err := OpenReadOnly(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.InventoryState(ctx); err != nil {
+		_ = reader.Close()
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure both sidecars exist on disk to cover both -wal and -shm cleanup.
+	for _, sidecar := range controlSidecars {
+		p := filepath.Join(dir, sidecar)
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+			if err := os.WriteFile(p, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Foreign file must still be refused even when sidecars are allowed.
+	foreignPath := filepath.Join(dir, "foreign.txt")
+	if err := os.WriteFile(foreignPath, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveInitializedStore(ctx, dir, *owned); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("foreign file with sidecars returned %v, want ErrInvalid", err)
+	}
+	if err := os.Remove(foreignPath); err != nil {
+		t.Fatal(err)
+	}
+
+	afterRead, err := InspectInitializedStore(ctx, dir)
+	if err != nil || afterRead == nil || *afterRead != *owned {
+		t.Fatalf("inspect after live read drifted: got=%+v want=%+v err=%v", afterRead, owned, err)
+	}
+	if err := RemoveInitializedStore(ctx, dir, *owned); err != nil {
+		t.Fatalf("undo with live-read sidecars failed: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("directory not empty after undo: %v %v", entries, err)
+	}
+}
+
+func makeUncheckpointedV38WALDir(t *testing.T) string {
+	t.Helper()
+	ctx := t.Context()
+	src := bootstrapTestDirectory(t)
+	srcRoot, err := os.OpenRoot(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srcRoot.Close() }()
+	f, err := srcRoot.OpenFile(controlFilename, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openControlDB(src, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := installBaseline(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+
+	// Copy control.db + -wal + -shm while db is still open (uncheckpointed WAL).
+	dst := bootstrapTestDirectory(t)
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	for _, name := range []string{controlFilename, controlSidecars[0], controlSidecars[1]} {
+		raw, err := srcRoot.ReadFile(name)
+		if err != nil {
+			t.Fatalf("expected uncheckpointed file %s: %v", name, err)
+		}
+		if err := root.WriteFile(name, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ver, ok := headerUserVersion(root); !ok || ver == SchemaVersion {
+		t.Fatalf("expected uncheckpointed WAL header user_version!=%d, got %d (ok=%v)", SchemaVersion, ver, ok)
+	}
+	return dst
+}
+
+func TestV38BootstrapResumesInterruptedDatabaseCreation(t *testing.T) {
+	ctx := t.Context()
+	t.Run("empty_zero_byte_control_db_missing_locks", func(t *testing.T) {
+		dir := bootstrapTestDirectory(t)
+		if err := os.WriteFile(filepath.Join(dir, controlFilename), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, controlSidecars[0]), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, controlStageFilename), []byte("partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		proof, err := InspectInitializedStore(ctx, dir)
+		if err != nil || proof == nil || !proof.Partial {
+			t.Fatalf("expected partial proof for 0-byte control.db, got %+v err=%v", proof, err)
+		}
+		if err := Initialize(ctx, dir); err != nil {
+			t.Fatalf("Initialize failed to resume 0-byte control.db: %v", err)
+		}
+		full, err := InspectInitializedStore(ctx, dir)
+		if err != nil || full == nil || full.Partial || full.Generation != 0 || full.Revision != 0 {
+			t.Fatalf("resumed store proof invalid: %+v err=%v", full, err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, controlStageFilename)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("leftover stage file remained after Initialize: %v", err)
+		}
+		if err := CheckInitialized(ctx, dir); err != nil {
+			t.Fatalf("CheckInitialized after resume failed: %v", err)
+		}
+	})
+
+	t.Run("uncheckpointed_v38_wal_missing_locks", func(t *testing.T) {
+		dir := makeUncheckpointedV38WALDir(t)
+		proof, err := InspectInitializedStore(ctx, dir)
+		if err != nil || proof == nil || !proof.Partial || proof.Generation != 0 || proof.Revision != 0 {
+			t.Fatalf("expected partial proof for uncheckpointed v38 WAL, got %+v err=%v", proof, err)
+		}
+		if err := Initialize(ctx, dir); err != nil {
+			t.Fatalf("Initialize failed to resume uncheckpointed v38 WAL: %v", err)
+		}
+		full, err := InspectInitializedStore(ctx, dir)
+		if err != nil || full == nil || full.Partial || full.Generation != 0 || full.Revision != 0 {
+			t.Fatalf("resumed uncheckpointed store proof invalid: %+v err=%v", full, err)
+		}
+		if err := CheckInitialized(ctx, dir); err != nil {
+			t.Fatalf("CheckInitialized after WAL resume failed: %v", err)
+		}
+	})
+
+	t.Run("leftover_stage_file_without_control_db", func(t *testing.T) {
+		dir := bootstrapTestDirectory(t)
+		if err := os.WriteFile(filepath.Join(dir, controlStageFilename), []byte("interrupted"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		proof, err := InspectInitializedStore(ctx, dir)
+		if err != nil || proof == nil || !proof.Partial {
+			t.Fatalf("expected partial proof for leftover stage file, got %+v err=%v", proof, err)
+		}
+		if err := Initialize(ctx, dir); err != nil {
+			t.Fatalf("Initialize failed with leftover stage file: %v", err)
+		}
+		if err := CheckInitialized(ctx, dir); err != nil {
+			t.Fatalf("CheckInitialized failed: %v", err)
+		}
+	})
+
+	t.Run("refuses_foreign_and_corrupt_files", func(t *testing.T) {
+		dir := bootstrapTestDirectory(t)
+		if err := os.WriteFile(filepath.Join(dir, controlFilename), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "stranger.db"), []byte("nope"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := InspectInitializedStore(ctx, dir); err == nil {
+			t.Fatal("accepted foreign file alongside 0-byte control.db")
+		}
+		if err := Initialize(ctx, dir); err == nil {
+			t.Fatal("Initialize accepted foreign file alongside 0-byte control.db")
+		}
+
+		corruptDir := bootstrapTestDirectory(t)
+		if err := os.WriteFile(filepath.Join(corruptDir, controlFilename), []byte("not-sqlite"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := InspectInitializedStore(ctx, corruptDir); err == nil {
+			t.Fatal("accepted corrupt non-empty control.db")
+		}
+		if err := Initialize(ctx, corruptDir); err == nil {
+			t.Fatal("Initialize overwrote corrupt non-empty control.db")
+		}
+	})
+}
+
 func TestV38CommitPreservesReleaseAndPortOwnership(t *testing.T) {
 	state := openTest(t)
 	input := fixture(t)

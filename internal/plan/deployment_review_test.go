@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ShaulLavo/brine/internal/target"
@@ -72,5 +73,72 @@ func TestDeploymentReviewPortScopeBetweenDataSteps(t *testing.T) {
 		if err != nil || after == before {
 			t.Fatalf("listener %d not bound to deployment review: %v", port, err)
 		}
+	}
+}
+
+func TestDeploymentReviewUDPUnreleasedIncarnationAndPreservedEvidence(t *testing.T) {
+	incarnation := strings.Repeat("a", 32)
+	base := udpInput(t, false)
+	noIncarnationHash, err := DeploymentReviewHash(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	preSecret := udpInput(t, false)
+	preSecret.State.UDP.Incarnations = []AppIncarnation{{App: string(preSecret.Desired.Name), ID: incarnation}}
+	beforeDataHash, err := DeploymentReviewHash(preSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if beforeDataHash != noIncarnationHash {
+		t.Fatalf("secret-founded unreleased incarnation changed review hash: %s vs %s", beforeDataHash, noIncarnationHash)
+	}
+
+	afterData := udpInput(t, false)
+	afterData.State.UDP.Incarnations = []AppIncarnation{{App: string(afterData.Desired.Name), ID: incarnation}}
+	afterData.State.DataIncarnations = []DataIncarnation{{App: string(afterData.Desired.Name), ID: incarnation}}
+	afterDataHash, err := DeploymentReviewHash(afterData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterDataHash != beforeDataHash {
+		t.Fatalf("first database reservation changed review hash: %s vs %s", afterDataHash, beforeDataHash)
+	}
+
+	p, err := Build(afterData)
+	if err != nil || p.Kind == Conflict || p.UDP == nil || p.UDP.Incarnation != incarnation {
+		t.Fatalf("execution plan lost bound incarnation: kind=%s udp=%+v err=%v", p.Kind, p.UDP, err)
+	}
+
+	withReservation := udpInput(t, false)
+	withReservation.State.UDP.Reservations = []UDPReservation{{
+		ID:          "udp-other",
+		App:         "other",
+		Incarnation: strings.Repeat("b", 32),
+		State:       "active",
+		Endpoint:    UDPEndpoint{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433},
+	}}
+	reservedHash, err := DeploymentReviewHash(withReservation)
+	if err != nil || reservedHash == beforeDataHash {
+		t.Fatalf("UDP reservation change not bound to review hash: %s err=%v", reservedHash, err)
+	}
+
+	withSocket := udpInput(t, false)
+	withSocket.Snapshot.UDPSockets = target.Known([]target.UDPSocket{{Address: "192.0.2.10", Port: 4433}})
+	socketHash, err := DeploymentReviewHash(withSocket)
+	if err != nil || socketHash == beforeDataHash {
+		t.Fatalf("UDP socket change not bound to review hash: %s err=%v", socketHash, err)
+	}
+
+	released := udpInput(t, true)
+	releasedHash, err := DeploymentReviewHash(released)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasedChanged := udpInput(t, true)
+	releasedChanged.State.UDP.Incarnations[0].ID = strings.Repeat("d", 32)
+	releasedChangedHash, err := DeploymentReviewHash(releasedChanged)
+	if err != nil || releasedChangedHash == releasedHash {
+		t.Fatalf("released app incarnation change not bound to review hash: %s err=%v", releasedChangedHash, err)
 	}
 }

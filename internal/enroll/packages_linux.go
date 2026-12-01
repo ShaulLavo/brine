@@ -275,7 +275,7 @@ func (h *host) admitUndoControlStore(ctx context.Context, homeDir string, allowe
 		return errors.Join(errors.New("undo refused: control store changed after enrollment"), err)
 	}
 	stateDir := homeDir + "/.local/state/brine"
-	for _, name := range []string{"control.db", "mutation.lock", "launch.lock"} {
+	for _, name := range []string{"control.db", "control.db-wal", "control.db-shm", "mutation.lock", "launch.lock"} {
 		allowed[stateDir+"/"+name] = true
 	}
 	return nil
