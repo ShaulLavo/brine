@@ -121,7 +121,7 @@ func MakePlan(f Facts) (Plan, error) {
 		"Polkit's package creates its protected rules directory and provides the system D-Bus activated authorization daemon used for the runner's Caddy reload grant.",
 		"Before any package installation, mask Caddy so its package default site cannot start; its post-install normally enables and starts caddy.service.",
 		"Podman's netavark dependency can enable netavark-dhcp-proxy.service, netavark-dhcp-proxy.socket and netavark-firewalld-reload.service, and activate the DHCP proxy socket on installation. These package post-install effects are part of the transaction.",
-		"Before creating the runner, install root-owned durable admission, both drain locks and the enabled admission-settle boot service. Missing admission fails closed.",
+		"Before creating the runner, install root-owned durable admission and its drain lock. Missing admission fails closed.",
 		"Create only the Brine runner account, with an empty skeleton and login shell /bin/sh; refuse a preexisting unowned account, group or home.",
 		"Create a root-owned home (root:brine, 0755), root-owned .ssh (0755) kept empty after verification; create runner-owned .config, .local, .cache and .local/state/brine (0700).",
 		"Keep the home top level free of startup files and writable symlinks; require effective global SSH PermitUserEnvironment=no for loopback and remote connections require locale/display-only AcceptEnv and locale-only SetEnv across every included branch, and refuse per-user PAM environment files. Verify startup-file bypasses after enrollment.",
