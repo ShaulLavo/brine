@@ -21,7 +21,7 @@ func newDataInitCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 	var planned, noWait bool
 	var id, artifactFile string
 	var r datainit.Request
-	command := &cobra.Command{Use: "init APP", Short: "Review and initialize never-started empty data with a verified backup", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	command := &cobra.Command{Use: "init APP", Short: "Review and initialize never-started empty data with a verified backup", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) (retErr error) {
 		r.App = args[0]
 		if !dispatch.ValidApp(r.App) || planned && noWait || planned && (id != "" || !datainit.ValidID(r.FirstReleasePlan) || artifactFile == "") || !planned && (!datainit.ValidID(id) || r.FirstReleasePlan != "" || artifactFile != "") {
 			return result.New(result.InvalidUsage, nil)
@@ -42,7 +42,12 @@ func newDataInitCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 			}
 			op, request = "data_init_plan", dispatch.DataInitPlanArgs(r)
 		}
-		response, err := flags.call(cmd.Context(), deps, op, request)
+		closeSession, callDeps, err := bindMultiRPCSession(deps, flags, !planned && !noWait)
+		if err != nil {
+			return err
+		}
+		defer closeSessionInto(closeSession, &retErr)
+		response, err := flags.call(cmd.Context(), callDeps, op, request)
 		if err != nil {
 			return err
 		}
@@ -52,7 +57,7 @@ func newDataInitCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 			if !ok {
 				return result.New(result.TransportInvalidResponse, nil)
 			}
-			value, err = flags.waitTask(cmd.Context(), deps, accepted, ops.DataInitApply, noWait)
+			value, err = flags.waitTask(cmd.Context(), callDeps, accepted, ops.DataInitApply, noWait)
 			if err != nil {
 				return err
 			}

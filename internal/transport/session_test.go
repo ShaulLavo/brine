@@ -33,6 +33,8 @@ func TestControlMasterConfigSafetyPrecedence(t *testing.T) {
  User runner
  Port 2222
  ProxyJump fixture-jump
+ ProxyUseFdpass yes
+ ForkAfterAuthentication yes
  ControlMaster auto
  ControlPath /tmp/hostile-cm-%r@%h:%p
  ControlPersist 10m
@@ -89,13 +91,15 @@ func TestControlMasterConfigSafetyPrecedence(t *testing.T) {
 	checkConfig("master", masterSSHArgs(known, sock, target), []string{
 		"hostname fixture.invalid\n", "user runner\n", "port 2222\n", "proxyjump fixture-jump\n",
 		"controlmaster true\n", "controlpath " + sock + "\n", "controlpersist no\n",
+		"forkafterauthentication no\n",
 		"batchmode yes\n", "stricthostkeychecking true\n", "forwardagent no\n",
 		"clearallforwardings yes\n", "permitlocalcommand no\n", "identitiesonly yes\n",
 		"requesttty false\n", "userknownhostsfile " + known + "\n", "globalknownhostsfile none\n",
 	})
 	checkConfig("channel", channelSSHArgs(known, sock, target, serveCommand), []string{
-		"hostname fixture.invalid\n", "user runner\n", "port 2222\n", "proxyjump fixture-jump\n",
+		"hostname fixture.invalid\n", "user runner\n", "port 2222\n",
 		"controlmaster false\n", "controlpath " + sock + "\n", "controlpersist no\n",
+		"forkafterauthentication no\n", "proxycommand false\n", "proxyusefdpass no\n",
 		"batchmode yes\n", "stricthostkeychecking true\n", "forwardagent no\n",
 		"clearallforwardings yes\n", "permitlocalcommand no\n", "identitiesonly yes\n",
 		"requesttty false\n", "userknownhostsfile " + known + "\n", "globalknownhostsfile none\n",
@@ -103,11 +107,12 @@ func TestControlMasterConfigSafetyPrecedence(t *testing.T) {
 	checkConfig("control-check", controlCommandArgs(sock, "check", target), []string{
 		"hostname fixture.invalid\n", "user runner\n", "port 2222\n", "proxyjump fixture-jump\n",
 		"controlmaster false\n", "controlpath " + sock + "\n", "controlpersist no\n",
+		"forkafterauthentication no\n",
 		"batchmode yes\n", "forwardagent no\n", "clearallforwardings yes\n", "permitlocalcommand no\n",
 	})
 	checkConfig("independent", independentSSHArgs(known, target, restrictProbeCmd), []string{
 		"hostname fixture.invalid\n", "user runner\n", "port 2222\n", "proxyjump fixture-jump\n",
-		"controlmaster false\n", "controlpersist no\n",
+		"controlmaster false\n", "controlpersist no\n", "forkafterauthentication no\n",
 		"batchmode yes\n", "stricthostkeychecking true\n", "forwardagent no\n",
 		"clearallforwardings yes\n", "permitlocalcommand no\n",
 	})
@@ -273,12 +278,14 @@ type fakeMuxHarness struct {
 	t           *testing.T
 	mu          sync.Mutex
 	starts      int
+	checks      int
 	exits       int
 	channels    int
 	inFlight    int
 	maxInFlight int
 	procs       map[string]*fakeProcess
 	onChannel   func(cmd localexec.Command, proc *fakeProcess) (localexec.Output, error)
+	onExit      func(proc *fakeProcess)
 }
 
 func (h *fakeMuxHarness) StartProcess(_ context.Context, cmd localexec.Command) (localexec.Process, error) {
@@ -286,7 +293,7 @@ func (h *fakeMuxHarness) StartProcess(_ context.Context, cmd localexec.Command) 
 	if sock == "" {
 		return nil, errors.New("missing -S socket argument")
 	}
-	if !slices.Contains(cmd.Args, "-N") || !slices.Contains(cmd.Args, "-M") || !slices.Contains(cmd.Args, "ControlMaster=yes") || !slices.Contains(cmd.Args, "ControlPersist=no") {
+	if !slices.Contains(cmd.Args, "-N") || !slices.Contains(cmd.Args, "-M") || !slices.Contains(cmd.Args, "ControlMaster=yes") || !slices.Contains(cmd.Args, "ControlPersist=no") || !slices.Contains(cmd.Args, "ForkAfterAuthentication=no") {
 		return nil, errors.New("master missing required ControlMaster flags")
 	}
 	proc := newFakeProcess(h.t, sock)
@@ -307,6 +314,9 @@ func (h *fakeMuxHarness) RunInput(_ context.Context, cmd localexec.Command) (loc
 	proc := h.procs[sock]
 	h.mu.Unlock()
 	if verb == "check" {
+		h.mu.Lock()
+		h.checks++
+		h.mu.Unlock()
 		if proc == nil {
 			return localexec.Output{Stderr: []byte("Control socket connect: No such file or directory\n")}, fakeExitError(255)
 		}
@@ -321,6 +331,10 @@ func (h *fakeMuxHarness) RunInput(_ context.Context, cmd localexec.Command) (loc
 		h.mu.Lock()
 		h.exits++
 		h.mu.Unlock()
+		if h.onExit != nil {
+			h.onExit(proc)
+			return localexec.Output{}, nil
+		}
 		if proc != nil {
 			proc.finish(nil)
 		}
@@ -378,6 +392,7 @@ func TestSessionConcurrencyBoundAndCleanup(t *testing.T) {
 		LookPath:              func(string) (string, error) { return "/fixture/ssh", nil },
 		MaxConcurrentChannels: 3,
 	})
+	t.Cleanup(func() { _ = sess.Close() })
 	req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "conc", Args: json.RawMessage(`{}`)}
 	var wg sync.WaitGroup
 	errs := make(chan error, 9)
@@ -421,8 +436,8 @@ func TestSessionConcurrencyBoundAndCleanup(t *testing.T) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.starts != 1 || h.exits != 1 || h.channels != 9 || h.maxInFlight != 3 {
-		t.Fatalf("starts=%d exits=%d channels=%d maxInFlight=%d", h.starts, h.exits, h.channels, h.maxInFlight)
+	if h.starts != 1 || h.checks != 1 || h.exits != 1 || h.channels != 9 || h.maxInFlight != 3 {
+		t.Fatalf("starts=%d checks=%d exits=%d channels=%d maxInFlight=%d", h.starts, h.checks, h.exits, h.channels, h.maxInFlight)
 	}
 }
 
@@ -465,5 +480,105 @@ func TestSessionNeverRetransmitsAfterSubmissionFailure(t *testing.T) {
 	defer h.mu.Unlock()
 	if h.starts != 2 || h.channels != 2 {
 		t.Fatalf("starts=%d channels=%d, want starts=2 channels=2", h.starts, h.channels)
+	}
+}
+
+func TestSessionCloseWaitsForConcurrentlyInvalidatedMasterReap(t *testing.T) {
+	exitEntered := make(chan struct{})
+	releaseExit := make(chan struct{})
+	var exitOnce sync.Once
+	h := &fakeMuxHarness{
+		t: t,
+		onExit: func(proc *fakeProcess) {
+			exitOnce.Do(func() { close(exitEntered) })
+			<-releaseExit
+			if proc != nil {
+				proc.finish(nil)
+			}
+		},
+	}
+	dir := shortTestDir(t)
+	sess := NewSession(SessionConfig{
+		KnownHostsDir: filepath.Join(dir, "pins"),
+		SocketDir:     dir,
+		Runner:        h,
+		Starter:       h,
+		LookPath:      func(string) (string, error) { return "/fixture/ssh", nil },
+	})
+	t.Cleanup(func() {
+		select {
+		case <-releaseExit:
+		default:
+			close(releaseExit)
+		}
+		_ = sess.Close()
+	})
+
+	req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "inv-reap", Args: json.RawMessage(`{}`)}
+	target := validTarget()
+	if _, err := sess.Call(context.Background(), target, req); err != nil {
+		t.Fatalf("initial call failed: %v", err)
+	}
+	entry, err := sess.entryFor(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.mu.Lock()
+	master := entry.master
+	entry.mu.Unlock()
+	if master == nil {
+		t.Fatal("expected active master")
+	}
+
+	invalidateDone := make(chan struct{})
+	go func() {
+		defer close(invalidateDone)
+		sess.invalidateMaster(context.Background(), entry, master)
+	}()
+
+	select {
+	case <-exitEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for invalidateMaster to enter stopMaster")
+	}
+
+	// Confirm the entry slot is already cleared before Close runs.
+	entry.mu.Lock()
+	cleared := entry.master == nil
+	entry.mu.Unlock()
+	if !cleared {
+		t.Fatal("expected entry.master to be cleared before Close")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- sess.Close()
+	}()
+
+	select {
+	case closeErr := <-closeDone:
+		t.Fatalf("Close returned before invalidated master finished reaping: err=%v exited=%t", closeErr, master.exited())
+	case <-time.After(50 * time.Millisecond):
+	}
+	if master.exited() {
+		t.Fatal("master unexpectedly exited while releaseExit is held")
+	}
+
+	close(releaseExit)
+
+	select {
+	case closeErr := <-closeDone:
+		if closeErr != nil {
+			t.Fatalf("Close failed: %v", closeErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return after invalidated master exited")
+	}
+	if !master.exited() {
+		t.Fatal("Close returned while master.proc.Done() was still open")
+	}
+	<-invalidateDone
+	if _, statErr := os.Stat(sess.currentSocketDir()); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("socket dir survived Close: %v", statErr)
 	}
 }

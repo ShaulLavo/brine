@@ -47,7 +47,7 @@ func runTUIEntry(cmd *cobra.Command, deps Dependencies, flags operationFlags, en
 			return err
 		}
 	}
-	closeSession, boundDeps, err := bindTUITransportSession(deps, flags)
+	closeSession, boundDeps, err := bindTransportSession(deps, flags)
 	if err != nil {
 		return err
 	}

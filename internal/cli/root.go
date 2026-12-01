@@ -27,6 +27,7 @@ type Dependencies struct {
 	Stderr                 io.Writer
 	Version                string
 	LookPath               func(string) (string, error)
+	TransportLookPath      func(string) (string, error) // Optional; nil uses localexec.LookPath.
 	RunTUI                 func(context.Context, tea.Model, io.Reader, io.Writer) (tea.Model, error)
 	DoctorRunner           localexec.Runner // Optional; nil uses bounded local execution.
 	HostServerFactory      dispatch.Factory

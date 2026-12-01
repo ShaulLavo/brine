@@ -18,12 +18,17 @@ func newRestoreCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 	var flags operationFlags
 	var database, txid, point string
 	var noWait bool
-	test := &cobra.Command{Use: "test APP --target NAME", Short: "Restore into an isolated private workspace and check declared data invariants", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	test := &cobra.Command{Use: "test APP --target NAME", Short: "Restore into an isolated private workspace and check declared data invariants", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) (retErr error) {
 		request := dispatch.RestoreTestArgs{App: args[0], Database: database, TXID: txid, Point: point}
 		if !request.Valid() || !transport.ValidTargetName(flags.target) {
 			return result.New(result.InvalidUsage, nil)
 		}
-		response, err := flags.call(cmd.Context(), deps, "restore_test", request)
+		closeSession, callDeps, err := bindMultiRPCSession(deps, flags, !noWait)
+		if err != nil {
+			return err
+		}
+		defer closeSessionInto(closeSession, &retErr)
+		response, err := flags.call(cmd.Context(), callDeps, "restore_test", request)
 		if err != nil {
 			return err
 		}
@@ -36,7 +41,7 @@ func newRestoreCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 				return result.New(result.InternalError, err)
 			}
 		}
-		value, err := flags.waitTask(cmd.Context(), deps, accepted, ops.RestoreTest, noWait)
+		value, err := flags.waitTask(cmd.Context(), callDeps, accepted, ops.RestoreTest, noWait)
 		if err != nil {
 			return err
 		}

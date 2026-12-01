@@ -89,7 +89,7 @@ func TestSSHArgumentsGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	known := filepath.Join(client.KnownHostsDir, "fixture.known_hosts")
-	want := []string{"-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + known, "-o", "GlobalKnownHostsFile=none", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "IdentitiesOnly=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no", "-o", "PreferredAuthentications=publickey", "-o", "VerifyHostKeyDNS=no", "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no", "-o", "HostKeyAlias=brine-pin", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=1", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no", "-i", "/fixture/identity", "--", "runner@fixture.invalid", "brine host serve"}
+	want := []string{"-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + known, "-o", "GlobalKnownHostsFile=none", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "ForkAfterAuthentication=no", "-o", "IdentitiesOnly=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no", "-o", "PreferredAuthentications=publickey", "-o", "VerifyHostKeyDNS=no", "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no", "-o", "HostKeyAlias=brine-pin", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=1", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no", "-i", "/fixture/identity", "--", "runner@fixture.invalid", "brine host serve"}
 	if !reflect.DeepEqual(f.command.Args, want) {
 		t.Fatalf("argv=%q\nwant=%q", f.command.Args, want)
 	}

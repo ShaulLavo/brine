@@ -89,6 +89,7 @@ func baseSSHOptions(knownHostsPath string) []string {
 		"HostKeyAlgorithms=ssh-ed25519",
 		"ForwardAgent=no",
 		"ClearAllForwardings=yes",
+		"ForkAfterAuthentication=no",
 		"IdentitiesOnly=yes",
 		"RequestTTY=no",
 		"PermitLocalCommand=no",

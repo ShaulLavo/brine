@@ -66,6 +66,11 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 		if err != nil {
 			return err
 		}
+		closeSession, deps, err := bindTransportSession(deps, flags)
+		if err != nil {
+			return err
+		}
+		defer closeSessionInto(closeSession, &retErr)
 		identity, err := json.Marshal(struct {
 			Target    transport.Target
 			Spec      string

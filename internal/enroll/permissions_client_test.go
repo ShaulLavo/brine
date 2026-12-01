@@ -58,7 +58,7 @@ func TestPermissionsOperatorSSHUsesPinnedHostAndFixedHelper(t *testing.T) {
 	if ssh.calls != 1 || ssh.command.Path != "ssh" || ssh.command.Args[len(ssh.command.Args)-1] != permissionsHostCommand {
 		t.Fatal("not one fixed admin request")
 	}
-	for _, option := range []string{"StrictHostKeyChecking=yes", "HostKeyAlias=brine-pin", "GlobalKnownHostsFile=none", "BatchMode=yes", "ForwardAgent=no", "PermitLocalCommand=no", "ControlMaster=no", "ControlPath=none", "ControlPersist=no"} {
+	for _, option := range []string{"StrictHostKeyChecking=yes", "HostKeyAlias=brine-pin", "GlobalKnownHostsFile=none", "BatchMode=yes", "ForwardAgent=no", "ForkAfterAuthentication=no", "PermitLocalCommand=no", "ControlMaster=no", "ControlPath=none", "ControlPersist=no"} {
 		if !slices.Contains(ssh.command.Args, option) {
 			t.Fatal("missing option", option)
 		}

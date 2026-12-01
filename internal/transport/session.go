@@ -58,6 +58,10 @@ type Session struct {
 	socketDir string
 	nextID    uint64
 	entries   map[masterKey]*masterEntry
+	active    map[*masterHandle]struct{}
+
+	closeOnce sync.Once
+	closeErr  error
 }
 
 type masterKey struct {
@@ -73,7 +77,6 @@ type masterEntry struct {
 }
 
 type masterHandle struct {
-	key        masterKey
 	target     Target
 	knownHosts string
 	sshPath    string
@@ -104,6 +107,7 @@ func NewSession(cfg SessionConfig) *Session {
 		startCtx:      startCtx,
 		startCancel:   startCancel,
 		entries:       make(map[masterKey]*masterEntry),
+		active:        make(map[*masterHandle]struct{}),
 	}
 }
 
@@ -146,23 +150,18 @@ func (s *Session) Call(ctx context.Context, t Target, request dispatch.Request) 
 	return s.callOverMaster(callCtx, entry, master, request.Op, input)
 }
 
-// Close gracefully exits all owned ControlMaster processes, reaps them, and
-// removes the session's private socket directory. Close is idempotent.
+// Close gracefully exits all owned ControlMaster processes, waits until every
+// active or concurrently invalidated master is reaped, and removes the
+// session's private socket directory. Close is idempotent.
 func (s *Session) Close() error {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil
-	}
-	s.closed = true
-	entries := make([]*masterEntry, 0, len(s.entries))
-	for _, entry := range s.entries {
-		entries = append(entries, entry)
-	}
-	clear(s.entries)
-	socketDir := s.socketDir
-	s.mu.Unlock()
+	s.closeOnce.Do(func() {
+		s.closeErr = s.closeAll()
+	})
+	return s.closeErr
+}
 
+func (s *Session) closeAll() error {
+	entries := s.markClosedAndSnapshotEntries()
 	s.startCancel()
 	for _, entry := range entries {
 		entry.mu.Lock()
@@ -171,11 +170,49 @@ func (s *Session) Close() error {
 		entry.mu.Unlock()
 		s.stopMaster(s.sessionCtx, master)
 	}
+	for _, master := range s.snapshotActiveMasters() {
+		s.stopMaster(s.sessionCtx, master)
+	}
+	socketDir := s.currentSocketDir()
 	s.sessionCancel()
 	if socketDir == "" {
 		return nil
 	}
 	return os.RemoveAll(socketDir)
+}
+
+func (s *Session) markClosedAndSnapshotEntries() []*masterEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	entries := make([]*masterEntry, 0, len(s.entries))
+	for _, entry := range s.entries {
+		entries = append(entries, entry)
+	}
+	clear(s.entries)
+	return entries
+}
+
+func (s *Session) trackMaster(master *masterHandle) {
+	s.mu.Lock()
+	s.active[master] = struct{}{}
+	s.mu.Unlock()
+}
+
+func (s *Session) untrackMaster(master *masterHandle) {
+	s.mu.Lock()
+	delete(s.active, master)
+	s.mu.Unlock()
+}
+
+func (s *Session) snapshotActiveMasters() []*masterHandle {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	masters := make([]*masterHandle, 0, len(s.active))
+	for master := range s.active {
+		masters = append(masters, master)
+	}
+	return masters
 }
 
 func (s *Session) pinClient() Client {
@@ -259,14 +296,8 @@ func (s *Session) ensureMaster(ctx context.Context, entry *masterEntry, t Target
 	if s.isClosed() {
 		return nil, transportFailure(op, nil, errors.New("transport session closed"))
 	}
-	if entry.master != nil {
-		alive, err := s.reuseExistingMaster(ctx, entry, op)
-		if err != nil {
-			return nil, err
-		}
-		if alive != nil {
-			return alive, nil
-		}
+	if alive := s.reuseExistingMaster(ctx, entry); alive != nil {
+		return alive, nil
 	}
 	master, err := s.startMaster(ctx, t, knownHosts, sshPath, op)
 	if err != nil {
@@ -280,25 +311,17 @@ func (s *Session) ensureMaster(ctx context.Context, entry *masterEntry, t Target
 	return master, nil
 }
 
-func (s *Session) reuseExistingMaster(ctx context.Context, entry *masterEntry, op string) (*masterHandle, error) {
+func (s *Session) reuseExistingMaster(ctx context.Context, entry *masterEntry) *masterHandle {
 	master := entry.master
-	if master.exited() || !isControlSocketValid(s.currentSocketDir(), master.socketPath) {
-		entry.master = nil
-		s.stopMaster(context.WithoutCancel(ctx), master)
-		return nil, nil
+	if master == nil {
+		return nil
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, masterCheckTimeout)
-	alive := s.sendControl(checkCtx, master, "check") == nil
-	cancel()
-	if alive {
-		return master, nil
-	}
-	if ctx.Err() != nil {
-		return nil, transportFailure(op, nil, ctx.Err())
+	if !master.exited() && isControlSocketValid(s.currentSocketDir(), master.socketPath) {
+		return master
 	}
 	entry.master = nil
 	s.stopMaster(context.WithoutCancel(ctx), master)
-	return nil, nil
+	return nil
 }
 
 func isControlSocketValid(dir, socketPath string) bool {
@@ -327,7 +350,6 @@ func (s *Session) startMaster(ctx context.Context, t Target, knownHosts, sshPath
 		return nil, transportFailure(op, nil, err)
 	}
 	master := &masterHandle{
-		key:        masterKey{destination: t.Destination, identityPath: t.IdentityPath, pinnedHostKey: t.PinnedHostKey},
 		target:     t,
 		knownHosts: knownHosts,
 		sshPath:    sshPath,
@@ -335,6 +357,7 @@ func (s *Session) startMaster(ctx context.Context, t Target, knownHosts, sshPath
 		proc:       proc,
 		env:        env,
 	}
+	s.trackMaster(master)
 	if err := s.waitMasterReady(ctx, socketDir, master, op); err != nil {
 		s.stopMaster(context.WithoutCancel(ctx), master)
 		return nil, err
@@ -475,15 +498,22 @@ func (s *Session) stopMaster(ctx context.Context, master *masterHandle) {
 		return
 	}
 	master.closeOnce.Do(func() {
-		if !master.exited() && validateControlSocket(s.currentSocketDir(), master.socketPath) == nil {
-			exitCtx, cancel := context.WithTimeout(ctx, masterExitTimeout)
-			_ = s.sendControl(exitCtx, master, "exit")
-			cancel()
-			waitForExit(master.proc.Done(), masterExitTimeout)
-		}
+		defer s.untrackMaster(master)
+		s.requestMasterExit(ctx, master)
 		_ = master.proc.Kill()
+		<-master.proc.Done()
 		_ = os.Remove(master.socketPath)
 	})
+}
+
+func (s *Session) requestMasterExit(ctx context.Context, master *masterHandle) {
+	if master.exited() || validateControlSocket(s.currentSocketDir(), master.socketPath) != nil {
+		return
+	}
+	exitCtx, cancel := context.WithTimeout(ctx, masterExitTimeout)
+	_ = s.sendControl(exitCtx, master, "exit")
+	cancel()
+	waitForExit(master.proc.Done(), masterExitTimeout)
 }
 
 func waitForExit(done <-chan struct{}, timeout time.Duration) {
@@ -510,14 +540,19 @@ func (s *Session) sendControl(ctx context.Context, master *masterHandle, verb st
 func masterSSHArgs(knownHostsPath, socketPath string, t Target) []string {
 	args := []string{"-N", "-M", "-S", socketPath}
 	args = appendSSHOptions(args, baseSSHOptions(knownHostsPath))
-	args = appendSSHOptions(args, []string{"ControlMaster=yes", "ControlPath=" + socketPath, "ControlPersist=no"})
+	args = appendSSHOptions(args, []string{"ControlMaster=yes", "ControlPersist=no"})
 	return append(args, "-i", t.IdentityPath, "--", t.Destination)
 }
 
 func channelSSHArgs(knownHostsPath, socketPath string, t Target, remoteCommand string) []string {
 	args := []string{"-T", "-S", socketPath}
 	args = appendSSHOptions(args, baseSSHOptions(knownHostsPath))
-	args = appendSSHOptions(args, []string{"ControlMaster=no", "ControlPath=" + socketPath, "ControlPersist=no"})
+	args = appendSSHOptions(args, []string{
+		"ControlMaster=no",
+		"ControlPersist=no",
+		"ProxyCommand=false",
+		"ProxyUseFdpass=no",
+	})
 	return append(args, "-i", t.IdentityPath, "--", t.Destination, remoteCommand)
 }
 
@@ -527,9 +562,9 @@ func controlCommandArgs(socketPath, verb string, t Target) []string {
 		"BatchMode=yes",
 		"ForwardAgent=no",
 		"ClearAllForwardings=yes",
+		"ForkAfterAuthentication=no",
 		"PermitLocalCommand=no",
 		"ControlMaster=no",
-		"ControlPath=" + socketPath,
 		"ControlPersist=no",
 	})
 	return append(args, "--", t.Destination)

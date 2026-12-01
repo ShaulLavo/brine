@@ -60,6 +60,7 @@ func adminArgs(dest string) []string {
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "ForwardAgent=no",
 		"-o", "ClearAllForwardings=yes",
+		"-o", "ForkAfterAuthentication=no",
 		"-o", "PermitLocalCommand=no",
 		"-o", "ConnectTimeout=10",
 		"-o", "ControlMaster=no",

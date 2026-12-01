@@ -48,12 +48,6 @@ func ExecuteWithRuntime(deps Dependencies, args []string, lifecycle RuntimeLifec
 	if HostServeRequested(args) {
 		return executeHostServeFinalized(deps, func(err error) error { return runtime.finalize(deps, err) })
 	}
-	var invSession *invocationSession
-	if deps.OperationClient == nil {
-		invSession = newInvocationSession(nil)
-		defer func() { _ = invSession.Close() }()
-		deps.OperationClient = invSession
-	}
 	modes := requestedModes(args)
 	machine := modes.enabled()
 	stdout := finalOutputWriter{deps.Stdout}
@@ -91,11 +85,6 @@ func ExecuteWithRuntime(deps Dependencies, args []string, lifecycle RuntimeLifec
 	// Local recovery emits an envelope even without a presentation flag.
 	if buffered && !machine && json.Valid(output.Bytes()) {
 		machine = true
-	}
-	if invSession != nil {
-		if closeErr := invSession.Close(); closeErr != nil && err == nil {
-			err = result.New(result.InternalError, closeErr)
-		}
 	}
 	err = runtime.finalize(deps, err)
 	var failureData any

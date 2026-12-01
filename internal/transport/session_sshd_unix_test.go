@@ -194,11 +194,25 @@ type disposableSSHD struct {
 	username   string
 }
 
+func requireOpenSSHOrFail(t *testing.T, msg string) {
+	t.Helper()
+	if os.Getenv("CI") == "true" || os.Getenv("BRINE_REQUIRE_SSHD") == "1" {
+		t.Fatal(msg)
+	}
+	t.Skip(msg)
+}
+
+func sshdSupportsOption(sshdBin, hostKeyPath, option string) bool {
+	// #nosec G204 -- Test probes local sshd option support with typed arguments.
+	cmd := exec.Command(sshdBin, "-T", "-f", os.DevNull, "-h", hostKeyPath, "-o", "UsePAM=no", "-o", "StrictModes=no", "-o", option)
+	return cmd.Run() == nil
+}
+
 func requireOpenSSHBinaries(t *testing.T) (string, string, string, string) {
 	t.Helper()
 	sshBin, err := exec.LookPath("ssh")
 	if err != nil {
-		t.Skip("ssh unavailable")
+		requireOpenSSHOrFail(t, "ssh unavailable")
 	}
 	sshdBin, err := exec.LookPath("sshd")
 	if err != nil {
@@ -211,15 +225,15 @@ func requireOpenSSHBinaries(t *testing.T) (string, string, string, string) {
 		}
 	}
 	if err != nil {
-		t.Skip("sshd unavailable")
+		requireOpenSSHOrFail(t, "sshd unavailable")
 	}
 	keygenBin, err := exec.LookPath("ssh-keygen")
 	if err != nil {
-		t.Skip("ssh-keygen unavailable")
+		requireOpenSSHOrFail(t, "ssh-keygen unavailable")
 	}
 	u, err := user.Current()
 	if err != nil || u.Username == "" {
-		t.Skip("current user unavailable")
+		requireOpenSSHOrFail(t, "current user unavailable")
 	}
 	return sshBin, sshdBin, keygenBin, u.Username
 }
@@ -295,10 +309,12 @@ func startDisposableSSHD(t *testing.T, restricted bool, authorizedPubKeys []stri
 		"KbdInteractiveAuthentication no",
 		"UsePAM no",
 		"StrictModes no",
-		"PerSourcePenalties no",
 		"AllowUsers " + username,
 		"LogLevel VERBOSE",
 		"Subsystem sftp /bin/false",
+	}
+	if sshdSupportsOption(sshdBin, hostKeyPath, "PerSourcePenalties=no") {
+		configLines = append(configLines, "PerSourcePenalties no")
 	}
 	if restricted {
 		configLines = append(configLines,
@@ -410,8 +426,9 @@ func TestRealSSHDControlMasterReuseAndCounts(t *testing.T) {
 
 	srv := startDisposableSSHD(t, true, []string{clientPub})
 
-	// Host alias with hostile ControlMaster/ControlPath/ControlPersist settings
-	// to prove command-line overrides win while HostName/Port/User are preserved.
+	// Host alias with hostile ControlMaster/ControlPath/ControlPersist and
+	// ForkAfterAuthentication settings to prove command-line overrides win
+	// while HostName/Port/User are preserved and the master stays foregrounded.
 	sshCfg := filepath.Join(keyDir, "ssh_config")
 	cfgBody := fmt.Sprintf(`Host brine-fixture
   HostName 127.0.0.1
@@ -420,6 +437,7 @@ func TestRealSSHDControlMasterReuseAndCounts(t *testing.T) {
   ControlMaster auto
   ControlPath /tmp/hostile-ignored-%%C
   ControlPersist 10m
+  ForkAfterAuthentication yes
 `, srv.port, username)
 	if err := os.WriteFile(sshCfg, []byte(cfgBody), 0600); err != nil {
 		t.Fatal(err)
@@ -430,6 +448,7 @@ func TestRealSSHDControlMasterReuseAndCounts(t *testing.T) {
 		KnownHostsDir: filepath.Join(keyDir, "pins"),
 		LookPath:      func(string) (string, error) { return wrapper, nil },
 	})
+	t.Cleanup(func() { _ = sess.Close() })
 	target := Target{
 		Name:          "fixture",
 		Destination:   "brine-fixture",
@@ -450,6 +469,17 @@ func TestRealSSHDControlMasterReuseAndCounts(t *testing.T) {
 		}
 	}
 
+	entry, err := sess.entryFor(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.mu.Lock()
+	master := entry.master
+	entry.mu.Unlock()
+	if master == nil || master.exited() {
+		t.Fatal("expected foregrounded live master despite ForkAfterAuthentication yes")
+	}
+
 	sockDir := sess.currentSocketDir()
 	if sockDir == "" {
 		t.Fatal("expected private socket directory")
@@ -460,8 +490,22 @@ func TestRealSSHDControlMasterReuseAndCounts(t *testing.T) {
 	if err := sess.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
 	}
+	if !master.exited() {
+		t.Fatal("master process was not reaped by Close")
+	}
 	if _, err := os.Stat(sockDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("private socket directory not removed on Close: %v", err)
+	}
+
+	// Verify mux-only channel arguments refuse direct TCP fallback when the
+	// control socket is absent (zero extra handshakes on sshd).
+	known := filepath.Join(keyDir, "pins", "fixture.known_hosts")
+	missingSock := filepath.Join(keyDir, "missing.sock")
+	// #nosec G204 -- Test executes ssh test wrapper with typed channel arguments.
+	muxOnlyCmd := exec.Command(wrapper, channelSSHArgs(known, missingSock, target, serveCommand)...)
+	muxOnlyCmd.Stdin = strings.NewReader("{}\n")
+	if runErr := muxOnlyCmd.Run(); !isTransportExit(runErr) {
+		t.Fatalf("expected exit 255 transport failure when mux socket is absent, got %v", runErr)
 	}
 
 	handshakes, channels, subprocesses := srv.counts(t)
