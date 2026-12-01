@@ -8,6 +8,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/ShaulLavo/brine/internal/apps"
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/jobs"
@@ -477,38 +478,6 @@ func TestSQLiteRetireQueuedAndLaunchUnknownReconcileAndDefiniteLaunchFailure(t *
 		})
 	}
 
-	t.Run("retire_failed_before_preflight_with_separate_claimant", func(t *testing.T) {
-		for _, tc := range []launchCase{
-			{name: "queued_before_launch_intent", unlaunched: true, initialState: ops.Queued, sys: deadInactive, wantState: ops.Failed, wantErr: result.Conflict},
-			{name: "queued_failed_unit", initialState: ops.Queued, sys: deadFailed, wantState: ops.Failed, wantErr: result.Conflict},
-			{name: "launch_unknown_failed_unit", initialState: ops.LaunchUnknown, sys: deadFailed, wantState: ops.Failed, wantErr: result.Conflict},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				source := newUnclaimedRemovalHostRigSource(t, false, false)
-				source.service.Journal = removalInterrupt{Store: source.prep.state, stage: archive.Intent}
-				r := connectRemovalRig(t, source)
-				p := r.plan(t)
-				state := source.prep.state
-				first := r.apply(t, p)
-				if err := r.runtime.Runner.Run(ctx, first.OperationID); err == nil {
-					t.Fatal("expected simulated crash right after durable archive claim")
-				}
-
-				var secondID string
-				if tc.unlaunched {
-					secondID = createUnlaunched(t, state, ops.SQLiteRetire, p.PlanID, "", "", source.prep.key())
-				} else {
-					secondID = r.apply(t, p).OperationID
-					prepareLaunchState(t, state, secondID, tc.initialState)
-				}
-				assertReconciledPollable(t, state, r, secondID, tc.sys, tc.wantState, tc.wantErr)
-				if status := r.status(t, first.OperationID); status.Operation.State != ops.RecoveryRequired {
-					t.Fatalf("first claimant changed state: %+v", status)
-				}
-			})
-		}
-	})
-
 	t.Run("definite_launch_failure_remains_pollable", func(t *testing.T) {
 		source := newUnclaimedRemovalHostRigSource(t, false, false)
 		r := connectRemovalRig(t, source)
@@ -547,4 +516,89 @@ func TestSQLiteRetireQueuedAndLaunchUnknownReconcileAndDefiniteLaunchFailure(t *
 			t.Fatalf("unexpected dispatch definite launch failure status: %+v", status)
 		}
 	})
+}
+
+type separateClaimantCase struct {
+	name         string
+	unlaunched   bool
+	initialState ops.State
+	activeState  string
+	subState     string
+}
+
+func TestSQLiteRetireFailedBeforePreflightWithSeparateClaimant(t *testing.T) {
+	cases := []separateClaimantCase{
+		{name: "queued_before_launch_intent", unlaunched: true, initialState: ops.Queued, activeState: "inactive", subState: "dead"},
+		{name: "queued_failed_unit", initialState: ops.Queued, activeState: "failed", subState: "failed"},
+		{name: "launch_unknown_failed_unit", initialState: ops.LaunchUnknown, activeState: "failed", subState: "failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runSeparateClaimantFailureCase(t, tc)
+		})
+	}
+}
+
+func runSeparateClaimantFailureCase(t *testing.T, tc separateClaimantCase) {
+	ctx := t.Context()
+	source := newUnclaimedRemovalHostRigSource(t, false, false)
+	source.service.Journal = removalInterrupt{Store: source.prep.state, stage: archive.Intent}
+	r := connectRemovalRig(t, source)
+	p := r.plan(t)
+	state := source.prep.state
+	first := r.apply(t, p)
+	if err := r.runtime.Runner.Run(ctx, first.OperationID); err == nil {
+		t.Fatal("expected simulated crash right after durable archive claim")
+	}
+
+	secondID := submitSeparateClaimantAttempt(t, r, state, p, source.prep.key(), tc)
+	sys := &systemd.Fake{
+		ShowFunc: func(context.Context, systemd.Unit) (systemd.Properties, error) {
+			return systemd.Properties{ActiveState: tc.activeState, SubState: tc.subState}, nil
+		},
+		JobPendingFunc: func(context.Context, systemd.Unit) (bool, error) { return false, nil },
+	}
+	report, err := (reconcile.Reconciler{Store: state, Systemd: sys}).Reconcile(ctx)
+	if err != nil {
+		t.Fatalf("reconcile %s: %v", secondID, err)
+	}
+	if len(report.Outcomes) != 1 || report.Outcomes[0].OperationID != secondID || report.Outcomes[0].After != ops.Failed {
+		t.Fatalf("unexpected reconcile report: %+v", report)
+	}
+	polled, err := (jobs.Service{Store: state, Requester: sqlitePrepRequester}).Operation(ctx, secondID, 0)
+	if err != nil {
+		t.Fatalf("jobs.Service.Operation failed: %v", err)
+	}
+	if polled.Operation.State != ops.Failed || polled.Outcome == nil || polled.Outcome.Error != result.Conflict {
+		t.Fatalf("unexpected polled status: %+v", polled)
+	}
+	if status := r.status(t, secondID); status.Operation.State != ops.Failed || status.Outcome == nil || status.Outcome.Error != result.Conflict {
+		t.Fatalf("unexpected dispatch status: %+v", status)
+	}
+	if status := r.status(t, first.OperationID); status.Operation.State != ops.RecoveryRequired {
+		t.Fatalf("first claimant changed state: %+v", status)
+	}
+}
+
+func submitSeparateClaimantAttempt(t *testing.T, r *connectedRemovalRig, state *store.Store, p apps.ConfigPlan, key string, tc separateClaimantCase) string {
+	t.Helper()
+	ctx := t.Context()
+	if tc.unlaunched {
+		ref, err := state.SaveSQLiteRetireInput(ctx, store.SQLiteRetireInput{Kind: ops.SQLiteRetire, App: "hello", PlanID: p.PlanID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		op, existing, err := state.CreateOperation(ctx, ops.Intent{Kind: ops.SQLiteRetire, App: "hello", SecretRef: ref}, sqlitePrepRequester, key)
+		if err != nil || existing {
+			t.Fatalf("CreateOperation failed: %v existing=%v", err, existing)
+		}
+		return op.ID
+	}
+	id := r.apply(t, p).OperationID
+	if tc.initialState == ops.LaunchUnknown {
+		if err := state.TransitionOperation(ctx, id, ops.Queued, ops.LaunchUnknown); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return id
 }
