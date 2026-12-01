@@ -79,7 +79,7 @@ func (e *Executor) inspectUDPCompensation(ctx context.Context, op Operation, p p
 	x := &execution{executor: e, id: op.ID, plan: p, desired: d, state: op.State, writerStartOwners: r.resolutionOwners, udpPreparationIntent: true, recoveryRollback: completed}
 	r.execution = x
 	var err error
-	x.facts, err = e.Facts.Read(probe)
+	x.facts, err = e.Facts.Read(probe, FactsPurposeRecovery)
 	if err != nil {
 		return r, err
 	}
@@ -198,7 +198,7 @@ func (e *Executor) inspectUDPLifecycle(ctx context.Context, op Operation, p plan
 	defer cancel()
 	x := &execution{executor: e, id: op.ID, plan: p, desired: d, state: op.State, writerStartOwners: r.resolutionOwners}
 	var err error
-	x.facts, err = e.Facts.Read(probe)
+	x.facts, err = e.Facts.Read(probe, FactsPurposeRecovery)
 	if err != nil {
 		return r, err
 	}

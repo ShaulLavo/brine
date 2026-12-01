@@ -186,7 +186,7 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 	var err error
 	evidence, cancel := context.WithTimeout(ctx, e.effectTimeout())
 	defer cancel()
-	x.facts, err = e.Facts.Read(evidence)
+	x.facts, err = e.Facts.Read(evidence, FactsPurposeRecovery)
 	if err != nil {
 		return r, err
 	}

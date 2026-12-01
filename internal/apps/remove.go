@@ -34,7 +34,7 @@ func (s Service) remove(ctx context.Context, app string) (ConfigPlan, error) {
 	if err != nil {
 		return ConfigPlan{}, err
 	}
-	snap, state, err := s.observed(ctx)
+	snap, state, err := s.observedPlan(ctx, app)
 	if err != nil {
 		return ConfigPlan{}, err
 	}

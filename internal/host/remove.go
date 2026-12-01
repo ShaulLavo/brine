@@ -13,7 +13,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
-func (s Service) removalFacts(ctx context.Context, d policy.Desired) (apply.Facts, error) {
+func (s Service) removalFacts(ctx context.Context, d policy.Desired, planning bool) (apply.Facts, error) {
 	if s.Store == nil || s.Inventory == nil || s.Policy == nil {
 		return apply.Facts{}, result.New(result.DependencyMissing, nil)
 	}
@@ -21,7 +21,7 @@ func (s Service) removalFacts(ctx context.Context, d policy.Desired) (apply.Fact
 	if err != nil {
 		return apply.Facts{}, err
 	}
-	snap, err := s.Inventory.Collect(ctx)
+	snap, err := s.collectSnapshot(ctx, string(d.Name), planning)
 	if err != nil {
 		return apply.Facts{}, err
 	}

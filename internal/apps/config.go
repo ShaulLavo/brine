@@ -121,7 +121,7 @@ func (s Service) currentInput(ctx context.Context, app string) (plan.Input, poli
 	if err != nil {
 		return plan.Input{}, pol, err
 	}
-	snap, state, err := s.observed(ctx)
+	snap, state, err := s.observedPlan(ctx, app)
 	if err != nil {
 		return plan.Input{}, pol, err
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/apply"
 	"github.com/ShaulLavo/brine/internal/apps"
 	"github.com/ShaulLavo/brine/internal/caddy"
+	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/localexec"
@@ -416,4 +417,332 @@ func TestFreshnessReadsHoldLock(t *testing.T) {
 	if !images.checked {
 		t.Fatal("freshness not checked")
 	}
+}
+
+type operationRead struct {
+	id     string
+	planID string
+	app    string
+	scoped bool
+	state  ops.State
+}
+
+type countingOperationInventory struct {
+	t        *testing.T
+	base     dispatch.Inventory
+	store    *store.Store
+	reads    []operationRead
+	maxReads int
+}
+
+func (c *countingOperationInventory) Collect(ctx context.Context) (target.Snapshot, error) {
+	return c.base.Collect(ctx)
+}
+
+func (c *countingOperationInventory) CollectFor(ctx context.Context, id, planID string) (target.Snapshot, error) {
+	return c.recordRead(ctx, id, planID, "", false)
+}
+
+func (c *countingOperationInventory) CollectPlanFor(ctx context.Context, id, planID, app string) (target.Snapshot, error) {
+	return c.recordRead(ctx, id, planID, app, true)
+}
+
+func (c *countingOperationInventory) recordRead(ctx context.Context, id, planID, app string, scoped bool) (target.Snapshot, error) {
+	wait, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	lock, err := c.store.AcquireHostLock(wait)
+	cancel()
+	if err == nil {
+		_ = lock.Release()
+		c.t.Fatal("operation-bound read ran without host lock")
+	}
+	if c.maxReads > 0 && len(c.reads) >= c.maxReads {
+		return target.Snapshot{}, errors.New("refused unexpected second initial read")
+	}
+	op, err := c.store.GetOperation(ctx, id)
+	if err != nil {
+		return target.Snapshot{}, err
+	}
+	c.reads = append(c.reads, operationRead{id: id, planID: planID, app: app, scoped: scoped, state: op.State})
+	return c.base.Collect(ctx)
+}
+
+type countingImages struct {
+	t           *testing.T
+	delegate    ImageResolver
+	store       *store.Store
+	requireLock bool
+	calls       int
+}
+
+func (i *countingImages) Resolve(ctx context.Context, ref spec.ImageReference, p target.Platform) (plan.Image, error) {
+	if i.requireLock {
+		wait, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+		lock, err := i.store.AcquireHostLock(wait)
+		cancel()
+		if err == nil {
+			_ = lock.Release()
+			i.t.Fatal("image resolution ran without host lock")
+		}
+	}
+	i.calls++
+	return i.delegate.Resolve(ctx, ref, p)
+}
+
+type fakeWriterStarts struct{}
+
+func (fakeWriterStarts) BindWriterStart(context.Context, string, plan.Plan, policy.Desired) error {
+	return nil
+}
+
+func (fakeWriterStarts) ClearWriterStart(context.Context, string) error { return nil }
+
+type fakeReplicaPersistent struct {
+	prepared int
+}
+
+func (p *fakeReplicaPersistent) PreparePersistent(context.Context, string, plan.Plan, policy.Desired) error {
+	p.prepared++
+	return nil
+}
+
+func (p *fakeReplicaPersistent) PersistentPrepared(context.Context, string, plan.Plan, policy.Desired) (bool, error) {
+	return p.prepared > 0, nil
+}
+
+func TestSinglePassFreshnessReadsAndImageResolutions(t *testing.T) {
+	r := newDeployRig(t)
+	ctx := t.Context()
+	r.server.Apps = apps.Service{Store: r.store, Inventory: r.inventory, LoadPolicy: r.policy.Load}
+
+	runCounted := func(name, planID, key string, maxReads int) ([]operationRead, int) {
+		t.Helper()
+		accepted := r.call(t, "apply", dispatch.ApplyArgs{PlanID: planID, IdempotencyKey: key}).Data.(jobs.Accepted)
+		inv := &countingOperationInventory{t: t, base: r.inventory, store: r.store, maxReads: maxReads}
+		imgs := &countingImages{t: t, delegate: r.images, store: r.store, requireLock: true}
+		exec := r.runner.Executor.(Executor)
+		exec.Service.Inventory = inv
+		exec.Service.Images = imgs
+		r.runner.Executor = exec
+		if err := r.runner.Run(ctx, accepted.OperationID); err != nil {
+			t.Fatalf("%s failed: %v", name, err)
+		}
+		for _, read := range inv.reads {
+			if read.id != accepted.OperationID || read.planID != planID {
+				t.Fatalf("%s read wrong identity: got (%q,%q) want (%q,%q)", name, read.id, read.planID, accepted.OperationID, planID)
+			}
+		}
+		return inv.reads, imgs.calls
+	}
+
+	// 1. Create (fake refuses any 2nd initial read).
+	created := r.call(t, "plan", dispatch.PlanArgs{Spec: r.spec}).Data.(dispatch.Planned)
+	reads, imgs := runCounted("create", created.PlanID, "single-create", 1)
+	if len(reads) != 1 || reads[0].state != ops.Queued || !reads[0].scoped || reads[0].app != "hello" || imgs != 1 {
+		t.Fatalf("create reads=%+v imgs=%d", reads, imgs)
+	}
+
+	// 2. NoOp (fake refuses any 2nd initial read).
+	noop := r.call(t, "plan", dispatch.PlanArgs{Spec: r.spec}).Data.(dispatch.Planned)
+	if noop.Kind != plan.NoOp {
+		t.Fatalf("expected NoOp, got %+v", noop)
+	}
+	reads, imgs = runCounted("noop", noop.PlanID, "single-noop", 1)
+	if len(reads) != 1 || reads[0].state != ops.Queued || !reads[0].scoped || reads[0].app != "hello" || imgs != 1 {
+		t.Fatalf("noop reads=%+v imgs=%d", reads, imgs)
+	}
+
+	// 3. Update with secret binding (fake refuses any 2nd initial read).
+	r.inventory.secrets = []target.Secret{{ID: "sec-1", Name: "brine.hello.hello-token.v1"}}
+	withSecret := r.spec + "\n[secrets]\nAPI_TOKEN = \"hello-token\"\n"
+	updated := r.call(t, "plan", dispatch.PlanArgs{Spec: withSecret}).Data.(dispatch.Planned)
+	if updated.Kind != plan.Update {
+		t.Fatalf("expected Update, got %+v", updated)
+	}
+	reads, imgs = runCounted("update", updated.PlanID, "single-update", 1)
+	if len(reads) != 1 || reads[0].state != ops.Queued || !reads[0].scoped || reads[0].app != "hello" || imgs != 1 {
+		t.Fatalf("update reads=%+v imgs=%d", reads, imgs)
+	}
+
+	// 4. Rollback (fake refuses any 2nd initial read).
+	rolled := r.call(t, "rollback", dispatch.RollbackArgs{App: "hello"}).Data.(apps.RollbackPlan)
+	reads, imgs = runCounted("rollback", rolled.PlanID, "single-rollback", 1)
+	if len(reads) != 1 || reads[0].state != ops.Queued || !reads[0].scoped || reads[0].app != "hello" || imgs != 1 {
+		t.Fatalf("rollback reads=%+v imgs=%d", reads, imgs)
+	}
+}
+
+func TestReplicaRevisionCountsInitialFreshnessAndCommitReadbackSeparately(t *testing.T) {
+	r := newDeployRig(t)
+	ctx := t.Context()
+	raw, err := os.ReadFile("../policy/testdata/operator.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	raw = bytes.ReplaceAll(raw, []byte("Registry.Example.com:5000"), []byte("ghcr.io"))
+	raw = append(raw, []byte(fmt.Sprintf(`
+[[backup_destinations]]
+reference = "primary"
+endpoint = "https://storage.example"
+region = "region-1"
+bucket = "backups"
+base_prefix = "brine"
+credential_ref = "primary"
+
+[[backup_retention]]
+destination = "primary"
+endpoint = "https://storage.example"
+bucket = "backups"
+base_prefix = "brine"
+verification_id = "44444444444444444444444444444444"
+verified_at = %q
+freshness_seconds = 3600
+no_object_expiration = true
+`, now.Add(-time.Minute).Format(time.RFC3339Nano)))...)
+	r.policy.p, err = policy.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persistSpec := r.spec + fmt.Sprintf(`
+[runtime]
+uid = 10001
+gid = 10001
+[[databases]]
+name = "main"
+persistent_root = "/srv/brine/data"
+mount_path = "/data"
+filename = "app.db"
+backup_destination = "primary"
+sync_interval = "60s"
+[[schema_compatibility]]
+database = "main"
+accepts = [%q]
+startup = "preserve"
+`, data.EmptyMarker)
+	app1, err := spec.Parse([]byte(persistSpec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1, err := policy.Normalize(app1, r.policy.p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incID := data.AppIncarnationID(strings.Repeat("1", 32))
+	dbID := data.DatabaseID(strings.Repeat("2", 32))
+	bindID := data.ReplicaBindingID(strings.Repeat("3", 32))
+	epochID := data.ReplicaEpochID(strings.Repeat("5", 32))
+	relDir, err := data.RelativeDirectory(incID, dbID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := data.SQLiteDatabaseBinding{
+		DatabaseID:        dbID,
+		IncarnationID:     incID,
+		Name:              "main",
+		Root:              "/srv/brine/data",
+		RelativeDirectory: relDir,
+		MountPath:         "/data",
+		Filename:          "app.db",
+		ReplicaBindingID:  bindID,
+	}
+	dest := d1.BackupDestinations[0]
+	retention := data.RetentionEvidence{
+		Destination:        dest.Reference,
+		Endpoint:           dest.Endpoint,
+		Bucket:             dest.Bucket,
+		BasePrefix:         dest.BasePrefix,
+		VerificationID:     strings.Repeat("4", 32),
+		VerifiedAt:         now.Add(-time.Minute).Format(time.RFC3339Nano),
+		FreshnessSeconds:   3600,
+		NoObjectExpiration: true,
+	}
+	root := data.RootEvidence{
+		Root:          "/srv/brine/data",
+		Device:        1,
+		Inode:         2,
+		Filesystem:    "ext4",
+		POSIXLocks:    true,
+		DurableRename: true,
+		FreeBytes:     d1.MinimumFreeDiskBytes * 2,
+		FreeInodes:    10,
+		ObservedAt:    now,
+	}
+	mapping := data.MappingEvidence{
+		Runtime:            *d1.Runtime,
+		RunnerUID:          1000,
+		RunnerGID:          1000,
+		Root:               root.Root,
+		Device:             root.Device,
+		Image:              string(d1.Image),
+		KeepID:             true,
+		PrivateModes:       true,
+		HostReadWrite:      true,
+		ContainerReadWrite: true,
+		ObservedAt:         now,
+	}
+	dbFact := target.PersistentDatabase{
+		Database:    binding,
+		Root:        root,
+		Mapping:     target.Known(mapping),
+		Retention:   target.Known(retention),
+		Credentials: target.Known(data.CredentialEvidence{BindingID: bindID, EpochID: epochID, Destination: "primary", Reference: "primary", Version: 1, PolicyHash: d1.PolicyHash, ReceivedAt: now.Add(-time.Minute)}),
+		Usage:       target.Known(data.StorageUsage{}),
+		Definitions: []data.SQLiteSchemaDefinition{{Database: "main", Marker: data.EmptyMarker, CatalogSHA256: data.EmptyCatalogSHA256}},
+		Schema:      data.SQLiteSchemaObservation{DatabaseID: dbID, State: data.AllocatedEmpty, Marker: data.EmptyMarker, CatalogSHA256: data.EmptyCatalogSHA256, ObservedAt: now},
+	}
+	r.service.Data = staticPersistentFacts{obs: target.Known([]target.PersistentDatabase{dbFact})}
+	persistent := &fakeReplicaPersistent{}
+	exec := r.runner.Executor.(Executor)
+	exec.Service = r.service
+	exec.Engine.PersistentData = persistent
+	exec.Engine.WriterStarts = fakeWriterStarts{}
+	exec.Engine.Compatibility = DataCompatibility{Store: r.store}
+	exec.Engine.Routes = fakeRoutes{r.policy.p}
+	r.runner.Executor = exec
+	r.server.Planner = r.service
+
+	initial := r.call(t, "plan", dispatch.PlanArgs{Spec: persistSpec}).Data.(dispatch.Planned)
+	if initial.Kind != plan.Create {
+		t.Fatalf("initial plan=%+v", initial)
+	}
+	op1 := r.call(t, "apply", dispatch.ApplyArgs{PlanID: initial.PlanID, IdempotencyKey: "replica-initial"}).Data.(jobs.Accepted)
+	if err := r.runner.Run(ctx, op1.OperationID); err != nil {
+		t.Fatal(err)
+	}
+
+	revisedSpec := strings.Replace(persistSpec, `sync_interval = "60s"`, `sync_interval = "120s"`, 1)
+	revised := r.call(t, "plan", dispatch.PlanArgs{Spec: revisedSpec}).Data.(dispatch.Planned)
+	if revised.Kind != plan.Update {
+		t.Fatalf("revised plan=%+v", revised)
+	}
+	storedRevised, _, err := r.store.LoadPlan(ctx, revised.PlanID)
+	if err != nil || storedRevised.Lifecycle != plan.ReviseReplica {
+		t.Fatalf("expected ReviseReplica lifecycle, got %q err=%v", storedRevised.Lifecycle, err)
+	}
+	op2 := r.call(t, "apply", dispatch.ApplyArgs{PlanID: revised.PlanID, IdempotencyKey: "replica-revise"}).Data.(jobs.Accepted)
+	inv := &countingOperationInventory{t: t, base: r.inventory, store: r.store, maxReads: 2}
+	imgs := &countingImages{t: t, delegate: r.images, store: r.store, requireLock: true}
+	exec = r.runner.Executor.(Executor)
+	exec.Service.Inventory = inv
+	exec.Service.Images = imgs
+	r.runner.Executor = exec
+	if err := r.runner.Run(ctx, op2.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.reads) != 2 || inv.reads[0].state != ops.Queued || !inv.reads[0].scoped || inv.reads[0].app != "hello" || inv.reads[1].state != ops.Committing || inv.reads[1].scoped || imgs.calls != 2 {
+		t.Fatalf("replica revision reads=%+v imgs=%d", inv.reads, imgs.calls)
+	}
+	for _, read := range inv.reads {
+		if read.id != op2.OperationID || read.planID != revised.PlanID {
+			t.Fatalf("replica read wrong identity: %+v", read)
+		}
+	}
+}
+
+type staticPersistentFacts struct {
+	obs target.Observation[[]target.PersistentDatabase]
+}
+
+func (f staticPersistentFacts) Collect(context.Context, policy.Desired) (target.Observation[[]target.PersistentDatabase], error) {
+	return f.obs, nil
 }

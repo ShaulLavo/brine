@@ -18,12 +18,12 @@ type stoppedRuntimeCase struct {
 
 func TestContradictoryStoppedRuntimeRefusesAbsence(t *testing.T) {
 	for _, tc := range []stoppedRuntimeCase{
-		{"running", udpRuntimeRecord, "", false},
-		{"retained bindings", strings.Replace(udpRuntimeRecord, `"running":true`, `"running":false`, 1), "", false},
-		{"malformed", `{`, "", false},
-		{"missing running", `{"name":"systemd-api","unit":"api.service","ports":{}}`, "", false},
-		{"missing ports", `{"name":"systemd-api","running":false,"unit":"api.service"}`, "", false},
-		{"overflow", strings.Repeat("x", runtimeOutputLimit+1), "", false},
+		{"running", udpRuntimeRecord, "systemd-api api.service", false},
+		{"retained bindings", strings.Replace(udpRuntimeRecord, `"running":true`, `"running":false`, 1), "systemd-api api.service", false},
+		{"malformed", `{`, "systemd-api api.service", false},
+		{"missing running", `{"name":"systemd-api","unit":"api.service","ports":{}}`, "systemd-api api.service", false},
+		{"missing ports", `{"name":"systemd-api","running":false,"unit":"api.service"}`, "systemd-api api.service", false},
+		{"overflow", strings.Repeat("x", runtimeOutputLimit+1), "systemd-api api.service", false},
 		{"unavailable inspect, absent listing", "", "", true},
 		{"unavailable inspect, retained container", "", "systemd-api api.service", false},
 		{"observed stopped", `{"name":"systemd-api","running":false,"unit":"api.service","ports":{}}`, "systemd-api api.service", true},
@@ -37,7 +37,7 @@ func checkStoppedRuntimeObservation(t *testing.T, tc stoppedRuntimeCase) {
 	f, runner, control, current, state := udpCollectorFixture()
 	control.Apps[0].UDP = &target.ControlUDPRelease{Incarnation: state.Incarnations[0].ID, PlanID: state.Incarnations[0].ID, Units: current.Units, Publication: target.UDPPublication{BindAddress: "192.0.2.10", HostPort: 4433, ContainerPort: 7777, NetworkMode: "pasta"}}
 	control.UDPReservations = []target.ControlUDPReservation{{ID: "udp-op", App: "api", Incarnation: state.Incarnations[0].ID, State: "active", Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433}}
-	runner["systemctl --user show api.service --property=ActiveState --value"] = "inactive"
+	runner["systemctl --user show --property=Id,ActiveState -- api.service"] = "Id=api.service\nActiveState=inactive\n"
 	runner["podman --remote=false ps --all --format "+containerInventoryFormat] = tc.listing
 	runner["ss -H -lunpe"] = ""
 	inspect := "podman --remote=false inspect --type container --format " + testRuntimePortFormat + " systemd-api"

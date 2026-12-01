@@ -35,12 +35,33 @@ func (s *udpProofSpy) UDPAbsent(context.Context, string, plan.UDPEndpoint) error
 
 type udpRebuildInventory struct {
 	*fakeInventory
-	calls int
+	collectCalls int
+	rebuildCalls int
+	lastID       string
+	lastPlanID   string
+	lastApp      string
+}
+
+func (i *udpRebuildInventory) Collect(ctx context.Context) (target.Snapshot, error) {
+	i.collectCalls++
+	return i.fakeInventory.Collect(ctx)
+}
+
+func (i *udpRebuildInventory) CollectFor(ctx context.Context, id, planID string) (target.Snapshot, error) {
+	i.collectCalls++
+	i.lastID, i.lastPlanID = id, planID
+	return i.fakeInventory.Collect(ctx)
+}
+
+func (i *udpRebuildInventory) CollectPlanFor(ctx context.Context, id, planID, app string) (target.Snapshot, error) {
+	i.collectCalls++
+	i.lastID, i.lastPlanID, i.lastApp = id, planID, app
+	return i.fakeInventory.Collect(ctx)
 }
 
 func (i *udpRebuildInventory) RebuildUDP(ctx context.Context, _ plan.Plan, _ []string) (target.Snapshot, error) {
-	i.calls++
-	return i.Collect(ctx)
+	i.rebuildCalls++
+	return i.fakeInventory.Collect(ctx)
 }
 
 func hostUDPPlan(t *testing.T) (*deployRig, plan.Plan, policy.Desired, ops.Operation) {
@@ -116,27 +137,41 @@ func TestUDPPhysicalProofBindsPreparedFamilyPlanAndNewUnit(t *testing.T) {
 		t.Fatal("foreign operation adopted prepared proof", err)
 	}
 }
-func TestUDPHostAndApplyPreflightBothRebuildOwnPreparation(t *testing.T) {
-	r, p, d, op := hostUDPPlan(t)
-	if err := r.store.PrepareUDP(t.Context(), op.ID, p); err != nil {
-		t.Fatal(err)
-	}
-	inventory := &udpRebuildInventory{fakeInventory: r.inventory}
-	service := r.service
-	service.Inventory = inventory
-	host := r.runner.Executor.(Executor)
-	host.Service = service
-	host.Engine.Routes = fakeRoutes{r.policy.p}
-	host.Engine.UDPReservations = r.store
-	host.Engine.UDPChecks = udpProof{store: r.store, inventory: &udpProofSpy{}}
-	if err := host.Run(t.Context(), op.ID, p, d); err != nil {
-		t.Fatal(err)
-	}
-	if inventory.calls < 2 {
-		t.Fatal("a freshness comparison skipped operation-bound rebuild", inventory.calls)
-	}
-	state, err := r.store.UDPPreparation(t.Context(), op.ID, p)
-	if err != nil || state != "committed" {
-		t.Fatal(state, err)
+func TestUDPApplyPreflightUsesSingleOperationBoundRead(t *testing.T) {
+	for _, prepared := range []bool{false, true} {
+		name := "unprepared"
+		if prepared {
+			name = "prepared"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, p, d, op := hostUDPPlan(t)
+			if prepared {
+				if err := r.store.PrepareUDP(t.Context(), op.ID, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inv := &udpRebuildInventory{fakeInventory: r.inventory}
+			service := r.service
+			service.Inventory = inv
+			exec := r.runner.Executor.(Executor)
+			exec.Service = service
+			exec.Engine.Routes = fakeRoutes{r.policy.p}
+			exec.Engine.UDPReservations = r.store
+			exec.Engine.UDPChecks = udpProof{store: r.store, inventory: &udpProofSpy{}}
+			if err := exec.Run(t.Context(), op.ID, p, d); err != nil {
+				t.Fatal(err)
+			}
+			wantRebuild := 0
+			if prepared {
+				wantRebuild = 1
+			}
+			if inv.collectCalls != 1 || inv.rebuildCalls != wantRebuild || inv.lastID != op.ID || inv.lastPlanID != p.Hash {
+				t.Fatalf("collect=%d rebuild=%d want 1/%d id=%q plan=%q", inv.collectCalls, inv.rebuildCalls, wantRebuild, inv.lastID, inv.lastPlanID)
+			}
+			state, err := r.store.UDPPreparation(t.Context(), op.ID, p)
+			if err != nil || state != "committed" {
+				t.Fatal(state, err)
+			}
+		})
 	}
 }

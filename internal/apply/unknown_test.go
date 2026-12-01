@@ -15,6 +15,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/podman"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/quadlet"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/systemd"
 	"github.com/ShaulLavo/brine/internal/target"
 )
@@ -56,8 +57,8 @@ func TestUnknownArtifactDefaultFactsReader(t *testing.T) {
 			}
 			reads := 0
 			base := r.executor.Facts
-			r.executor.Facts = FactsFunc(func(ctx context.Context) (Facts, error) {
-				if r.intent != "preflight" {
+			r.executor.Facts = factsPurposeFunc(func(ctx context.Context, purpose FactsPurpose) (Facts, error) {
+				if purpose != FactsPurposePlan {
 					if !hasUnknownEvent(r, step) {
 						t.Fatal("artifact inspection before durable unknown outcome")
 					}
@@ -66,7 +67,7 @@ func TestUnknownArtifactDefaultFactsReader(t *testing.T) {
 					}
 					reads++
 				}
-				return base.Read(ctx)
+				return base.Read(ctx, purpose)
 			})
 			err := r.run()
 			if step == "install_unit" {
@@ -260,9 +261,8 @@ func TestPreflightUsesMergedDecisionFactsProjection(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				failure(t, err, Failed, "preflight")
-				if len(r.effects) != 1 {
-					t.Fatalf("mutation after capacity refusal: %v", r.effects)
+				if result.Classify(err).Code() != result.Conflict || r.state != Queued || len(r.effects) != 0 || len(r.events) != 1 || r.events[0].Kind != "plan_drift" {
+					t.Fatalf("unexpected capacity refusal: err=%v state=%s effects=%v events=%v", err, r.state, r.effects, r.events)
 				}
 			}
 		})
@@ -381,9 +381,9 @@ func TestUnknownArtifactUsesObservedHashNotWriterHealth(t *testing.T) {
 					before, wanted = wanted, before
 				}
 				base := r.executor.Facts
-				r.executor.Facts = FactsFunc(func(ctx context.Context) (Facts, error) {
-					if r.intent == "preflight" {
-						return base.Read(ctx)
+				r.executor.Facts = factsPurposeFunc(func(ctx context.Context, purpose FactsPurpose) (Facts, error) {
+					if purpose == FactsPurposePlan {
+						return base.Read(ctx, purpose)
 					}
 					if !hasUnknownEvent(r, step) {
 						t.Fatal("artifact inspection before unknown journal outcome")

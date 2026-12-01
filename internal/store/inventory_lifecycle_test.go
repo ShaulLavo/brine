@@ -160,7 +160,7 @@ func TestCreateRemoveRecreateThroughProductionCollector(t *testing.T) {
 		runner[liveConfigCommand] = runner[adaptCommand]
 		runner["caddy adapt --config /etc/caddy/brine/current/hello.caddy --adapter caddyfile"] = read("../inventory/testdata/import-site.json")
 		runner[containersCommand] = "systemd-hello hello.service"
-		runner["systemctl --user show hello.service --property=ActiveState --value"] = "active"
+		runner["systemctl --user show --property=Id,ActiveState -- hello.service"] = "Id=hello.service\nActiveState=active\n"
 		for _, file := range []struct{ command, fixture string }{
 			{"image inspect ghcr.io/team/hello@" + p.Image.Digest, "image-inspect.json"},
 			{"image inspect ghcr.io/team/hello@" + *p.Image.ManifestDigest.Value, "platform-image-inspect.json"},

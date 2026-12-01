@@ -43,7 +43,7 @@ func (e *Executor) inspectReplicaRevisionRecovery(ctx context.Context, op Operat
 	evidence, cancel := context.WithTimeout(ctx, e.effectTimeout())
 	defer cancel()
 	var err error
-	x.facts, err = e.Facts.Read(evidence)
+	x.facts, err = e.Facts.Read(evidence, FactsPurposeRecovery)
 	if err != nil {
 		return r, err
 	}

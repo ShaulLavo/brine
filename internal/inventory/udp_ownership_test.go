@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ShaulLavo/brine/internal/apps"
 	"github.com/ShaulLavo/brine/internal/plan"
@@ -30,7 +31,7 @@ func udpCollectorFixture() (*changingProcessFS, fakeRunner, target.ControlInvent
 	f.files["/proc/4243/cgroup"] = udpGroup
 	f.files["/proc/4243/stat"] = strings.ReplaceAll(testProcessStat("123"), "4242", "4243")
 	f.links["/proc/4243/fd/7"] = "socket:[77778]"
-	r := fakeRunner{"uname -m": "aarch64", "ss -H -ltnpe": `LISTEN 0 128 127.0.0.1:20080 *:* users:(("pasta",pid=4243,fd=7)) ino:77778`, "ss -H -lunpe": udpOwnedLine, "ip -j addr show": `[{"addr_info":[{"local":"192.0.2.10"}]}]`, "passt --version": "passt 1", "podman --remote=false secret ls --format {{.ID}} {{.Name}}": "", "systemctl --user show api.service --property=ActiveState --value": "active", "podman --remote=false inspect --type container --format " + testRuntimePortFormat + " systemd-api": udpRuntimeRecord}
+	r := fakeRunner{"uname -m": "aarch64", "ss -H -ltnpe": `LISTEN 0 128 127.0.0.1:20080 *:* users:(("pasta",pid=4243,fd=7)) ino:77778`, "ss -H -lunpe": udpOwnedLine, "ip -j addr show": `[{"addr_info":[{"local":"192.0.2.10"}]}]`, "passt --version": "passt 1", "podman --remote=false secret ls --format {{.ID}} {{.Name}}": "", "systemctl --user show --property=Id,ActiveState -- api.service": "Id=api.service\nActiveState=active\n", "podman --remote=false inspect --type container --format " + testRuntimePortFormat + " systemd-api": udpRuntimeRecord}
 	id := "sha256:" + strings.Repeat("a", 64)
 	units := []target.Unit{{Name: "api.container", Hash: digest([]byte(udpOwnedUnit))}}
 	allocation := plan.UDPAllocation{Endpoint: plan.UDPEndpoint{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433}, ContainerPort: 7777}
@@ -92,7 +93,7 @@ func checkUDPCollectorCase(t *testing.T, name string) {
 	case "unknown address":
 		r["ip -j addr show"] = "["
 	case "stopped", "stopped unknown container":
-		r["systemctl --user show api.service --property=ActiveState --value"] = "inactive"
+		r["systemctl --user show --property=Id,ActiveState -- api.service"] = "Id=api.service\nActiveState=inactive\n"
 		delete(r, inspect)
 		r["ss -H -lunpe"] = ""
 		if name == "stopped" {
@@ -193,4 +194,160 @@ func TestUDPCollectorCanonicalIPv6PreservesTCPProof(t *testing.T) {
 	if result.Local != udpready.Ready || (*s.UDPSockets.Value)[0].Address != "2001:db8::10" || (*s.PortOwners.Value)[0].App != "api" {
 		t.Fatal(result, s)
 	}
+}
+
+func TestNamedStatusUDPDuplicateAndMalformedRowScoping(t *testing.T) {
+	setup := func() (*changingProcessFS, fakeRunner, target.ControlInventory, plan.CurrentRelease, *plan.UDPState) {
+		f, r, control, current, state := udpCollectorFixture()
+		control.Apps[0].UDP = &target.ControlUDPRelease{
+			Incarnation: state.Incarnations[0].ID,
+			PlanID:      state.Incarnations[0].ID,
+			Units:       current.Units,
+			Publication: target.UDPPublication{BindAddress: "192.0.2.10", HostPort: 4433, ContainerPort: 7777, NetworkMode: "pasta"},
+		}
+		control.UDPReservations = []target.ControlUDPReservation{{
+			ID: "udp-op", App: "api", Incarnation: state.Incarnations[0].ID,
+			State: "active", Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433,
+		}}
+		return f, r, control, current, state
+	}
+
+	t.Run("unrelated_foreign_duplicates_leave_selected_udp_ready", func(t *testing.T) {
+		f, r, control, current, state := setup()
+		// Two foreign sockets with identical observed fields on an unrelated port (5353).
+		dup := `UNCONN 0 0 198.51.100.20:5353 0.0.0.0:* users:(("avahi",pid=9001,fd=12)) ino:90001 sk:1`
+		r["ss -H -lunpe"] = udpOwnedLine + "\n" + dup + "\n" + dup
+		c := Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}
+		// Full inventory still applies whole-host duplicate checks -> UDPSockets unknown.
+		fullSnap, err := c.Collect(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fullSnap.UDPSockets.Status != target.Unknown {
+			t.Fatalf("full inventory should reject whole-host UDP duplicates: %+v", fullSnap.UDPSockets)
+		}
+		// Named status filters outside-scope rows before duplicate checks -> selected UDP stays Ready!
+		scopedSnap, err := c.CollectStatus(t.Context(), "api")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := udpready.Check(scopedSnap, "api", *current.UDP, current.Units)
+		status := apps.UDPStatusFor(scopedSnap, state, current)
+		if got.Local != udpready.Ready || status.Local != udpready.Ready {
+			t.Fatalf("unrelated duplicates broke selected UDP readiness: check=%+v status=%+v sockets=%+v", got, status, scopedSnap.UDPSockets)
+		}
+	})
+
+	t.Run("overlapping_foreign_duplicates_never_ready_or_absent", func(t *testing.T) {
+		f, r, control, current, state := setup()
+		// Two foreign sockets with identical observed fields overlapping port 4433 via wildcard.
+		overlapDup := `UNCONN 0 0 0.0.0.0:4433 0.0.0.0:* users:(("other",pid=9002,fd=12)) ino:90002 sk:2`
+		r["ss -H -lunpe"] = udpOwnedLine + "\n" + overlapDup + "\n" + overlapDup
+		c := Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}
+		scopedSnap, err := c.CollectStatus(t.Context(), "api")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := udpready.Check(scopedSnap, "api", *current.UDP, current.Units)
+		status := apps.UDPStatusFor(scopedSnap, state, current)
+		if scopedSnap.UDPSockets.Status != target.Unknown || got.Local != udpready.Unknown || status.Local != udpready.Unknown {
+			t.Fatalf("overlapping duplicates were not unknown: check=%+v status=%+v sockets=%+v", got, status, scopedSnap.UDPSockets)
+		}
+	})
+
+	t.Run("single_foreign_overlap_stays_visible", func(t *testing.T) {
+		f, r, control, current, state := setup()
+		foreignOverlap := `UNCONN 0 0 0.0.0.0:4433 0.0.0.0:* users:(("other",pid=9002,fd=12)) ino:90002 sk:2`
+		r["ss -H -lunpe"] = udpOwnedLine + "\n" + foreignOverlap
+		c := Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}
+		scopedSnap, err := c.CollectStatus(t.Context(), "api")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := udpready.Check(scopedSnap, "api", *current.UDP, current.Units)
+		status := apps.UDPStatusFor(scopedSnap, state, current)
+		if got.Local != udpready.NotReady || status.Local != udpready.NotReady {
+			t.Fatalf("single foreign overlap was hidden: check=%+v status=%+v sockets=%+v", got, status, scopedSnap.UDPSockets)
+		}
+	})
+
+	t.Run("malformed_row_of_unknown_scope_remains_unknown", func(t *testing.T) {
+		f, r, control, current, state := setup()
+		r["ss -H -lunpe"] = udpOwnedLine + "\nUNCONN 0 0 [unparseable-endpoint 0.0.0.0:*\n"
+		c := Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}
+		scopedSnap, err := c.CollectStatus(t.Context(), "api")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := udpready.Check(scopedSnap, "api", *current.UDP, current.Units)
+		status := apps.UDPStatusFor(scopedSnap, state, current)
+		if scopedSnap.UDPSockets.Status != target.Unknown || got.Local != udpready.Unknown || status.Local != udpready.Unknown {
+			t.Fatalf("malformed row of unknown scope was ignored: check=%+v status=%+v sockets=%+v", got, status, scopedSnap.UDPSockets)
+		}
+	})
+
+	t.Run("retired_udp_enriches_dependent_owner_without_invoking_blocked_unrelated_app", func(t *testing.T) {
+		f, baseR, _, current, state := setup()
+		dir := "/home/brine/.config/containers/systemd"
+		// Add an unrelated blocked app alongside api (which currently owns 192.0.2.10:4433)
+		// and a retired app "old" whose retired UDP endpoint is 192.0.2.10:4433.
+		f.dirs[dir] = append(f.dirs[dir], fixtureEntry("blocked.container"))
+		f.files[dir+"/blocked.container"] = "# Brine-owned plan=sha256:" + strings.Repeat("a", 64) + "\n[Container]\nPublishPort=127.0.0.1:20099:8080\n"
+		retired := target.Known([]target.ControlUDPEndpoint{{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433}})
+		control := target.ControlInventory{
+			Generation: 1,
+			Apps: []target.ControlApp{
+				{
+					Name:   "api",
+					Status: target.KnownStatus,
+					UDP: &target.ControlUDPRelease{
+						Incarnation: state.Incarnations[0].ID,
+						PlanID:      state.Incarnations[0].ID,
+						Units:       current.Units,
+						Publication: target.UDPPublication{BindAddress: "192.0.2.10", HostPort: 4433, ContainerPort: 7777, NetworkMode: "pasta"},
+					},
+				},
+				{Name: "blocked", Status: target.KnownStatus},
+				{Name: "old", Status: target.Absent, RetiredUDP: &retired},
+			},
+			UDPReservations: []target.ControlUDPReservation{{
+				ID: "udp-op", App: "api", Incarnation: state.Incarnations[0].ID,
+				State: "active", Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433,
+			}},
+		}
+		br := &batchFakeRunner{
+			base: fakeRunner{
+				"uname -m":        "aarch64",
+				"ss -H -ltnpe":    baseR["ss -H -ltnpe"],
+				"ss -H -lunpe":    udpOwnedLine,
+				"ip -j addr show": baseR["ip -j addr show"],
+				"passt --version": "passt 1",
+				"podman --remote=false secret ls --format {{.ID}} {{.Name}}":          "",
+				"podman --remote=false ps --all --format " + containerInventoryFormat: "systemd-api api.service\nsystemd-blocked blocked.service\n",
+			},
+			unitStates: map[string]string{
+				"api.service":     "active",
+				"blocked.service": "active",
+			},
+			inspectRecords: map[string]string{
+				"systemd-api": udpRuntimeRecord,
+			},
+			blockedUnits: map[string]bool{"blocked.service": true},
+			blockedNames: map[string]bool{"systemd-blocked": true},
+		}
+		c := Collector{FS: f, Runner: br, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		scopedSnap, err := c.CollectStatus(ctx, "old")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if br.blockedInvoked != 0 {
+			t.Fatalf("blocked unrelated app was invoked %d times", br.blockedInvoked)
+		}
+		// api was enriched because it holds the overlapping reservation, proving old's retired UDP endpoint is legitimately reused!
+		if !retiredUDPAbsent(scopedSnap, control.Apps[2]) {
+			t.Fatalf("retired UDP absence proof failed when api legitimately reused endpoint: sockets=%+v", scopedSnap.UDPSockets)
+		}
+	})
 }

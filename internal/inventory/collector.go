@@ -74,32 +74,80 @@ func (c Collector) probe(ctx context.Context, limit int, p string, args ...strin
 	return strings.TrimSpace(out.Stdout), e
 }
 
+type collectionMode uint8
+
+const (
+	collectFull collectionMode = iota
+	collectPlan
+	collectStatus
+)
+
+type collectionRequest struct {
+	mode    collectionMode
+	app     string
+	opID    string
+	planID  string
+	rebuild func(target.ControlInventory) (target.ControlInventory, error)
+}
+
 // CollectFor measures exactly as Collect does, while durable control is read as
 // accepted operation id running planID. Its own unfinished journal rows then do
 // not hide the committed head it was planned against.
 func (c Collector) CollectFor(ctx context.Context, id, planID string) (target.Snapshot, error) {
-	return c.collectAs(ctx, id, planID, nil)
+	return c.collectAs(ctx, collectionRequest{mode: collectFull, opID: id, planID: planID})
 }
 
-func (c Collector) collectAs(ctx context.Context, id, planID string, rebuild func(target.ControlInventory) (target.ControlInventory, error)) (target.Snapshot, error) {
+// CollectPlan collects host facts scoped to planning the named app while keeping
+// global port, route, and inactive retained-port admission evidence intact.
+func (c Collector) CollectPlan(ctx context.Context, app string) (target.Snapshot, error) {
+	if !appName.MatchString(app) {
+		return c.Collect(ctx)
+	}
+	return c.collect(ctx, collectionRequest{mode: collectPlan, app: app})
+}
+
+// CollectPlanFor collects planning-scoped host facts bound to accepted operation
+// id running planID.
+func (c Collector) CollectPlanFor(ctx context.Context, id, planID, app string) (target.Snapshot, error) {
+	mode := collectPlan
+	if !appName.MatchString(app) {
+		mode, app = collectFull, ""
+	}
+	return c.collectAs(ctx, collectionRequest{mode: mode, opID: id, planID: planID, app: app})
+}
+
+// CollectStatus collects an internal status view scoped to one named app while
+// preserving global Caddy conflict checks and overlapping socket/absence joins.
+func (c Collector) CollectStatus(ctx context.Context, app string) (target.Snapshot, error) {
+	if !appName.MatchString(app) {
+		return c.Collect(ctx)
+	}
+	return c.collect(ctx, collectionRequest{mode: collectStatus, app: app})
+}
+
+func (c Collector) collectAs(ctx context.Context, req collectionRequest) (target.Snapshot, error) {
 	read := c.OperationState
 	if read == nil {
 		return target.Snapshot{}, errors.New("operation-bound control unavailable")
 	}
 	var stateErr error
 	c.StateInventory = func(ctx context.Context) (target.ControlInventory, error) {
-		state, err := read(ctx, id, planID)
-		if err == nil && rebuild != nil {
-			state, err = rebuild(state)
+		state, err := read(ctx, req.opID, req.planID)
+		if err == nil && req.rebuild != nil {
+			state, err = req.rebuild(state)
 		}
 		stateErr = err
 		return state, err
 	}
-	s, err := c.Collect(ctx)
+	s, err := c.collect(ctx, req)
 	return s, errors.Join(err, stateErr)
 }
 
 func (c Collector) Collect(ctx context.Context) (target.Snapshot, error) {
+	return c.collect(ctx, collectionRequest{mode: collectFull})
+}
+
+func (c Collector) collect(ctx context.Context, req collectionRequest) (target.Snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if c.FS == nil || c.Runner == nil || len(c.IdentityKey) == 0 {
@@ -164,19 +212,22 @@ func (c Collector) Collect(ctx context.Context) (target.Snapshot, error) {
 	c.disk(ctx, &s, home)
 	artifacts := appArtifacts{}
 	if !c.hostOnly {
-		artifacts = c.apps(ctx, &s, home, exists, control)
+		artifacts = c.discoverApps(ctx, &s, home, exists, control)
 	}
-	udpPorts := c.listeners(ctx, &s, home, artifacts.publications)
+	raw := c.readRawListeners(ctx)
+	if !c.hostOnly && artifacts.ready {
+		c.enrichRuntime(ctx, &s, req, &artifacts, control, raw)
+	}
+	udpPorts := c.resolveListeners(ctx, &s, home, req, artifacts, control, raw, !c.hostOnly)
 	if !c.hostOnly {
-		c.bindUDPControl(ctx, &s, control, artifacts.publications, home)
-		c.absence(ctx, &s, artifacts, control, udpPorts)
+		c.absence(ctx, &s, req, &artifacts, control, udpPorts)
 		attachCommittedPorts(&s, control)
 	}
 	if e = c.caddy(ctx, &s); e != nil {
 		return s, e
 	}
 	if !c.hostOnly {
-		c.images(ctx, &s, home, artifacts)
+		c.images(ctx, &s, home, req, artifacts)
 	}
 	if err := ctx.Err(); err != nil {
 		return s, err

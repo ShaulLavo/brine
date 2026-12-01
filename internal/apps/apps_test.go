@@ -391,3 +391,250 @@ func TestStatusMissingCurrentPlanIDConflictsWithoutReload(t *testing.T) {
 		t.Fatalf("missing live metadata error %v; reads %v", err, state.releaseReads)
 	}
 }
+
+type scopedInventory struct {
+	full        target.Snapshot
+	statusSnap  target.Snapshot
+	planSnap    target.Snapshot
+	fullCalls   int
+	statusCalls []string
+	planCalls   []string
+}
+
+func (s *scopedInventory) Collect(context.Context) (target.Snapshot, error) {
+	s.fullCalls++
+	return s.full, nil
+}
+
+func (s *scopedInventory) CollectStatus(_ context.Context, app string) (target.Snapshot, error) {
+	s.statusCalls = append(s.statusCalls, app)
+	return s.statusSnap, nil
+}
+
+func (s *scopedInventory) CollectPlan(_ context.Context, app string) (target.Snapshot, error) {
+	s.planCalls = append(s.planCalls, app)
+	return s.planSnap, nil
+}
+
+func omitUnrelatedDetails(snap target.Snapshot, keep string) target.Snapshot {
+	if snap.Apps.Value == nil {
+		return snap
+	}
+	cloned := make([]target.App, len(*snap.Apps.Value))
+	copy(cloned, *snap.Apps.Value)
+	for i := range cloned {
+		if cloned[i].Name == keep {
+			continue
+		}
+		cloned[i].UnitActive = nil
+		cloned[i].Image = target.Observation[target.Image]{Status: target.Unknown}
+		cloned[i].AllocatedHostPort = target.Observation[target.Port]{Status: target.Unknown}
+		cloned[i].UDPPublication = target.Observation[target.UDPPublication]{Status: target.Unknown}
+	}
+	snap.Apps = target.Known(cloned)
+	return snap
+}
+
+func TestNamedStatusMatchesAllAppStatusAndUsesScopedCollection(t *testing.T) {
+	type scenario struct {
+		name      string
+		setup     func(t *testing.T) (Service, *fakeStore, target.Snapshot)
+		wantProbe int
+	}
+	withSecondApp := func(service Service, st *fakeStore, snap target.Snapshot) (Service, *fakeStore, target.Snapshot) {
+		otherRel := st.state.Releases[0]
+		otherRel.App = "other"
+		otherRel.ID = "other-current"
+		otherRel.PlanID = "other-plan"
+		otherRel.HostPort = 20001
+		otherRel.UDP = nil
+		st.state.Releases = append(st.state.Releases, otherRel)
+		st.last = ops.Operation{Kind: ops.Deploy, ID: "op-last", State: ops.Succeeded}
+		otherApp := (*snap.Apps.Value)[0]
+		otherApp.Name = "other"
+		port := target.Port(20001)
+		otherApp.AllocatedHostPort = target.Known(port)
+		active := target.Known(true)
+		otherApp.UnitActive = &active
+		appsList := append(slices.Clone(*snap.Apps.Value), otherApp)
+		snap.Apps = target.Known(appsList)
+		return service, st, snap
+	}
+	cases := []scenario{
+		{
+			name: "ordinary_running",
+			setup: func(t *testing.T) (Service, *fakeStore, target.Snapshot) {
+				service, st, snap := fixture(t)
+				active := target.Known(true)
+				(*snap.Apps.Value)[0].UnitActive = &active
+				return withSecondApp(service, st, snap)
+			},
+			wantProbe: 1,
+		},
+		{
+			name: "ordinary_stopped",
+			setup: func(t *testing.T) (Service, *fakeStore, target.Snapshot) {
+				service, st, snap := fixture(t)
+				inactive := target.Known(false)
+				(*snap.Apps.Value)[0].UnitActive = &inactive
+				return withSecondApp(service, st, snap)
+			},
+			wantProbe: 0,
+		},
+		{
+			name: "foreign_route_and_port_visible",
+			setup: func(t *testing.T) (Service, *fakeStore, target.Snapshot) {
+				service, st, snap := fixture(t)
+				active := target.Known(true)
+				(*snap.Apps.Value)[0].UnitActive = &active
+				snap.LiveCaddyFiles = target.Known([]target.LiveCaddyFile{
+					{Name: "file-" + strings.Repeat("b", 64), App: "", Domains: target.Known([]string{"hello.example.com"})},
+				})
+				snap.UsedPorts = target.Known([]target.Port{20000, 20099})
+				return withSecondApp(service, st, snap)
+			},
+			wantProbe: 1,
+		},
+		{
+			name: "udp_ready",
+			setup: func(t *testing.T) (Service, *fakeStore, target.Snapshot) {
+				service, st, snap := udpFixture(t)
+				return withSecondApp(service, st, snap)
+			},
+			wantProbe: 1,
+		},
+		{
+			name: "udp_stopped",
+			setup: func(t *testing.T) (Service, *fakeStore, target.Snapshot) {
+				service, st, snap := udpFixture(t)
+				inactive := target.Known(false)
+				(*snap.Apps.Value)[0].UnitActive = &inactive
+				(*snap.Apps.Value)[0].UDPPublication = target.Observation[target.UDPPublication]{Status: target.Absent}
+				snap.UDPSockets = target.Known([]target.UDPSocket{})
+				return withSecondApp(service, st, snap)
+			},
+			wantProbe: 0,
+		},
+		{
+			name: "udp_foreign_overlap",
+			setup: func(t *testing.T) (Service, *fakeStore, target.Snapshot) {
+				service, st, snap := udpFixture(t)
+				snap.UDPSockets = target.Known([]target.UDPSocket{
+					{Address: "203.0.113.10", Port: 4433, App: "hello", Unit: "hello.service", Process: "pasta"},
+					{Address: "0.0.0.0", Port: 4433, App: ""},
+				})
+				return withSecondApp(service, st, snap)
+			},
+			wantProbe: 1,
+		},
+		{
+			name: "udp_unknown",
+			setup: func(t *testing.T) (Service, *fakeStore, target.Snapshot) {
+				service, st, snap := udpFixture(t)
+				snap.UDPSockets = target.Observation[[]target.UDPSocket]{Status: target.Unknown}
+				return withSecondApp(service, st, snap)
+			},
+			wantProbe: 1,
+		},
+		{
+			name: "reservation_only",
+			setup: func(t *testing.T) (Service, *fakeStore, target.Snapshot) {
+				service, st, snap := udpFixture(t)
+				st.state.Releases = nil
+				st.state.UDP.Reservations[0].State = "staged"
+				st.state.UDP.Reservations[0].Owner = "op-stage"
+				return service, st, snap
+			},
+			wantProbe: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			service, _, fullSnap := tc.setup(t)
+			inv := &scopedInventory{
+				full:       fullSnap,
+				statusSnap: omitUnrelatedDetails(fullSnap, "hello"),
+				planSnap:   fullSnap,
+			}
+			service.Inventory = inv
+			allProbes := 0
+			service.Probe = probeFunc(func(context.Context, target.Port, policy.Health) (bool, error) {
+				allProbes++
+				return true, nil
+			})
+			allReport, err := service.Status(t.Context(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inv.fullCalls != 1 || len(inv.statusCalls) != 0 {
+				t.Fatalf("all-app status used wrong collector: full=%d status=%v", inv.fullCalls, inv.statusCalls)
+			}
+			namedProbes := 0
+			service.Probe = probeFunc(func(context.Context, target.Port, policy.Health) (bool, error) {
+				namedProbes++
+				return true, nil
+			})
+			namedReport, err := service.Status(t.Context(), "hello")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inv.fullCalls != 1 || !slices.Equal(inv.statusCalls, []string{"hello"}) {
+				t.Fatalf("named status did not use CollectStatus: full=%d status=%v", inv.fullCalls, inv.statusCalls)
+			}
+			if namedProbes != tc.wantProbe {
+				t.Fatalf("named probes=%d want %d (allProbes=%d)", namedProbes, tc.wantProbe, allProbes)
+			}
+			if len(namedReport.Apps) != 1 {
+				t.Fatalf("named report len=%d", len(namedReport.Apps))
+			}
+			var fromAll Status
+			found := false
+			for _, item := range allReport.Apps {
+				if item.App == "hello" {
+					fromAll = item
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("hello missing from all-app report: %+v", allReport)
+			}
+			gotBytes, err := json.Marshal(namedReport.Apps[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantBytes, err := json.Marshal(fromAll)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(gotBytes, wantBytes) {
+				t.Fatalf("named status diverged from all-app status:\ngot:  %s\nwant: %s", gotBytes, wantBytes)
+			}
+		})
+	}
+
+	t.Run("missing_app_uses_scoped_status_and_returns_not_found", func(t *testing.T) {
+		service, _, snap := fixture(t)
+		inv := &scopedInventory{full: snap, statusSnap: omitUnrelatedDetails(snap, "missing"), planSnap: snap}
+		service.Inventory = inv
+		probes := 0
+		service.Probe = probeFunc(func(context.Context, target.Port, policy.Health) (bool, error) { probes++; return true, nil })
+		_, err := service.Status(t.Context(), "missing")
+		if result.Classify(err).Code() != result.AppNotFound || probes != 0 || inv.fullCalls != 0 || !slices.Equal(inv.statusCalls, []string{"missing"}) {
+			t.Fatalf("missing app behavior wrong: err=%v probes=%d full=%d status=%v", err, probes, inv.fullCalls, inv.statusCalls)
+		}
+	})
+
+	t.Run("rollback_and_config_use_scoped_plan_collection", func(t *testing.T) {
+		service, _, snap := fixture(t)
+		inv := &scopedInventory{full: snap, statusSnap: snap, planSnap: snap}
+		service.Inventory = inv
+		if _, err := service.Rollback(t.Context(), "hello", ""); err != nil {
+			t.Fatal(err)
+		}
+		if inv.fullCalls != 0 || !slices.Equal(inv.planCalls, []string{"hello"}) {
+			t.Fatalf("rollback did not use CollectPlan: full=%d plan=%v", inv.fullCalls, inv.planCalls)
+		}
+	})
+}

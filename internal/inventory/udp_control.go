@@ -75,26 +75,8 @@ func udpControlReservation(rows []target.ControlUDPReservation, name string, hea
 }
 
 func (c Collector) containerAbsent(ctx context.Context, name string) bool {
-	out, err := c.probe(ctx, containerOutputLimit, "podman", "--remote=false", "ps", "--all", "--format", containerInventoryFormat)
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		if len(fields) > 2 || !safeToken.MatchString(fields[0]) || len(fields) == 2 && !safeToken.MatchString(fields[1]) {
-			return false
-		}
-		if fields[0] == name || fields[0] == "systemd-"+name || fields[0] == "systemd-brine-"+name {
-			return false
-		}
-		if len(fields) == 2 && (fields[1] == name+".service" || fields[1] == "brine-"+name+".service") {
-			return false
-		}
-	}
-	return true
+	listing := c.readContainerListing(ctx)
+	return listing.valid && !listing.hasApp(name)
 }
 
 func (c Collector) udpControlMarker(ctx context.Context, home string, head target.ControlUDPRelease) bool {

@@ -17,33 +17,93 @@ import (
 var processPattern = regexp.MustCompile(`\("([^"\n]+)",pid=([0-9]+),fd=([0-9]+)\)`)
 var safeToken = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
-type listenerInventory struct {
-	ports      map[target.Port]bool
-	udpUnknown bool
-	udpPorts   []target.Port
-	sockets    map[target.UDPSocket]bool
-	owners     map[target.PortOwner]bool
+type rawUDPSocket struct {
+	line   listenerLine
+	socket target.UDPSocket
+}
+
+type rawListeners struct {
+	ok             bool
+	tcpLines       []listenerLine
+	udpLines       []listenerLine
+	udpSockets     []rawUDPSocket
+	udpParseFailed bool
+}
+
+func (c Collector) readRawListeners(ctx context.Context) rawListeners {
+	tcpLines, err := c.readListenerProtocol(ctx, "-ltnpe")
+	if err != nil {
+		return rawListeners{}
+	}
+	udpLines, err := c.readListenerProtocol(ctx, "-lunpe")
+	if err != nil {
+		return rawListeners{}
+	}
+	raw := rawListeners{ok: true, tcpLines: tcpLines, udpLines: udpLines, udpSockets: make([]rawUDPSocket, 0, len(udpLines))}
+	for _, line := range udpLines {
+		socket, ok := observedUDPSocket(line.Address, line.Port, line.Text)
+		if !ok {
+			raw.udpParseFailed = true
+			continue
+		}
+		raw.udpSockets = append(raw.udpSockets, rawUDPSocket{line: line, socket: socket})
+	}
+	return raw
+}
+
+func (c Collector) readListenerProtocol(ctx context.Context, protocol string) ([]listenerLine, error) {
+	out, err := c.probe(ctx, listenerOutputLimit, "ss", "-H", protocol)
+	if err != nil {
+		return nil, err
+	}
+	lines := []listenerLine{}
+	for _, text := range strings.Split(out, "\n") {
+		line, err := parseListenerLine(text, protocol)
+		if err != nil {
+			return nil, err
+		}
+		if line != nil {
+			lines = append(lines, *line)
+		}
+	}
+	return lines, nil
 }
 
 func (c Collector) listeners(ctx context.Context, s *target.Snapshot, home string, publications map[string]publication) target.Observation[[]target.Port] {
-	bindings := c.listenerBindings(ctx, s, home, publications)
-	found := listenerInventory{ports: map[target.Port]bool{}, udpPorts: []target.Port{}, sockets: map[target.UDPSocket]bool{}, owners: map[target.PortOwner]bool{}}
-	for _, protocol := range []string{"-ltnpe", "-lunpe"} {
-		if err := c.collectListenerProtocol(ctx, protocol, bindings, &found); err != nil {
-			return unknown[[]target.Port]()
+	raw := c.readRawListeners(ctx)
+	return c.resolveListeners(ctx, s, home, collectionRequest{mode: collectFull}, appArtifacts{publications: publications}, nil, raw, false)
+}
+
+func (c Collector) resolveListeners(ctx context.Context, s *target.Snapshot, home string, req collectionRequest, artifacts appArtifacts, control *target.ControlInventory, raw rawListeners, applyControl bool) target.Observation[[]target.Port] {
+	if !raw.ok {
+		return unknown[[]target.Port]()
+	}
+	bindings := c.listenerBindings(ctx, s, home, artifacts.publications)
+	portSet := map[target.Port]bool{}
+	ownerSet := map[target.PortOwner]bool{}
+	for _, line := range raw.tcpLines {
+		portSet[line.Port] = true
+		matches := processPattern.FindAllStringSubmatch(line.Text, -1)
+		if len(matches) == 0 {
+			ownerSet[target.PortOwner{Port: line.Port}] = true
+			continue
+		}
+		for _, match := range matches {
+			ownerSet[c.tcpListenerOwner(ctx, line, match, bindings)] = true
 		}
 	}
-	ports := make([]target.Port, 0, len(found.ports))
-	for port := range found.ports {
+	udpPorts := make([]target.Port, 0, len(raw.udpLines))
+	for _, line := range raw.udpLines {
+		portSet[line.Port] = true
+		udpPorts = append(udpPorts, line.Port)
+	}
+	ports := make([]target.Port, 0, len(portSet))
+	for port := range portSet {
 		ports = append(ports, port)
 	}
 	slices.Sort(ports)
-	sockets := make([]target.UDPSocket, 0, len(found.sockets))
-	for socket := range found.sockets {
-		sockets = append(sockets, socket)
-	}
-	owners := make([]target.PortOwner, 0, len(found.owners))
-	for owner := range found.owners {
+	owners := make([]target.PortOwner, 0, len(ownerSet))
+	for owner := range ownerSet {
 		owners = append(owners, owner)
 	}
 	sort.Slice(owners, func(i, j int) bool {
@@ -56,39 +116,49 @@ func (c Collector) listeners(ctx context.Context, s *target.Snapshot, home strin
 		}
 		return a.Process < b.Process
 	})
-	s.UDPSockets = target.Known(sockets)
-	if found.udpUnknown {
-		s.UDPSockets = unknown[[]target.UDPSocket]()
-	}
 	s.UsedPorts = target.Known(ports)
 	s.PortOwners = target.Known(owners)
-	return target.Known(found.udpPorts)
+	c.resolveUDPSockets(ctx, s, home, req, artifacts, control, raw, bindings, applyControl)
+	return target.Known(udpPorts)
+}
+
+func (c Collector) resolveUDPSockets(ctx context.Context, s *target.Snapshot, home string, req collectionRequest, artifacts appArtifacts, control *target.ControlInventory, raw rawListeners, bindings map[string]listenerBinding, applyControl bool) {
+	if raw.udpParseFailed {
+		s.UDPSockets = unknown[[]target.UDPSocket]()
+		return
+	}
+	rows := raw.udpSockets
+	if req.mode == collectStatus {
+		scope := statusUDPScope(req.app, artifacts, control)
+		filtered := make([]rawUDPSocket, 0, len(rows))
+		for _, row := range rows {
+			if udpScopeOverlaps(scope, row.socket.Address, row.socket.Port) {
+				filtered = append(filtered, row)
+			}
+		}
+		rows = filtered
+	}
+	seen := map[target.UDPSocket]bool{}
+	sockets := make([]target.UDPSocket, 0, len(rows))
+	for _, row := range rows {
+		socket := c.udpListenerOwner(ctx, row.line, row.socket, bindings)
+		if seen[socket] {
+			s.UDPSockets = unknown[[]target.UDPSocket]()
+			return
+		}
+		seen[socket] = true
+		sockets = append(sockets, socket)
+	}
+	s.UDPSockets = target.Known(sockets)
+	if applyControl {
+		c.bindUDPControl(ctx, s, control, artifacts.publications, home)
+	}
 }
 
 type listenerLine struct {
 	Address string
 	Port    target.Port
 	Text    string
-}
-
-func (c Collector) collectListenerProtocol(ctx context.Context, protocol string, bindings map[string]listenerBinding, found *listenerInventory) error {
-	out, err := c.probe(ctx, listenerOutputLimit, "ss", "-H", protocol)
-	if err != nil {
-		return err
-	}
-	for _, text := range strings.Split(out, "\n") {
-		line, err := parseListenerLine(text, protocol)
-		if err != nil {
-			return err
-		}
-		if line == nil {
-			continue
-		}
-		if err := c.recordListener(ctx, *line, protocol, bindings, found); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func parseListenerLine(text, protocol string) (*listenerLine, error) {
@@ -122,32 +192,6 @@ func parseListenerLine(text, protocol string) (*listenerLine, error) {
 		return nil, fmt.Errorf("invalid listener port")
 	}
 	return &listenerLine{Address: address, Port: target.Port(n), Text: text}, nil
-}
-
-func (c Collector) recordListener(ctx context.Context, line listenerLine, protocol string, bindings map[string]listenerBinding, found *listenerInventory) error {
-	found.ports[line.Port] = true
-	if protocol == "-lunpe" {
-		found.udpPorts = append(found.udpPorts, line.Port)
-		socket, ok := observedUDPSocket(line.Address, line.Port, line.Text)
-		if !ok {
-			found.udpUnknown = true
-			return nil
-		}
-		socket = c.udpListenerOwner(ctx, line, socket, bindings)
-		if found.sockets[socket] {
-			found.udpUnknown = true
-		}
-		found.sockets[socket] = true
-		return nil
-	}
-	matches := processPattern.FindAllStringSubmatch(line.Text, -1)
-	if len(matches) == 0 {
-		found.owners[target.PortOwner{Port: line.Port}] = true
-	}
-	for _, match := range matches {
-		found.owners[c.tcpListenerOwner(ctx, line, match, bindings)] = true
-	}
-	return nil
 }
 
 func (c Collector) tcpListenerOwner(ctx context.Context, line listenerLine, match []string, bindings map[string]listenerBinding) target.PortOwner {

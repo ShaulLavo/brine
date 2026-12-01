@@ -171,7 +171,7 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 				"podman --remote=false inspect --type container --format " + runtimePortFormat + " systemd-hello": `{"name":"systemd-hello","running":true,"unit":"hello.service","ports":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"20000"}]}}`,
 			}, results: results}
 			if tc.inactive != "" {
-				r.fakeRunner["systemctl --user show hello.service --property=ActiveState --value"] = tc.inactive
+				r.fakeRunner["systemctl --user show --property=Id,ActiveState -- hello.service"] = "Id=hello.service\nActiveState=" + tc.inactive + "\n"
 				r.fakeRunner["podman --remote=false inspect --type container --format "+runtimePortFormat+" systemd-hello"] = `{"name":"systemd-hello","running":false,"unit":"hello.service","ports":{}}`
 			}
 			snapshot, e := target.Decode(read("../target/testdata/one-app.json"))
@@ -183,7 +183,8 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 				snapshot.PortOwners = target.Known([]target.PortOwner{})
 			}
 			collector := Collector{FS: f, Runner: r, RunnerUser: "brine"}
-			artifacts := collector.apps(context.Background(), &snapshot, "/home/brine", true, nil)
+			artifacts := collector.discoverApps(context.Background(), &snapshot, "/home/brine", true, nil)
+			collector.enrichRuntime(context.Background(), &snapshot, collectionRequest{mode: collectFull}, &artifacts, nil, rawListeners{})
 			imageContext := context.Background()
 			if tc.name == "running after deploy within request budget" {
 				var cancel context.CancelFunc
@@ -208,7 +209,7 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 					t.Fatal("long-budget inspection did not recognize OCI capability refusal", info, err)
 				}
 			}
-			collector.images(imageContext, &snapshot, "/home/brine", artifacts)
+			collector.images(imageContext, &snapshot, "/home/brine", collectionRequest{mode: collectFull}, artifacts)
 			app := (*snapshot.Apps.Value)[0]
 			if (app.Image.Status == target.KnownStatus) != tc.known {
 				t.Fatalf("image=%+v", app.Image)
@@ -264,8 +265,9 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 				if err != nil || firstStop.Kind != plan.Update {
 					t.Fatal(firstStop, err)
 				}
-				artifacts = collector.apps(context.Background(), &snapshot, "/home/brine", true, nil)
-				collector.images(context.Background(), &snapshot, "/home/brine", artifacts)
+				artifacts = collector.discoverApps(context.Background(), &snapshot, "/home/brine", true, nil)
+				collector.enrichRuntime(context.Background(), &snapshot, collectionRequest{mode: collectFull}, &artifacts, nil, rawListeners{})
+				collector.images(context.Background(), &snapshot, "/home/brine", collectionRequest{mode: collectFull}, artifacts)
 				in.Snapshot = snapshot
 				next, err := plan.Build(in)
 				if err != nil || next.Hash != p.Hash {
@@ -395,13 +397,15 @@ func TestUnavailableImagesDoNotExhaustCollection(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &stalledImagesRunner{imageRunner: imageRunner{fakeRunner: fakeRunner{"uname -m": "aarch64", "ss -H -ltnpe": "", "ss -H -lunpe": "", "podman --remote=false secret ls --format {{.ID}} {{.Name}}": ""}, results: map[string]string{"image exists registry.example/app@" + index: "", "image inspect registry.example/app@" + index: string(local), "image inspect registry.example/app@" + manifest: string(local)}}}
-	for i, name := range []string{"api", "worker", "web"} {
+	var inspectLines []string
+	for i, name := range []string{"api", "web", "worker"} {
 		f.dirs[dir] = append(f.dirs[dir], fixtureEntry(name+".container"))
 		f.files[dir+"/"+name+".container"] = "# Brine-owned plan=" + index + "\n# IndexDigest=" + index + "\n# PlatformManifestDigest=" + manifest + "\n# Platform=linux/arm64\n[Container]\nImage=registry.example/app@" + manifest + "\n"
 		r.results["container exists systemd-"+name] = ""
 		r.results["container inspect systemd-"+name] = `[{"Name":"systemd-` + name + `","Image":"748902c9f9368aa7437b05e353c23968266b0bc882ac1d74067fc1768a102ba6","Config":{"Labels":{"PODMAN_SYSTEMD_UNIT":"` + name + `.service"}},"State":{"Status":"running","Running":true}}]`
-		r.fakeRunner["podman --remote=false inspect --type container --format "+runtimePortFormat+" systemd-"+name] = fmt.Sprintf(`{"name":"systemd-%s","running":true,"unit":"%s.service","ports":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"%d"}]}}`, name, name, 20080+i)
+		inspectLines = append(inspectLines, fmt.Sprintf(`{"name":"systemd-%s","running":true,"unit":"%s.service","ports":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"%d"}]}}`, name, name, 20080+i))
 	}
+	r.fakeRunner["podman --remote=false inspect --type container --format "+runtimePortFormat+" systemd-api systemd-web systemd-worker"] = strings.Join(inspectLines, "\n")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	s, err := (Collector{FS: f, Runner: r, IdentityKey: []byte("fixture")}).Collect(ctx)
@@ -420,6 +424,91 @@ func TestUnavailableImagesDoNotExhaustCollection(t *testing.T) {
 	for _, app := range *s.Apps.Value {
 		if app.Image.Status != target.Unknown || app.AllocatedHostPort.Status != target.KnownStatus {
 			t.Fatalf("image failure lost unrelated app facts: %+v", app)
+		}
+	}
+}
+
+func TestCollectPlanStoppedImageFallbackAndSelectedPriority(t *testing.T) {
+	imageInspect, err := os.ReadFile("../podman/testdata/image-inspect.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	platformInspect, err := os.ReadFile("../podman/testdata/platform-image-inspect.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repository = "registry.example/app@"
+	index := "sha256:" + strings.Repeat("a", 64)
+	manifest := "sha256:" + strings.Repeat("b", 64)
+	imageID := "748902c9f9368aa7437b05e353c23968266b0bc882ac1d74067fc1768a102ba6"
+	f, r, control := manyAppFixture(t, 4)
+	dir := "/home/brine/.config/containers/systemd"
+	for i := range 4 {
+		name := fmt.Sprintf("app-%02d", i)
+		port := 20100 + i
+		f.files[dir+"/"+name+".container"] = "# Brine-owned plan=" + index + "\n# IndexDigest=" + index + "\n# PlatformManifestDigest=" + manifest + "\n# Platform=linux/arm64\n[Container]\nImage=" + repository + manifest + fmt.Sprintf("\nPublishPort=127.0.0.1:%d:8080\n", port)
+	}
+	// app-00 is inactive with no container (stopped-image port fallback must establish port 20100).
+	// app-01 is active (selected app, must be image-probed FIRST).
+	// app-02, app-03 are active unrelated apps (must NOT be image-probed in CollectPlan or CollectStatus).
+	r.execResults["image exists "+repository+index] = ""
+	r.execResults["image exists "+repository+manifest] = ""
+	r.execResults["image inspect "+repository+index] = string(imageInspect)
+	r.execResults["image inspect "+repository+manifest] = string(platformInspect)
+	for _, name := range []string{"app-01", "app-02", "app-03"} {
+		r.execResults["container exists systemd-"+name] = ""
+		r.execResults["container inspect systemd-"+name] = `[{"Name":"systemd-` + name + `","Image":"` + imageID + `","Config":{"Labels":{"PODMAN_SYSTEMD_UNIT":"` + name + `.service"}},"State":{"Status":"running","Running":true}}]`
+	}
+	c := Collector{
+		FS:             f,
+		Runner:         r,
+		IdentityKey:    []byte("fixture"),
+		StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil },
+	}
+	snap, err := c.CollectPlan(t.Context(), "app-02")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// app-02 (selected) must be probed before app-00 (inactive retained-port fallback);
+	// active unrelated app-01 and app-03 must never be probed in CollectPlan.
+	if len(r.imageCalls) == 0 || r.imageCalls[0] != "systemd-app-02" {
+		t.Fatalf("selected app-02 was not prioritized first in image probes: %v", r.imageCalls)
+	}
+	for _, called := range r.imageCalls {
+		if called == "systemd-app-01" || called == "systemd-app-03" {
+			t.Fatalf("unrelated active app %s should not be image-probed in CollectPlan: %v", called, r.imageCalls)
+		}
+	}
+	byName := map[string]target.App{}
+	for _, a := range *snap.Apps.Value {
+		byName[a.Name] = a
+	}
+	if byName["app-02"].Image.Status != target.KnownStatus {
+		t.Fatalf("selected app-02 missing image: %+v", byName["app-02"])
+	}
+	if byName["app-00"].Image.Status != target.KnownStatus || byName["app-00"].AllocatedHostPort.Value == nil || *byName["app-00"].AllocatedHostPort.Value != 20100 {
+		t.Fatalf("inactive app-00 stopped-image retained port fallback failed: %+v", byName["app-00"])
+	}
+	if byName["app-01"].Image.Status != target.Unknown || byName["app-01"].AllocatedHostPort.Value == nil || *byName["app-01"].AllocatedHostPort.Value != 20101 {
+		t.Fatalf("active other app-01 should keep allocated port without image probe: %+v", byName["app-01"])
+	}
+	// CollectStatus probes ONLY app-02 (neither app-00 nor app-01/app-03).
+	r.imageCalls = nil
+	statusSnap, err := c.CollectStatus(t.Context(), "app-02")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, called := range r.imageCalls {
+		if called != "systemd-app-02" {
+			t.Fatalf("CollectStatus probed unrelated app %s: %v", called, r.imageCalls)
+		}
+	}
+	for _, a := range *statusSnap.Apps.Value {
+		if a.Name == "app-02" && a.Image.Status != target.KnownStatus {
+			t.Fatalf("CollectStatus missed selected app-02 image: %+v", a)
+		}
+		if a.Name == "app-00" && a.Image.Status != target.Unknown {
+			t.Fatalf("CollectStatus should not probe inactive unrelated app-00: %+v", a)
 		}
 	}
 }

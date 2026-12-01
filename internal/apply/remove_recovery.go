@@ -71,7 +71,7 @@ func (e *Executor) inspectRemoveRecovery(ctx context.Context, op Operation, p pl
 	evidence, cancel := context.WithTimeout(ctx, e.effectTimeout())
 	defer cancel()
 	var err error
-	x.facts, err = e.Facts.Read(evidence)
+	x.facts, err = e.Facts.Read(evidence, FactsPurposeRecovery)
 	if err != nil {
 		return r, err
 	}
@@ -251,7 +251,7 @@ func (e *Executor) inspectNoOpRemoveRecovery(ctx context.Context, op Operation, 
 	}
 	evidence, cancel := context.WithTimeout(ctx, e.effectTimeout())
 	defer cancel()
-	facts, err := e.Facts.Read(evidence)
+	facts, err := e.Facts.Read(evidence, FactsPurposeRecovery)
 	if err != nil {
 		return r, err
 	}

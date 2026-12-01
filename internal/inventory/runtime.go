@@ -3,11 +3,13 @@ package inventory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -30,54 +32,174 @@ func samePublicationMapping(a, b publication) bool {
 	return a.Host == b.Host && a.Container == b.Container && a.UDPAddress == b.UDPAddress && a.UDPHost == b.UDPHost && a.UDPContainer == b.UDPContainer
 }
 
-// Runtime observations never grant replacement authority. Only committed state does.
-func (c Collector) livePublication(ctx context.Context, units []target.Unit) (target.Observation[publication], error) {
-	unknownPort := unknown[publication]()
-	container := ""
-	for _, u := range units {
-		if !strings.HasSuffix(u.Name, ".container") {
+type containerListing struct {
+	valid bool
+	names map[string]bool
+	units map[string]bool
+}
+
+func (l containerListing) hasApp(name string) bool {
+	return l.names[name] || l.names["systemd-"+name] || l.names["systemd-brine-"+name] || l.units[name+".service"] || l.units["brine-"+name+".service"]
+}
+
+func (l containerListing) hasContainer(name string) bool {
+	return l.names[name]
+}
+
+func (c Collector) ensureContainerListing(ctx context.Context, artifacts *appArtifacts) containerListing {
+	if !artifacts.listingRead {
+		artifacts.listing = c.readContainerListing(ctx)
+		artifacts.listingRead = true
+	}
+	return artifacts.listing
+}
+
+func (c Collector) readContainerListing(ctx context.Context) containerListing {
+	out, err := c.probe(ctx, containerOutputLimit, "podman", "--remote=false", "ps", "--all", "--format", containerInventoryFormat)
+	if err != nil {
+		return containerListing{}
+	}
+	return parseContainerListing(out)
+}
+
+func parseContainerListing(out string) containerListing {
+	names := map[string]bool{}
+	units := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
 			continue
 		}
-		if container != "" {
-			return unknownPort, nil
+		if len(fields) > 2 || !safeToken.MatchString(fields[0]) || len(fields) == 2 && !safeToken.MatchString(fields[1]) {
+			return containerListing{}
 		}
-		container = strings.TrimSuffix(u.Name, ".container")
+		names[fields[0]] = true
+		if len(fields) == 2 {
+			units[fields[1]] = true
+		}
 	}
-	if container == "" {
-		return unknownPort, nil
+	return containerListing{valid: true, names: names, units: units}
+}
+
+type runtimeRecord struct {
+	Name    string                      `json:"name"`
+	Running *bool                       `json:"running"`
+	Unit    string                      `json:"unit"`
+	Network string                      `json:"network"`
+	Ports   map[string][]runtimeBinding `json:"ports"`
+}
+
+type inspectOutcome struct {
+	pub           target.Observation[publication]
+	failed        bool
+	outputLimited bool
+}
+
+func (c Collector) queryInspectBatches(ctx context.Context, stems []string, criticalStem string) map[string]inspectOutcome {
+	results := make(map[string]inspectOutcome, len(stems))
+	for _, chunk := range buildBatches(stems, criticalStem) {
+		if ctx.Err() != nil {
+			break
+		}
+		names := make([]string, len(chunk))
+		stemByName := make(map[string]string, len(chunk))
+		for i, stem := range chunk {
+			name := "systemd-" + stem
+			names[i] = name
+			stemByName[name] = stem
+		}
+		args := append([]string{"--remote=false", "inspect", "--type", "container", "--format", runtimePortFormat}, names...)
+		limit := batchLimit(len(names), runtimeOutputLimit, containerOutputLimit)
+		out, err := c.probe(ctx, limit, "podman", args...)
+		if err != nil {
+			limited := errors.Is(err, localexec.ErrOutputLimit)
+			for _, stem := range chunk {
+				results[stem] = inspectOutcome{pub: unknown[publication](), failed: true, outputLimited: limited}
+			}
+			continue
+		}
+		parsed, ok := parseInspectBatch(out, stemByName)
+		if !ok {
+			for _, stem := range chunk {
+				results[stem] = inspectOutcome{pub: unknown[publication]()}
+			}
+			continue
+		}
+		for _, stem := range chunk {
+			pub, found := parsed[stem]
+			if !found {
+				pub = unknown[publication]()
+			}
+			results[stem] = inspectOutcome{pub: pub}
+		}
+	}
+	return results
+}
+
+func parseInspectBatch(out string, stemByName map[string]string) (map[string]target.Observation[publication], bool) {
+	if strings.TrimSpace(out) == "" {
+		return map[string]target.Observation[publication]{}, true
+	}
+	results := make(map[string]target.Observation[publication], len(stemByName))
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var record runtimeRecord
+		if json.Unmarshal([]byte(line), &record) != nil || record.Running == nil {
+			return nil, false
+		}
+		stem, expected := stemByName[record.Name]
+		if !expected {
+			return nil, false
+		}
+		if _, duplicate := results[stem]; duplicate {
+			return nil, false
+		}
+		results[stem] = decodeRuntimeRecord(record, stem)
+	}
+	return results, true
+}
+
+// Runtime observations never grant replacement authority. Only committed state does.
+func (c Collector) livePublication(ctx context.Context, units []target.Unit) (target.Observation[publication], error) {
+	container, ok := containerStem(units)
+	if !ok {
+		return unknown[publication](), nil
 	}
 	out, err := c.probe(ctx, runtimeOutputLimit, "podman", "--remote=false", "inspect", "--type", "container", "--format", runtimePortFormat, "systemd-"+container)
 	if err != nil {
-		return unknownPort, err
+		return unknown[publication](), err
 	}
 	return parsePublication(out, container), nil
 }
 
 func parsePublication(out, container string) target.Observation[publication] {
-	unknownPort := unknown[publication]()
-	var runtime struct {
-		Name    string                      `json:"name"`
-		Running *bool                       `json:"running"`
-		Unit    string                      `json:"unit"`
-		Network string                      `json:"network"`
-		Ports   map[string][]runtimeBinding `json:"ports"`
+	var record runtimeRecord
+	if json.Unmarshal([]byte(out), &record) != nil || record.Running == nil || record.Name != "systemd-"+container {
+		return unknown[publication]()
 	}
-	if json.Unmarshal([]byte(out), &runtime) != nil || runtime.Running == nil || runtime.Name != "systemd-"+container || runtime.Unit != container+".service" {
+	return decodeRuntimeRecord(record, container)
+}
+
+func decodeRuntimeRecord(record runtimeRecord, container string) target.Observation[publication] {
+	unknownPort := unknown[publication]()
+	if record.Unit != container+".service" {
 		return unknownPort
 	}
-	if !*runtime.Running {
-		return stoppedPublication(runtime.Ports)
+	if !*record.Running {
+		return stoppedPublication(record.Ports)
 	}
 	var published publication
-	for protocol, bindings := range runtime.Ports {
-		if !published.addRuntimeBinding(protocol, bindings, runtime.Network) {
+	for protocol, bindings := range record.Ports {
+		if !published.addRuntimeBinding(protocol, bindings, record.Network) {
 			return unknownPort
 		}
 	}
 	if published.Host == 0 {
 		return unknownPort
 	}
-	published.NetworkMode = runtime.Network
+	published.NetworkMode = record.Network
 	return target.Known(published)
 }
 

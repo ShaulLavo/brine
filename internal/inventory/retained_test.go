@@ -187,7 +187,8 @@ func TestRetiredAllocationCanBeOwnedByAnotherApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Identity = *state.Target
-	c.absence(context.Background(), &s, appArtifacts{runner: true}, &state, target.Known([]target.Port{}))
+	artifacts := appArtifacts{runner: true}
+	c.absence(context.Background(), &s, collectionRequest{mode: collectFull}, &artifacts, &state, target.Known([]target.Port{}))
 	if (*s.Apps.Value)[0].AllocatedHostPort.Status != target.Absent {
 		t.Fatal("retired allocation treated as a live reservation")
 	}
@@ -220,7 +221,8 @@ func TestRetiredTCPAllocationDoesNotHideUDPRemnant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.absence(context.Background(), &in.Snapshot, appArtifacts{runner: true}, &state, udpPorts)
+			artifacts := appArtifacts{runner: true}
+			c.absence(context.Background(), &in.Snapshot, collectionRequest{mode: collectFull}, &artifacts, &state, udpPorts)
 			imageStatus := (*in.Snapshot.Apps.Value)[0].Image.Status
 			p, err := plan.Build(in)
 			if err != nil {

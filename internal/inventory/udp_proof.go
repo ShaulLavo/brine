@@ -115,7 +115,12 @@ func (c Collector) RebuildUDP(ctx context.Context, p plan.Plan, family []string)
 	if len(family) == 0 {
 		return target.Snapshot{}, errors.New("UDP rebuild requires its operation family")
 	}
-	return c.collectAs(ctx, family[0], p.Hash, func(state target.ControlInventory) (target.ControlInventory, error) {
-		return plan.RebuildUDPControl(state, p, slices.Clone(family))
+	return c.collectAs(ctx, collectionRequest{
+		mode:   collectFull,
+		opID:   family[0],
+		planID: p.Hash,
+		rebuild: func(state target.ControlInventory) (target.ControlInventory, error) {
+			return plan.RebuildUDPControl(state, p, slices.Clone(family))
+		},
 	})
 }
