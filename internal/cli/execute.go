@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/ShaulLavo/brine/internal/admission"
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
 	"github.com/ShaulLavo/brine/internal/dispatch"
@@ -29,14 +28,13 @@ func Execute(deps Dependencies, args []string) error {
 // handlers use them, and closes all services before committing a response.
 func ExecuteWithRuntime(deps Dependencies, args []string, lifecycle RuntimeLifecycle) error {
 	runtime := invocationRuntime{lifecycle: lifecycle}
-	deps.Context = context.WithValue(deps.Context, hostControlKey{}, hostControlPorts{migrate: lifecycle.ControlMigrate, udpHeld: lifecycle.UDPGrantHeld})
+	deps.Context = context.WithValue(deps.Context, hostControlKey{}, hostControlPorts{udpHeld: lifecycle.UDPGrantHeld})
 	if lifecycle.Open != nil {
 		// A supplied worker owns its composition (including metadata-only restore).
 		if deps.HostOperationRunner == nil {
 			deps.HostOperationRunner = lazyOperationRunner{&runtime}
 		}
 		deps.HostReconciler = lazyReconciler{&runtime}
-		deps.HostArchives = lazyArchives{&runtime}
 		deps.HostArchiveMaintenance = lazyArchiveMaintenance{&runtime}
 		deps.HostArchiveCredentials = lazyArchiveCredentials{&runtime}
 	}
@@ -155,7 +153,6 @@ func validEnvelopeStream(data []byte, command string) bool {
 }
 
 type RuntimeServices struct {
-	Archives           archive.Service
 	ArchiveMaintenance archive.MaintenanceService
 	ArchiveCredentials backupcredentials.ArchiveService
 	Permits            replication.LaunchReader
@@ -165,7 +162,6 @@ type RuntimeServices struct {
 	Close              func() error
 }
 type RuntimeLifecycle struct {
-	ControlMigrate    func(context.Context, admission.Exemption) error
 	UDPGrantHeld      func(context.Context, string) (bool, error)
 	OpenPermits       func(context.Context) (RuntimeServices, error)
 	OpenWriterAttempt func(context.Context) (RuntimeServices, error)

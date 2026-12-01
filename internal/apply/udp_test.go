@@ -31,7 +31,7 @@ func newUDPRig(t testing.TB, mode string) *udpRig {
 	in.Snapshot.LocalAddresses = target.Known([]string{"192.0.2.10"})
 	in.State.UDP = &plan.UDPState{Incarnations: []plan.AppIncarnation{}, Reservations: []plan.UDPReservation{}}
 	if mode != "create" {
-		incarnation := "sha256:" + strings.Repeat("e", 64)
+		incarnation := strings.Repeat("e", 32)
 		endpoint := plan.UDPEndpoint{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433}
 		allocation := &plan.UDPAllocation{Endpoint: endpoint, ContainerPort: 4433, ClientAddress: d.Grant.ClientAddress, Exposure: d.Exposure, GrantHash: d.Grant.Hash()}
 		in.State.UDP.Incarnations = []plan.AppIncarnation{{App: "hello", ID: incarnation}}

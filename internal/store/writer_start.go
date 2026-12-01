@@ -40,49 +40,58 @@ func (s *Store) BindWriterStart(ctx context.Context, operationID string, planID 
 	if operationID == "" || len(operationID) > 256 || !data.ValidID(string(incarnation)) || !digestPattern.MatchString(desiredHash) {
 		return ErrInvalid
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer rollbackOnExit(tx, &resultErr)
-	p, d, err := loadPlan(ctx, tx, planID)
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		return s.bindWriterStartTx(ctx, tx, operationID, planID, incarnation, desiredHash)
+	})
+}
+
+func (s *Store) bindWriterStartTx(ctx context.Context, tx *sql.Tx, operationID string, planID PlanID, incarnation data.AppIncarnationID, desiredHash string) error {
+	p, desired, err := loadPlan(ctx, tx, planID)
 	if err != nil {
 		return err
 	}
 	if p.Kind == plan.Conflict || p.DesiredHash != desiredHash {
 		return ErrConflict
 	}
-	var operationPlan, state string
-	if err = tx.QueryRowContext(ctx, "SELECT plan_id,state FROM operations WHERE id=?", operationID).Scan(&operationPlan, &state); err != nil {
+	var operationPlan, state, opApp, appID string
+	err = tx.QueryRowContext(ctx, "SELECT COALESCE(plan_id,''),state,app,COALESCE(app_id,'') FROM operations WHERE id=?", operationID).
+		Scan(&operationPlan, &state, &opApp, &appID)
+	if err != nil {
 		return err
 	}
-	if operationPlan != planID || state != "starting" {
+	if operationPlan != planID || state != "starting" || opApp != p.App || appID != "" && appID != string(incarnation) {
 		return ErrConflict
 	}
-	schema, err := candidateWriterSchema(ctx, tx, s, incarnation, d)
+	if appID == "" {
+		bound, err := tx.ExecContext(ctx, "UPDATE operations SET app_id=? WHERE id=? AND app_id IS NULL", incarnation, operationID)
+		if err != nil {
+			return err
+		}
+		if n, err := bound.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(ErrConflict, err)
+		}
+	}
+	schema, err := candidateWriterSchema(ctx, tx, s, incarnation, desired)
 	if err != nil {
 		return err
 	}
 	if !writerMountsMatch(p.DataMounts, schema.Bindings) {
 		return ErrConflict
 	}
-	var oldPlan, oldIncarnation, oldHash string
-	err = tx.QueryRowContext(ctx, "SELECT plan_id,incarnation_id,desired_hash FROM data_writer_starts WHERE operation_id=? AND cleared=0", operationID).Scan(&oldPlan, &oldIncarnation, &oldHash)
-	if err == nil {
-		if oldPlan != planID || oldIncarnation != string(incarnation) || oldHash != desiredHash {
+	var existing sql.NullString
+	if err := tx.QueryRowContext(ctx, "SELECT writer_start_operation_id FROM apps WHERE id=? AND retired_at IS NULL", incarnation).Scan(&existing); err != nil {
+		return err
+	}
+	if existing.Valid {
+		if existing.String != operationID {
 			return ErrConflict
 		}
-		return tx.Commit()
+		return nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO data_writer_starts(operation_id,plan_id,incarnation_id,desired_hash) VALUES(?,?,?,?)", operationID, planID, incarnation, desiredHash)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = tx.ExecContext(ctx, "UPDATE apps SET writer_start_operation_id=? WHERE id=?", operationID, incarnation)
+	return err
 }
+
 func writerMountsMatch(mounts []data.Mount, bindings []data.SQLiteDatabaseBinding) bool {
 	if len(mounts) != len(bindings) {
 		return false
@@ -109,8 +118,10 @@ func (s *Store) ClearWriterStart(ctx context.Context, operationID string) error 
 	if operationID == "" || len(operationID) > 256 {
 		return ErrInvalid
 	}
-	_, err := s.db.ExecContext(ctx, "UPDATE data_writer_starts SET cleared=1 WHERE operation_id=? AND cleared=0", operationID)
-	return err
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE apps SET writer_start_operation_id=NULL WHERE writer_start_operation_id=?", operationID)
+		return err
+	})
 }
 func (s *Store) ReadWriterStart(ctx context.Context, incarnation data.AppIncarnationID) (_ WriterStartResolution, resultErr error) {
 	if !data.ValidID(string(incarnation)) {
@@ -122,8 +133,11 @@ func (s *Store) ReadWriterStart(ctx context.Context, incarnation data.AppIncarna
 	}
 	defer rollbackOnExit(tx, &resultErr)
 	intent := WriterStartIntent{IncarnationID: incarnation}
-	var state, operationPlan string
-	err = tx.QueryRowContext(ctx, "SELECT w.operation_id,w.plan_id,w.desired_hash,o.state,o.plan_id FROM data_writer_starts w JOIN operations o ON o.id=w.operation_id WHERE w.incarnation_id=? AND w.cleared=0", incarnation).Scan(&intent.OperationID, &intent.PlanID, &intent.DesiredHash, &state, &operationPlan)
+	var state, appID string
+	err = tx.QueryRowContext(ctx, `SELECT a.writer_start_operation_id,o.plan_id,o.state,COALESCE(o.app_id,'')
+        FROM apps a JOIN operations o ON o.id=a.writer_start_operation_id
+        WHERE a.id=? AND a.retired_at IS NULL`, incarnation).
+		Scan(&intent.OperationID, &intent.PlanID, &state, &appID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WriterStartResolution{State: WriterStartNone}, tx.Commit()
 	}
@@ -131,16 +145,17 @@ func (s *Store) ReadWriterStart(ctx context.Context, incarnation data.AppIncarna
 	if err != nil {
 		return invalid, err
 	}
-	if operationPlan != intent.PlanID || (state != "starting" && state != "checking") {
+	if appID != string(incarnation) || (state != "starting" && state != "checking") {
 		return invalid, tx.Commit()
 	}
 	p, d, err := loadPlan(ctx, tx, intent.PlanID)
 	if err != nil {
 		return invalid, err
 	}
-	if p.Kind == plan.Conflict || p.DesiredHash != intent.DesiredHash {
+	if p.Kind == plan.Conflict || !digestPattern.MatchString(p.DesiredHash) {
 		return invalid, &IntegrityError{}
 	}
+	intent.DesiredHash = p.DesiredHash
 	schema, err := candidateWriterSchema(ctx, tx, s, incarnation, d)
 	if err != nil {
 		return invalid, err

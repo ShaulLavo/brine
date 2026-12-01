@@ -138,7 +138,7 @@ func (r *udpSQLiteRig) save(t testing.TB) {
 }
 func newSQLiteUDPRig(t testing.TB, directory, mode string) *udpSQLiteRig {
 	t.Helper()
-	db, err := store.OpenContext(t.Context(), directory)
+	db, err := store.OpenReadWrite(t.Context(), directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func runUDPSubprocessBoundary(t *testing.T, mode, step, outcome string) {
 	if err := json.Unmarshal(raw, &checkpoint); err != nil {
 		t.Fatal(err)
 	}
-	db, err := store.OpenContext(t.Context(), directory)
+	db, err := store.OpenReadWrite(t.Context(), directory)
 	if err != nil {
 		t.Fatal(err)
 	}

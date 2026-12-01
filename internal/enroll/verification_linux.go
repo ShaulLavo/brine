@@ -4,12 +4,34 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"syscall"
+
 	"github.com/ShaulLavo/brine/internal/runnerstorage"
 )
 
 type verificationFile struct {
 	path string
 	hash string
+}
+
+func installedBinaryMetadata(info os.FileInfo, wantMode os.FileMode) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 64<<20 || info.Mode().Perm() != wantMode || st.Uid != 0 || st.Nlink != 1 {
+		return errors.New("installed binary must be a root-owned regular executable without links")
+	}
+	return nil
+}
+
+func verifyInstalledBinary(path string, old ownedFile) error {
+	if err := protectedParents(path); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	return installedBinaryMetadata(info, os.FileMode(old.Mode))
 }
 
 func (h *host) verificationFiles(req HostRequest) ([]verificationFile, error) {
@@ -38,12 +60,8 @@ func (h *host) verifyEnrollment(ctx context.Context, req HostRequest) error {
 		return err
 	}
 	for _, file := range files {
-		if err := protectedParents(file.path); err != nil {
+		if err := h.verifyEnrolledFile(file); err != nil {
 			return err
-		}
-		ok, err := h.fileMatches(file.path, file.hash)
-		if err != nil || !ok {
-			return errors.Join(err, fmt.Errorf("original enrollment verification refused: %s", file.path))
 		}
 	}
 	facts, err := h.facts(ctx, req.IdentityKey)
@@ -68,6 +86,23 @@ func (h *host) verifyEnrollment(ctx context.Context, req HostRequest) error {
 		if err != nil || !ok {
 			return errors.Join(err, fmt.Errorf("enrollment asset verification refused: %s", asset.name))
 		}
+	}
+	return nil
+}
+
+func (h *host) verifyEnrolledFile(file verificationFile) error {
+	if file.path == binaryPath {
+		if err := verifyInstalledBinary(file.path, h.r.Files[binaryPath]); err != nil {
+			return errors.Join(err, fmt.Errorf("original enrollment verification refused: %s", file.path))
+		}
+		return nil
+	}
+	if err := protectedParents(file.path); err != nil {
+		return err
+	}
+	ok, err := h.fileMatches(file.path, file.hash)
+	if err != nil || !ok {
+		return errors.Join(err, fmt.Errorf("original enrollment verification refused: %s", file.path))
 	}
 	return nil
 }

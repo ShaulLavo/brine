@@ -42,11 +42,11 @@ func removalObservation(t *testing.T) (*Store, ops.Operation, plan.Plan, ops.Ope
 	if err := s.PrepareUDP(t.Context(), created.ID, create); err != nil {
 		t.Fatal(err)
 	}
+	advanceRemoval(t, s, created.ID)
 	head := udpStoredRelease(t, created, create, in.Desired)
 	if err := s.CommitRelease(t.Context(), create.App, head); err != nil {
 		t.Fatal(err)
 	}
-	advanceRemoval(t, s, created.ID)
 	if err := s.SetOperationState(t.Context(), created.ID, ops.Succeeded); err != nil {
 		t.Fatal(err)
 	}

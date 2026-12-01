@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -71,17 +72,25 @@ func (s *Store) RecordSQLiteRemovalRecovery(ctx context.Context, task string, o 
 	if err = recheckRemovalOriginals(ctx, tx, p, guard); err != nil {
 		return err
 	}
+	attempt, err := readArchiveAttemptByArchive(ctx, tx, p.ArchiveID)
+	if err != nil || attempt.OperationID != o.ID {
+		return errors.Join(ErrConflict, err)
+	}
 	raw, err := json.Marshal(record)
-	if err != nil || len(raw) > 131072 {
+	if err != nil || len(raw) > archive.MaxManifestBytes {
 		return ErrInvalid
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_archive_recovery VALUES(?,?,?,?)", resolving.ID, o.ID, original.ID, raw); err != nil {
+	res, err := tx.ExecContext(ctx, "UPDATE operations SET archive_recovery=? WHERE id=? AND archive_recovery IS NULL", raw, resolving.ID)
+	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(ErrConflict, err)
 	}
 	if err = recheckRemovalOriginals(ctx, tx, p, guard); err != nil {
 		return err
 	}
-	return guard.commit(tx)
+	return guard.commitWrite(ctx, tx)
 }
 
 func currentRemovalRecoveryAuthority(ctx context.Context, q dataQuerier, p archive.Plan, g *SQLiteRemovalGuard, now time.Time) ([]data.RetentionEvidence, error) {
@@ -150,15 +159,11 @@ func validateRemovalRecoveryDatabase(ctx context.Context, q dataQuerier, p archi
 		return ErrConflict
 	}
 	prep, err := readSQLitePreparationCore(ctx, q, ref.PreparationID)
-	if err != nil || prep.point == nil {
+	if err != nil || prep.point == nil || prep.consumer == nil {
 		return errors.Join(ErrConflict, err)
 	}
-	var raw []byte
-	if err = q.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_point_consumers WHERE preparation_id=?", ref.PreparationID).Scan(&raw); err != nil {
-		return err
-	}
-	consumer, err := sqliteprep.DecodeConsumer(raw)
-	if err != nil || consumer.Kind != sqliteprep.ReviewedConsumer || consumer.OperationID != resolving.RecoveryOf || consumer.ReviewedPlanSHA256 != strings.TrimPrefix(p.ID, "sha256:") || consumer.Bounds == nil || *consumer.Bounds != p.Removal.Bounds || !consumer.Admits(prep.intent, *prep.point, prep.intent.Scope, consumer.ClaimedAt) || now.After(consumer.RecoverUntil) || recorded.After(consumer.RecoverUntil) {
+	consumer := *prep.consumer
+	if consumer.Kind != sqliteprep.ReviewedConsumer || consumer.OperationID != resolving.RecoveryOf || consumer.ReviewedPlanSHA256 != strings.TrimPrefix(p.ID, "sha256:") || consumer.Bounds == nil || *consumer.Bounds != p.Removal.Bounds || !consumer.Admits(prep.intent, *prep.point, prep.intent.Scope, consumer.ClaimedAt) || now.After(consumer.RecoverUntil) || recorded.After(consumer.RecoverUntil) {
 		return ErrConflict
 	}
 	if err = checkRemovalPreparedHistory(ctx, q, prep); err != nil {
@@ -177,21 +182,27 @@ func validateRemovalRecoveryDatabase(ctx context.Context, q dataQuerier, p archi
 }
 
 func readSQLiteRemovalRecovery(ctx context.Context, q dataQuerier, task string) (sqliteRemovalRecovery, error) {
-	var record sqliteRemovalRecovery
-	var archiveOp, attempt string
 	var raw []byte
-	err := q.QueryRowContext(ctx, "SELECT archive_operation_id,attempt_operation_id,canonical FROM data_sqlite_archive_recovery WHERE task_operation_id=?", task).Scan(&archiveOp, &attempt, &raw)
+	err := q.QueryRowContext(ctx, "SELECT archive_recovery FROM operations WHERE id=?", task).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && len(raw) == 0 {
+		return sqliteRemovalRecovery{}, ErrNotFound
+	}
 	if err != nil {
-		return record, err
+		return sqliteRemovalRecovery{}, err
 	}
-	if len(raw) > 131072 || json.Unmarshal(raw, &record) != nil || record.TaskOperationID != task || record.ArchiveOperationID != archiveOp || record.AttemptOperationID != attempt {
-		return record, &IntegrityError{}
+	var rec sqliteRemovalRecovery
+	if len(raw) > archive.MaxManifestBytes || json.Unmarshal(raw, &rec) != nil {
+		return sqliteRemovalRecovery{}, &IntegrityError{}
 	}
-	canonical, err := json.Marshal(record)
-	if err != nil || string(canonical) != string(raw) {
-		return record, &IntegrityError{}
+	canonical, err := json.Marshal(rec)
+	if err != nil || !bytes.Equal(raw, canonical) || rec.TaskOperationID != task {
+		return sqliteRemovalRecovery{}, &IntegrityError{}
 	}
-	return record, nil
+	attempt, err := readArchiveAttemptByOperation(ctx, q, rec.ArchiveOperationID)
+	if err != nil || rec.AttemptOperationID != attempt.TaskOperationID || rec.PlanID != attempt.PlanID {
+		return sqliteRemovalRecovery{}, errors.Join(&IntegrityError{}, err)
+	}
+	return rec, nil
 }
 
 func checkSQLiteRemovalRecoveryAtFinish(ctx context.Context, tx *sql.Tx, p archive.Plan, task ops.Operation, o archive.Operation, g *SQLiteRemovalGuard, now time.Time) error {
@@ -207,22 +218,22 @@ func checkSQLiteRemovalRecoveryAtFinish(ctx context.Context, tx *sql.Tx, p archi
 }
 
 func checkRemovalRecoveryDeadline(ctx context.Context, q dataQuerier, p archive.Plan, operation string, now time.Time) error {
-	var at string
-	if err := q.QueryRowContext(ctx, "SELECT created_at FROM data_archive_events WHERE operation_id=? AND sequence=1 AND stage='intent'", operation).Scan(&at); err != nil {
-		return err
+	attempt, err := readArchiveAttemptByOperation(ctx, q, operation)
+	if err != nil {
+		return errors.Join(ErrConflict, err)
 	}
-	claimed, err := time.Parse(time.RFC3339Nano, at)
+	stages, err := readArchiveStages(ctx, q, attempt.TaskOperationID)
+	if err != nil || len(stages) == 0 || stages[0].Sequence != 1 || stages[0].Stage != archive.Intent {
+		return errors.Join(ErrConflict, err)
+	}
+	claimed, err := time.Parse(time.RFC3339Nano, stages[0].CreatedAt)
 	if err != nil || now.After(claimed.Add(time.Duration(p.Removal.Bounds.RecoveryWindowSeconds)*time.Second)) {
 		return ErrConflict
 	}
 	for _, ref := range p.Removal.Points {
-		var raw []byte
-		if err = q.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_point_consumers WHERE preparation_id=?", ref.PreparationID).Scan(&raw); err != nil {
-			return err
-		}
-		c, err := sqliteprep.DecodeConsumer(raw)
-		if err != nil || !c.ClaimedAt.Equal(claimed) || now.After(c.RecoverUntil) {
-			return ErrConflict
+		rec, _, _, err := readSQLitePrepRecord(ctx, q, ref.PreparationID)
+		if err != nil || rec.Consumer == nil || !rec.Consumer.ClaimedAt.Equal(claimed) || now.After(rec.Consumer.RecoverUntil) {
+			return errors.Join(ErrConflict, err)
 		}
 	}
 	return nil
@@ -237,8 +248,8 @@ func checkSQLiteRemovalRecoveryHistory(ctx context.Context, q dataQuerier, p arc
 	if err != nil || task.State != ops.Succeeded || task.Kind != ops.SQLiteRetireResolve || task.RecoveryOf != r.AttemptOperationID || in.Disposition != "continue" {
 		return errors.Join(&IntegrityError{}, err)
 	}
-	var archiveOperation string
-	if err = q.QueryRowContext(ctx, "SELECT archive_operation_id FROM data_sqlite_archive_attempts WHERE task_operation_id=?", r.AttemptOperationID).Scan(&archiveOperation); err != nil || archiveOperation != record.ArchiveOperationID {
+	attempt, err := readArchiveAttemptByOperation(ctx, q, record.ArchiveOperationID)
+	if err != nil || attempt.TaskOperationID != r.AttemptOperationID {
 		return &IntegrityError{}
 	}
 	if err = checkRemovalRecoveryPolicyHistory(ctx, q, p, record.PolicyHash); err != nil {
@@ -249,9 +260,8 @@ func checkSQLiteRemovalRecoveryHistory(ctx context.Context, q dataQuerier, p arc
 
 func checkRemovalRecoveryPolicyHistory(ctx context.Context, q dataQuerier, p archive.Plan, hash string) error {
 	for _, d := range p.Candidate.Databases {
-		var count int
-		err := q.QueryRowContext(ctx, "SELECT count(*) FROM data_admissions WHERE database_id=? AND policy_hash=?", d.Reference().DatabaseID, hash).Scan(&count)
-		if err != nil || count == 0 {
+		stored, err := readSQLitePolicy(ctx, q, d.Reference().DatabaseID)
+		if err != nil || "sha256:"+stored != hash {
 			return errors.Join(&IntegrityError{}, err)
 		}
 	}

@@ -61,3 +61,26 @@ func admissionJitter() time.Duration {
 	_, _ = rand.Read(b[:])
 	return time.Duration(10+int(b[0])%41) * time.Millisecond
 }
+
+func (s *Store) withWrite(ctx context.Context, apply func(*sql.Tx) error) error {
+	if s.readOnly {
+		return ErrInvalid
+	}
+	tx, cancel, err := s.beginWrite(ctx)
+	defer cancel()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var changes int64
+	if err := tx.QueryRowContext(ctx, "SELECT total_changes()").Scan(&changes); err != nil {
+		return err
+	}
+	if err := apply(tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE target SET store_revision=store_revision+1 WHERE singleton=1 AND total_changes()<>?", changes); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

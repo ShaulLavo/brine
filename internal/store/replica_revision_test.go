@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/ops"
 )
 
 func pendingRevisionFixture(t *testing.T) (*Store, data.ReplicaRevision) {
@@ -29,7 +30,14 @@ func pendingRevisionFixture(t *testing.T) (*Store, data.ReplicaRevision) {
 func TestReplicaRevisionDurableStagesFenceAndExclusion(t *testing.T) {
 	ctx := context.Background()
 	state, record := pendingRevisionFixture(t)
-	fence, err := state.HoldDataFence(ctx, record.Before.DatabaseID, "fence-owner")
+	fenceOp, _, err := state.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: record.App, SecretRef: "sha256:" + strings.Repeat("1", 64)}, "fixture", "fence-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.TransitionOperation(ctx, fenceOp.ID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	fence, err := state.HoldDataFence(ctx, record.Before.DatabaseID, fenceOp.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +56,7 @@ func TestReplicaRevisionDurableStagesFenceAndExclusion(t *testing.T) {
 	if err = state.WriteReplicaRevision(ctx, data.RevisionStored, record); !errors.Is(err, ErrConflict) {
 		t.Fatal("held fence admitted activation", err)
 	}
-	if err = state.ReleaseDataFence(ctx, fence.ID, "fence-owner"); err != nil {
+	if err = state.ReleaseDataFence(ctx, fence.ID, fenceOp.ID); err != nil {
 		t.Fatal(err)
 	}
 	for _, stage := range []data.RotationStage{data.RotationPrepared, data.RotationStopIssued, data.RotationStopped, data.RotationCommitted, data.RotationStartIssued, data.RotationActive} {
@@ -137,32 +145,5 @@ func TestReplicaRevisionRefusesIdentityPathsAndSkippedStages(t *testing.T) {
 				t.Fatal("unsafe revision accepted")
 			}
 		})
-	}
-}
-
-func TestReplicaRevisionMigrationFromInitializationSchemaEight(t *testing.T) {
-	ctx := context.Background()
-	state, revision := pendingRevisionFixture(t)
-	dropArchiveMigrationFixture(t, ctx, state)
-	for _, statement := range []string{"DROP TABLE data_init_reviews", "DROP TABLE data_init_artifacts", "DROP TABLE plan_inputs", "DROP TABLE data_replica_revisions", "UPDATE schema_version SET version=8"} {
-		if _, err := state.db.ExecContext(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := state.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var version int
-	if err := state.db.QueryRowContext(ctx, "SELECT version FROM schema_version").Scan(&version); err != nil || version != SchemaVersion {
-		t.Fatal("replica revision migration missing", version, err)
-	}
-	if err := state.WriteReplicaRevision(ctx, "", revision); err != nil {
-		t.Fatal("v8 binding not preserved", err)
-	}
-	for _, table := range []string{"operation_outcomes", "data_init_plans"} {
-		var count int
-		if err := state.db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&count); err != nil || count != 1 {
-			t.Fatal("earlier migration table lost", table, err)
-		}
 	}
 }

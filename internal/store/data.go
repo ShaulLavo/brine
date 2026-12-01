@@ -10,10 +10,10 @@ import (
 	"errors"
 	"path"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/ops"
 )
 
 type DataReservation struct {
@@ -68,51 +68,57 @@ func (s *Store) ReserveDatabase(ctx context.Context, req DataReservation) (Reser
 	if req.Proposed != nil && !req.Proposed.Valid(req.Database, req.Destination) {
 		return ReservedDatabase{}, ErrInvalid
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
+	var reserved ReservedDatabase
+	err := s.withWrite(ctx, func(tx *sql.Tx) error {
+		var err error
+		reserved, err = reserveDatabaseTx(ctx, tx, req)
+		return err
+	})
 	if err != nil {
 		return ReservedDatabase{}, err
 	}
-	defer tx.Rollback()
-	var incarnation string
-	err = tx.QueryRowContext(ctx, "SELECT incarnation_id FROM data_active_incarnations WHERE app=?", req.App).Scan(&incarnation)
-	if errors.Is(err, sql.ErrNoRows) {
-		if req.Proposed != nil {
-			incarnation = string(req.Proposed.Database.IncarnationID)
-			err = nil
-		} else {
-			incarnation, err = data.NewID()
-		}
-		if err == nil {
-			_, err = tx.ExecContext(ctx, "INSERT INTO data_incarnations VALUES(?,?)", incarnation, req.App)
-			if err == nil {
-				_, err = tx.ExecContext(ctx, "INSERT INTO data_active_incarnations VALUES(?,?)", req.App, incarnation)
-			}
-		}
+	return reserved, nil
+}
+
+func ensureActiveApp(ctx context.Context, tx *sql.Tx, app string, preferred data.AppIncarnationID) (data.AppIncarnationID, error) {
+	if !validAppName(app) || preferred != "" && !data.ValidID(string(preferred)) {
+		return "", ErrInvalid
 	}
-	if err != nil {
-		return ReservedDatabase{}, err
-	}
-	if req.Proposed != nil && incarnation != string(req.Proposed.Database.IncarnationID) {
-		return ReservedDatabase{}, ErrConflict
-	}
-	var dbRaw, replicaRaw []byte
-	err = tx.QueryRowContext(ctx, "SELECT d.canonical,b.canonical FROM data_databases d JOIN data_replica_bindings b ON b.database_id=d.id WHERE d.incarnation_id=? AND d.name=?", incarnation, req.Database.Name).Scan(&dbRaw, &replicaRaw)
+	var id data.AppIncarnationID
+	err := tx.QueryRowContext(ctx, "SELECT id FROM apps WHERE name=? AND retired_at IS NULL", app).Scan(&id)
 	if err == nil {
-		var existing ReservedDatabase
-		if json.Unmarshal(dbRaw, &existing.Database) != nil || json.Unmarshal(replicaRaw, &existing.Replica) != nil {
-			return ReservedDatabase{}, &IntegrityError{}
+		if !data.ValidID(string(id)) || preferred != "" && preferred != id {
+			return "", ErrConflict
 		}
-		if existing.Database.Root != req.Database.PersistentRoot || existing.Database.MountPath != req.Database.MountPath || existing.Database.Filename != req.Database.Filename || existing.Replica.Destination != req.Destination {
-			return ReservedDatabase{}, ErrConflict
+		return id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if preferred == "" {
+		generated, err := data.NewID()
+		if err != nil {
+			return "", err
 		}
-		if req.Proposed != nil && (req.Proposed.Database != existing.Database || req.Proposed.Replica != existing.Replica) {
-			return ReservedDatabase{}, ErrConflict
-		}
-		if err = recordDataAdmission(ctx, tx, existing.Database.DatabaseID, req.PolicyHash); err != nil {
-			return ReservedDatabase{}, err
-		}
-		return existing, tx.Commit()
+		preferred = data.AppIncarnationID(generated)
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO apps(id,name) VALUES(?,?)", preferred, app)
+	return preferred, err
+}
+
+func reserveDatabaseTx(ctx context.Context, tx *sql.Tx, req DataReservation) (ReservedDatabase, error) {
+	var preferred data.AppIncarnationID
+	if req.Proposed != nil {
+		preferred = req.Proposed.Database.IncarnationID
+	}
+	incarnation, err := ensureActiveApp(ctx, tx, req.App, preferred)
+	if err != nil {
+		return ReservedDatabase{}, err
+	}
+	var id data.DatabaseID
+	err = tx.QueryRowContext(ctx, "SELECT id FROM databases WHERE app_id=? AND name=?", incarnation, req.Database.Name).Scan(&id)
+	if err == nil {
+		return reconcileReservation(ctx, tx, id, req)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return ReservedDatabase{}, err
@@ -121,41 +127,56 @@ func (s *Store) ReserveDatabase(ctx context.Context, req DataReservation) (Reser
 	if req.Proposed != nil {
 		proposal = *req.Proposed
 	} else {
-		proposal, err = data.NewAllocationProposal(req.Database, req.Destination, data.AppIncarnationID(incarnation))
+		proposal, err = data.NewAllocationProposal(req.Database, req.Destination, incarnation)
 		if err != nil {
 			return ReservedDatabase{}, err
 		}
 	}
-	reserved := ReservedDatabase{Database: proposal.Database, Replica: proposal.Replica}
-	database, binding, epoch := string(reserved.Database.DatabaseID), string(reserved.Replica.BindingID), string(reserved.Replica.EpochID)
-	relative, prefix := reserved.Database.RelativeDirectory, reserved.Replica.RemotePrefix
-	if err = checkDestinationOwner(ctx, tx, req.Destination.Endpoint, req.Destination.Bucket, prefix, reserved.Replica.BindingID); err != nil {
-		return ReservedDatabase{}, err
-	}
-	dbRaw, err = json.Marshal(reserved.Database)
+	return insertDatabase(ctx, tx, req.PolicyHash, proposal)
+}
+
+func reconcileReservation(ctx context.Context, tx *sql.Tx, id data.DatabaseID, req DataReservation) (ReservedDatabase, error) {
+	record, err := readSQLiteDatabase(ctx, tx, id)
 	if err != nil {
 		return ReservedDatabase{}, err
 	}
-	replicaRaw, err = json.Marshal(reserved.Replica)
+	db, replica := record.database, record.replica
+	if db.Root != req.Database.PersistentRoot || db.MountPath != req.Database.MountPath || db.Filename != req.Database.Filename || replica.Destination != req.Destination {
+		return ReservedDatabase{}, ErrConflict
+	}
+	if req.Proposed != nil && (req.Proposed.Database != db || req.Proposed.Replica != replica) {
+		return ReservedDatabase{}, ErrConflict
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE databases SET policy_hash=? WHERE id=? AND policy_hash<>?", req.PolicyHash, id, req.PolicyHash); err != nil {
+		return ReservedDatabase{}, err
+	}
+	return ReservedDatabase{Database: db, Replica: replica}, nil
+}
+
+func insertDatabase(ctx context.Context, tx *sql.Tx, policyHash string, p data.AllocationProposal) (ReservedDatabase, error) {
+	db, replica := p.Database, p.Replica
+	destination := replica.Destination
+	reserved := ReservedDatabase{Database: db, Replica: replica}
+	if err := checkDestinationOwner(ctx, tx, destination.Endpoint, destination.Bucket, replica.RemotePrefix, replica.BindingID); err != nil {
+		return ReservedDatabase{}, err
+	}
+	dbBody, err := json.Marshal(db)
 	if err != nil {
 		return ReservedDatabase{}, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_databases VALUES(?,?,?,?,?,?)", database, incarnation, req.Database.Name, req.Database.PersistentRoot, relative, dbRaw); err != nil {
+	replicaBody, err := json.Marshal(replica)
+	if err != nil {
 		return ReservedDatabase{}, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_engine_kinds VALUES(?,'sqlite')", database); err != nil {
+	definitions, err := json.Marshal(map[string]string{data.EmptyMarker: data.EmptyCatalogSHA256})
+	if err != nil {
 		return ReservedDatabase{}, err
 	}
-	if err = registerSchema(ctx, tx, data.DatabaseID(database), data.EmptyMarker, data.EmptyCatalogSHA256); err != nil {
-		return ReservedDatabase{}, err
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_replica_bindings VALUES(?,?,?,?,?,?,?)", binding, database, epoch, req.Destination.Endpoint, req.Destination.Bucket, prefix, replicaRaw); err != nil {
-		return ReservedDatabase{}, err
-	}
-	if err = recordDataAdmission(ctx, tx, reserved.Database.DatabaseID, req.PolicyHash); err != nil {
-		return ReservedDatabase{}, err
-	}
-	return reserved, tx.Commit()
+	_, err = tx.ExecContext(ctx, `INSERT INTO databases
+        (id,app_id,name,policy_hash,binding_id,epoch_id,endpoint,bucket,prefix,binding,replica,definitions)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, db.DatabaseID, db.IncarnationID, db.Name, policyHash, replica.BindingID,
+		replica.EpochID, destination.Endpoint, destination.Bucket, replica.RemotePrefix, dbBody, replicaBody, definitions)
+	return reserved, err
 }
 
 type dataQuerier interface {
@@ -164,25 +185,16 @@ type dataQuerier interface {
 }
 
 func checkDestinationOwner(ctx context.Context, q dataQuerier, endpoint, bucket, prefix string, owner data.ReplicaBindingID) error {
-	rows, err := q.QueryContext(ctx, "SELECT id,prefix FROM data_replica_bindings WHERE endpoint=? AND bucket=?", endpoint, bucket)
+	var conflict bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM databases
+        WHERE endpoint=? AND bucket=? AND binding_id<>?
+          AND (substr(?,1,length(prefix))=prefix OR substr(prefix,1,length(?))=?))`,
+		endpoint, bucket, owner, prefix, prefix, prefix).Scan(&conflict)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, existing string
-		if err = rows.Scan(&id, &existing); err != nil {
-			return err
-		}
-		if id != string(owner) && (prefix == existing || strings.HasPrefix(prefix, existing) || strings.HasPrefix(existing, prefix)) {
-			return ErrConflict
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	if err = rows.Close(); err != nil {
-		return err
+	if conflict {
+		return ErrConflict
 	}
 	return nil
 }
@@ -192,63 +204,84 @@ func (s *Store) CheckReplicaDestinationOwner(ctx context.Context, endpoint, buck
 	}
 	return checkDestinationOwner(ctx, s.db, endpoint, bucket, prefix, owner)
 }
-func readReplicaPermit(ctx context.Context, q dataQuerier, id data.DatabaseID) (ReplicaPermit, error) {
-	var p ReplicaPermit
-	var engine data.EngineKind
-	if err := q.QueryRowContext(ctx, "SELECT COALESCE(k.engine,'') FROM data_databases d LEFT JOIN data_engine_kinds k ON k.database_id=d.id WHERE d.id=?", id).Scan(&engine); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return p, ErrNotFound
-		}
-		return p, err
-	}
-	if engine != data.EngineSQLite {
-		return p, &IntegrityError{}
-	}
-	var dbRaw, raw []byte
-	err := q.QueryRowContext(ctx, "SELECT d.canonical,COALESCE((SELECT c.canonical FROM data_replica_commits c WHERE c.binding_id=b.id ORDER BY c.version DESC LIMIT 1),b.canonical) FROM data_databases d JOIN data_replica_bindings b ON b.database_id=d.id WHERE d.id=?", id).Scan(&dbRaw, &raw)
+
+type sqliteDatabaseRecord struct {
+	app        string
+	archive    data.ArchiveID
+	retired    bool
+	database   data.SQLiteDatabaseBinding
+	replica    data.ReplicaBinding
+	fence      *data.QuiescenceFence
+	policyHash string
+}
+
+func readSQLiteDatabase(ctx context.Context, q dataQuerier, id data.DatabaseID) (sqliteDatabaseRecord, error) {
+	var record sqliteDatabaseRecord
+	var body, replica []byte
+	var incarnation data.AppIncarnationID
+	var name data.DatabaseName
+	var binding data.ReplicaBindingID
+	var epoch data.ReplicaEpochID
+	var endpoint, bucket, prefix string
+	var fenceID, fenceOwner sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT a.name,a.id,a.retired_at IS NOT NULL,COALESCE(a.archive_id,''),
+        d.name,d.binding_id,d.epoch_id,d.endpoint,d.bucket,d.prefix,
+        d.binding,d.replica,d.fence_id,d.fence_owner,d.policy_hash
+        FROM databases d JOIN apps a ON a.id=d.app_id WHERE d.id=?`, id).
+		Scan(&record.app, &incarnation, &record.retired, &record.archive, &name, &binding, &epoch, &endpoint, &bucket, &prefix,
+			&body, &replica, &fenceID, &fenceOwner, &record.policyHash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return p, ErrNotFound
+		return record, ErrNotFound
 	}
 	if err != nil {
-		return p, err
+		return record, err
 	}
-	if json.Unmarshal(dbRaw, &p.Database) != nil || json.Unmarshal(raw, &p.Replica) != nil || p.Database.DatabaseID != id || p.Replica.DatabaseID != id || p.Database.ReplicaBindingID != p.Replica.BindingID {
-		return p, &IntegrityError{}
+	if !decodePointRecord(body, &record.database) || !decodePointRecord(replica, &record.replica) {
+		return record, &IntegrityError{}
 	}
-	rows, err := q.QueryContext(ctx, "SELECT id,incarnation_id,database_id,operation_id,state FROM data_fences WHERE database_id=? ORDER BY id", id)
+	d, r := record.database, record.replica
+	if d.DatabaseID != id || d.IncarnationID != incarnation || d.Name != name || d.ReplicaBindingID != binding || r.DatabaseID != id || r.BindingID != binding || r.EpochID != epoch || r.RemotePrefix != prefix || r.Destination.Endpoint != endpoint || r.Destination.Bucket != bucket || !digestPattern.MatchString(record.policyHash) {
+		return record, &IntegrityError{}
+	}
+	relative, err := data.RelativeDirectory(incarnation, id)
+	if err != nil || relative != d.RelativeDirectory {
+		return record, &IntegrityError{}
+	}
+	wantPrefix, err := data.RemotePrefix(r.Destination.BasePrefix, incarnation, id, epoch)
+	if err != nil || wantPrefix != prefix {
+		return record, &IntegrityError{}
+	}
+	if fenceID.Valid != fenceOwner.Valid || fenceID.Valid && (!data.ValidID(fenceID.String) || fenceOwner.String == "") {
+		return record, &IntegrityError{}
+	}
+	if fenceID.Valid {
+		record.fence = &data.QuiescenceFence{ID: data.FenceID(fenceID.String), OperationID: fenceOwner.String,
+			DatabaseID: id, IncarnationID: incarnation, State: data.FenceHeld}
+	}
+	return record, nil
+}
+
+func (record sqliteDatabaseRecord) permit() ReplicaPermit {
+	d, r := record.database, record.replica
+	permit := ReplicaPermit{
+		Database: d, Replica: r, DBPath: path.Join(string(d.Root), d.RelativeDirectory, string(d.Filename)),
+		SocketPath: r.SocketFile, ConfigPath: r.ConfigFile, CredentialPath: r.CredentialFile, LifetimeLockPath: r.LifetimeLockFile,
+		FenceState: "unfenced", Fences: []data.QuiescenceFence{}, DestinationOwnership: "local",
+		SourceSettled: r.Committed && !record.retired,
+	}
+	if record.fence != nil {
+		permit.FenceState = "held"
+		permit.Fences = append(permit.Fences, *record.fence)
+	}
+	return permit
+}
+
+func readReplicaPermit(ctx context.Context, q dataQuerier, id data.DatabaseID) (ReplicaPermit, error) {
+	record, err := readSQLiteDatabase(ctx, q, id)
 	if err != nil {
-		return p, err
+		return ReplicaPermit{}, err
 	}
-	defer rows.Close()
-	p.Fences = []data.QuiescenceFence{}
-	for rows.Next() {
-		var f data.QuiescenceFence
-		if err = rows.Scan(&f.ID, &f.IncarnationID, &f.DatabaseID, &f.OperationID, &f.State); err != nil {
-			return p, err
-		}
-		p.Fences = append(p.Fences, f)
-	}
-	if err = rows.Err(); err != nil {
-		return p, err
-	}
-	p.DBPath = path.Join(string(p.Database.Root), p.Database.RelativeDirectory, string(p.Database.Filename))
-	p.SocketPath = p.Replica.SocketFile
-	p.ConfigPath = p.Replica.ConfigFile
-	p.CredentialPath = p.Replica.CredentialFile
-	p.LifetimeLockPath = p.Replica.LifetimeLockFile
-	p.FenceState = "unfenced"
-	for _, f := range p.Fences {
-		if f.State == data.FenceHeld {
-			p.FenceState = "held"
-			break
-		}
-		p.FenceState = "released"
-	}
-	p.DestinationOwnership = "local"
-	// A committed binding is the only settled source state until live restore
-	// introduces a separately journaled replacement transition.
-	p.SourceSettled = p.Replica.Committed
-	return p, nil
+	return record.permit(), nil
 }
 
 // ReadReplicaPermit reads one consistent snapshot without taking the host lock.
@@ -283,117 +316,103 @@ func (s *Store) CommitReplicaBinding(ctx context.Context, b data.ReplicaBinding)
 	if b.ConfigFile != path.Join(expectedDir, "configs", b.ConfigSHA256+".yml") || b.SocketFile != path.Join(expectedDir, "control.sock") || b.LifetimeLockFile != path.Join(s.dir, "replica-locks", string(b.BindingID)+".lock") || b.CredentialFile != path.Join(s.dir, "credentials", "s3", b.Destination.CredentialRef, "v"+strconv.FormatUint(b.CredentialVersion, 10)+".env") {
 		return ErrInvalid
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
+	b.Committed = true
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		return commitReplicaBinding(ctx, tx, b)
+	})
+}
+
+func commitReplicaBinding(ctx context.Context, tx *sql.Tx, binding data.ReplicaBinding) error {
+	record, err := readSQLiteDatabase(ctx, tx, binding.DatabaseID)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	p, err := readReplicaPermit(ctx, tx, b.DatabaseID)
-	if err != nil {
-		return err
-	}
-	original := p.Replica
-	if original.BindingID != b.BindingID || original.DatabaseID != b.DatabaseID || original.EpochID != b.EpochID || original.RemotePrefix != b.RemotePrefix || original.Destination != b.Destination {
+	original := record.replica
+	if record.retired || record.fence != nil || original.BindingID != binding.BindingID || original.EpochID != binding.EpochID || original.RemotePrefix != binding.RemotePrefix || original.Destination != binding.Destination {
 		return ErrConflict
 	}
-	for _, f := range p.Fences {
-		if f.State == data.FenceHeld {
-			return ErrConflict
-		}
+	if original == binding {
+		return nil
 	}
-	b.Committed = true
-	raw, err := json.Marshal(b)
+	body, err := json.Marshal(binding)
 	if err != nil {
 		return err
 	}
-	previous, err := json.Marshal(original)
-	if err != nil {
-		return err
-	}
-	if bytes.Equal(raw, previous) {
-		return tx.Commit()
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_replica_commits SELECT ?,COALESCE(MAX(version),0)+1,? FROM data_replica_commits WHERE binding_id=?", b.BindingID, raw, b.BindingID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = tx.ExecContext(ctx, "UPDATE databases SET replica=?,credential_version=? WHERE id=?",
+		body, binding.CredentialVersion, binding.DatabaseID)
+	return err
 }
+
 func (s *Store) HoldDataFence(ctx context.Context, id data.DatabaseID, operation string) (data.QuiescenceFence, error) {
 	if operation == "" || len(operation) > 128 {
 		return data.QuiescenceFence{}, ErrInvalid
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
+	var fence data.QuiescenceFence
+	err := s.withWrite(ctx, func(tx *sql.Tx) error {
+		var err error
+		fence, err = holdDataFenceTx(ctx, tx, id, operation)
+		return err
+	})
 	if err != nil {
 		return data.QuiescenceFence{}, err
 	}
-	defer tx.Rollback()
-	fence, err := s.holdDataFenceTx(ctx, tx, id, operation)
-	if err != nil {
-		return data.QuiescenceFence{}, err
-	}
-	return fence, tx.Commit()
+	return fence, nil
 }
 
-func (s *Store) holdDataFenceTx(ctx context.Context, tx *sql.Tx, id data.DatabaseID, operation string) (data.QuiescenceFence, error) {
-	permit, err := readReplicaPermit(ctx, tx, id)
-	incarnation := permit.Database.IncarnationID
+func holdDataFenceTx(ctx context.Context, tx *sql.Tx, id data.DatabaseID, operation string) (data.QuiescenceFence, error) {
+	record, err := readSQLiteDatabase(ctx, tx, id)
 	if err != nil {
 		return data.QuiescenceFence{}, err
 	}
-	var existing data.QuiescenceFence
-	err = tx.QueryRowContext(ctx, "SELECT id,incarnation_id,database_id,operation_id,state FROM data_fences WHERE database_id=? AND state='held'", id).Scan(&existing.ID, &existing.IncarnationID, &existing.DatabaseID, &existing.OperationID, &existing.State)
-	if err == nil {
-		if existing.OperationID != operation {
-			return existing, ErrConflict
+	if record.retired {
+		return data.QuiescenceFence{}, ErrConflict
+	}
+	if record.fence != nil {
+		if record.fence.OperationID != operation {
+			return data.QuiescenceFence{}, ErrConflict
 		}
-		return existing, nil
+		return *record.fence, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return data.QuiescenceFence{}, err
-	}
-	newID, err := data.NewID()
+	rawID, err := data.NewID()
 	if err != nil {
 		return data.QuiescenceFence{}, err
 	}
-	f := data.QuiescenceFence{ID: data.FenceID(newID), DatabaseID: id, IncarnationID: incarnation, OperationID: operation, State: data.FenceHeld}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_fences VALUES(?,?,?,?,?)", f.ID, f.DatabaseID, f.IncarnationID, f.OperationID, f.State); err != nil {
-		return f, err
+	f := data.QuiescenceFence{ID: data.FenceID(rawID), DatabaseID: id, IncarnationID: record.database.IncarnationID, OperationID: operation, State: data.FenceHeld}
+	result, err := tx.ExecContext(ctx, `UPDATE databases SET fence_id=?,fence_owner=?
+        WHERE id=? AND fence_id IS NULL AND pending_replica_change IS NULL
+          AND EXISTS (SELECT 1 FROM operations WHERE id=? AND app_id=? AND state=?)`,
+		f.ID, operation, id, operation, f.IncarnationID, ops.Preflight)
+	if err != nil {
+		return data.QuiescenceFence{}, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return data.QuiescenceFence{}, err
+	}
+	if n != 1 {
+		return data.QuiescenceFence{}, ErrConflict
 	}
 	return f, nil
 }
 
-// ReleaseDataFence must follow fresh schema/quiescence checks by the operation
-// owner. Reconciliation must not call it merely because an upload exists.
 func (s *Store) ReleaseDataFence(ctx context.Context, id data.FenceID, operation string) error {
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	// Unconsumed SQLite preparations and active consumers protect their fence;
-	// only an exact consumer completion releases it, never this generic path.
-	var prepared int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_sqlite_preparations WHERE fence_id=?", id).Scan(&prepared); err != nil {
-		return err
-	}
-	if prepared != 0 {
-		return ErrConflict
-	}
-	result, err := tx.ExecContext(ctx, "UPDATE data_fences SET state='released' WHERE id=? AND operation_id=? AND state='held'", id, operation)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return ErrConflict
-	}
-	return tx.Commit()
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE databases SET fence_id=NULL,fence_owner=NULL
+            WHERE fence_id=? AND fence_owner=? AND EXISTS
+              (SELECT 1 FROM operations WHERE id=? AND kind NOT IN (?, ?, ?))`,
+			id, operation, operation, ops.SQLitePrepare, ops.SQLiteRetire, ops.SQLiteRetireResolve)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrConflict
+		}
+		return nil
+	})
 }
 
 type CredentialScope struct {
@@ -412,25 +431,20 @@ func (s *Store) ReadCredentialScopes(ctx context.Context, app string) ([]Credent
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, "SELECT d.id,(SELECT a.policy_hash FROM data_admissions a WHERE a.database_id=d.id ORDER BY a.version DESC LIMIT 1) FROM data_databases d JOIN data_incarnations i ON i.id=d.incarnation_id JOIN data_active_incarnations active ON active.incarnation_id=i.id WHERE active.app=? ORDER BY d.name", app)
+	scopes, err := readCredentialScopes(ctx, tx, app)
 	if err != nil {
 		return nil, err
 	}
-	type identity struct {
-		id   data.DatabaseID
-		hash string
+	return scopes, tx.Commit()
+}
+
+func readCredentialScopes(ctx context.Context, tx *sql.Tx, app string) ([]CredentialScope, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT d.id FROM databases d JOIN apps a ON a.id=d.app_id
+        WHERE a.name=? AND a.retired_at IS NULL ORDER BY d.name`, app)
+	if err != nil {
+		return nil, err
 	}
-	ids := []identity{}
-	for rows.Next() {
-		var i identity
-		if err = rows.Scan(&i.id, &i.hash); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, i)
-	}
-	err = rows.Err()
-	rows.Close()
+	ids, err := scanDatabaseIDs(rows)
 	if err != nil {
 		return nil, err
 	}
@@ -438,20 +452,27 @@ func (s *Store) ReadCredentialScopes(ctx context.Context, app string) ([]Credent
 		return nil, ErrNotFound
 	}
 	scopes := make([]CredentialScope, 0, len(ids))
-	for _, i := range ids {
-		p, err := readReplicaPermit(ctx, tx, i.id)
+	for _, id := range ids {
+		record, err := readSQLiteDatabase(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
-		scope := CredentialScope{App: app, PolicyHash: i.hash, Database: p.Database, Replica: p.Replica}
-		for _, f := range p.Fences {
-			if f.State == data.FenceHeld {
-				scope.FenceHeld = true
-			}
-		}
-		scopes = append(scopes, scope)
+		scopes = append(scopes, CredentialScope{App: app, PolicyHash: record.policyHash, Database: record.database, Replica: record.replica, FenceHeld: record.fence != nil})
 	}
-	return scopes, tx.Commit()
+	return scopes, nil
+}
+
+func scanDatabaseIDs(rows *sql.Rows) ([]data.DatabaseID, error) {
+	defer func() { _ = rows.Close() }()
+	var ids []data.DatabaseID
+	for rows.Next() {
+		var id data.DatabaseID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, errors.Join(rows.Err(), rows.Close())
 }
 
 // CredentialRecord is deliberately incapable of carrying credential values.
@@ -480,53 +501,77 @@ func (s *Store) SaveCredentialRecord(ctx context.Context, r CredentialRecord) er
 	if r.Requester == "" || len(r.Requester) > 256 || !data.ValidID(r.ID) || !data.ValidID(string(r.BindingID)) || !data.ValidID(string(r.EpochID)) || (r.Kind != "plan" && r.Kind != "receipt") || r.PlanID == "" || !digestPattern.MatchString(r.PolicyHash) || !digestPattern.MatchString(r.PlanHash) || !digestPattern.MatchString(r.TargetHash) || (r.Kind == "receipt" && (r.Version == 0 || r.ReceivedAt.IsZero())) {
 		return ErrInvalid
 	}
-	var database data.DatabaseID
-	if err := s.db.QueryRowContext(ctx, "SELECT database_id FROM data_replica_bindings WHERE id=?", r.BindingID).Scan(&database); err != nil {
+	body, err := json.Marshal(r)
+	if err != nil || len(body) > 8192 {
+		return ErrInvalid
+	}
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		return saveCredentialRecordTx(ctx, tx, r, body)
+	})
+}
+
+func saveCredentialRecordTx(ctx context.Context, tx *sql.Tx, record CredentialRecord, body []byte) error {
+	var id data.DatabaseID
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM databases WHERE binding_id=?", record.BindingID).Scan(&id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		return err
 	}
-	p, err := s.ReadReplicaPermit(ctx, database)
+	database, err := readSQLiteDatabase(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	var app string
-	if err = s.db.QueryRowContext(ctx, "SELECT app FROM data_incarnations WHERE id=?", p.Database.IncarnationID).Scan(&app); err != nil {
-		return err
-	}
-	if r.App != app || r.CredentialRef != p.Replica.Destination.CredentialRef || p.Replica.EpochID != r.EpochID || p.Replica.Destination.Reference != r.Destination {
+	replica := database.replica
+	if database.retired || record.App != database.app || record.CredentialRef != replica.Destination.CredentialRef || record.EpochID != replica.EpochID || record.Destination != replica.Destination.Reference {
 		return ErrConflict
 	}
-	raw, err := json.Marshal(r)
+	if record.Kind == "plan" {
+		_, err = tx.ExecContext(ctx, `INSERT INTO plans(id,app,app_id,database_id,kind,canonical,content_hash)
+            VALUES(?,?,?,?,'active_credentials',?,?) ON CONFLICT(id) DO NOTHING`,
+			record.ID, record.App, database.database.IncarnationID, id, body, digest(body))
+	} else {
+		_, err = tx.ExecContext(ctx, `INSERT INTO secrets(id,app_id,database_id,kind,name,version,artifact)
+            VALUES(?,?,?,'active_credential',?,?,?) ON CONFLICT DO NOTHING`, record.ID, database.database.IncarnationID,
+			id, record.CredentialRef, record.Version, body)
+	}
 	if err != nil {
 		return err
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
+	stored, err := readCredentialRecord(ctx, tx, record.ID)
+	if errors.Is(err, ErrNotFound) {
+		return ErrConflict
+	}
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_credential_records VALUES(?,?,?,?)", r.ID, r.BindingID, r.Kind, raw); err != nil {
-		return err
+	storedBody, err := json.Marshal(stored)
+	if err != nil || !bytes.Equal(body, storedBody) {
+		return ErrConflict
 	}
-	return tx.Commit()
+	return nil
 }
+
 func (s *Store) LoadCredentialRecord(ctx context.Context, id string) (CredentialRecord, error) {
-	var r CredentialRecord
-	var raw []byte
-	err := s.db.QueryRowContext(ctx, "SELECT canonical FROM data_credential_records WHERE id=?", id).Scan(&raw)
+	return readCredentialRecord(ctx, s.db, id)
+}
+
+func readCredentialRecord(ctx context.Context, q catalogQuery, id string) (CredentialRecord, error) {
+	var body []byte
+	var hash sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT canonical,content_hash FROM plans WHERE kind='active_credentials' AND id=?
+        UNION ALL SELECT artifact,NULL FROM secrets WHERE kind='active_credential' AND id=? LIMIT 1`, id, id).Scan(&body, &hash)
+	var record CredentialRecord
 	if errors.Is(err, sql.ErrNoRows) {
-		return r, ErrNotFound
+		return record, ErrNotFound
 	}
 	if err != nil {
-		return r, err
+		return record, err
 	}
-	if json.Unmarshal(raw, &r) != nil || r.ID != id {
-		return r, &IntegrityError{}
+	if len(body) > 8192 || !decodePointRecord(body, &record) || record.ID != id || hash.Valid && (record.Kind != "plan" || digest(body) != hash.String) || !hash.Valid && record.Kind != "receipt" {
+		return record, &IntegrityError{}
 	}
-	return r, nil
+	return record, nil
 }
 func (r ReservedDatabase) Mount() data.Mount {
 	return data.Mount{Database: r.Database, HostPath: path.Join(string(r.Database.Root), r.Database.RelativeDirectory), ContainerPath: r.Database.MountPath, BindingID: r.Replica.BindingID}
@@ -535,7 +580,7 @@ func (r ReservedDatabase) Mount() data.Mount {
 // ReadReplicaPermitByBinding projects the same read-only snapshot for unit gates.
 func (s *Store) ReadReplicaPermitByBinding(ctx context.Context, id data.ReplicaBindingID) (ReplicaPermit, error) {
 	var database data.DatabaseID
-	err := s.db.QueryRowContext(ctx, "SELECT database_id FROM data_replica_bindings WHERE id=?", id).Scan(&database)
+	err := s.db.QueryRowContext(ctx, "SELECT id FROM databases WHERE binding_id=?", id).Scan(&database)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReplicaPermit{}, ErrNotFound
 	}
@@ -553,7 +598,7 @@ func (s *Store) ReadWriterPermits(ctx context.Context, id data.AppIncarnationID)
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, "SELECT id FROM data_databases WHERE incarnation_id=? ORDER BY name", id)
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM databases WHERE app_id=? ORDER BY name", id)
 	if err != nil {
 		return nil, err
 	}
@@ -624,19 +669,6 @@ func (s *Store) validateReplicaPermit(ctx context.Context, q dataQuerier, p Repl
 	return nil
 }
 
-func recordDataAdmission(ctx context.Context, tx *sql.Tx, id data.DatabaseID, policyHash string) error {
-	var previous string
-	err := tx.QueryRowContext(ctx, "SELECT policy_hash FROM data_admissions WHERE database_id=? ORDER BY version DESC LIMIT 1", id).Scan(&previous)
-	if err == nil && previous == policyHash {
-		return nil
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO data_admissions SELECT ?,COALESCE(MAX(version),0)+1,? FROM data_admissions WHERE database_id=?", id, policyHash, id)
-	return err
-}
-
 // ExistingDatabase reads an approved reservation without allocating identities,
 // recording admission, or changing the active incarnation.
 func (s *Store) ExistingDatabase(ctx context.Context, req DataReservation) (ReservedDatabase, error) {
@@ -644,7 +676,7 @@ func (s *Store) ExistingDatabase(ctx context.Context, req DataReservation) (Rese
 		return ReservedDatabase{}, ErrInvalid
 	}
 	var id data.DatabaseID
-	err := s.db.QueryRowContext(ctx, "SELECT d.id FROM data_databases d JOIN data_active_incarnations a ON a.incarnation_id=d.incarnation_id WHERE a.app=? AND d.name=?", req.App, req.Database.Name).Scan(&id)
+	err := s.db.QueryRowContext(ctx, "SELECT d.id FROM databases d JOIN apps a ON a.id=d.app_id WHERE a.name=? AND a.retired_at IS NULL AND d.name=?", req.App, req.Database.Name).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReservedDatabase{}, ErrNotFound
 	}

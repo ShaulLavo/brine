@@ -42,7 +42,7 @@ func (r readinessInventory) Collect(ctx context.Context) (target.Snapshot, error
 	return copy.CollectReadiness(ctx)
 }
 func (r readinessInventory) controlInventory(ctx context.Context) (_ target.ControlInventory, err error) {
-	snapshot, err := openState(ctx, r.dir, stateSnapshot, nil)
+	snapshot, err := openState(ctx, r.dir, stateSnapshot)
 	if err != nil {
 		return target.ControlInventory{}, err
 	}
@@ -54,7 +54,7 @@ type readinessControl struct{ dir string }
 
 func (r readinessControl) Control(ctx context.Context) (_ readiness.Control, err error) {
 	value := readiness.Control{State: "preview_unavailable", QuickCheck: readiness.Unknown[bool]("store_unavailable")}
-	snapshot, err := openState(ctx, r.dir, stateSnapshot, nil)
+	snapshot, err := openState(ctx, r.dir, stateSnapshot)
 	if err != nil {
 		return readinessControlError(ctx, value, err)
 	}
@@ -85,7 +85,7 @@ func readinessControlError(ctx context.Context, value readiness.Control, err err
 }
 
 func (r readinessControl) Backups(ctx context.Context, identity target.Identity) (_ []readiness.Backup, err error) {
-	snapshot, err := openState(ctx, r.dir, stateSnapshot, nil)
+	snapshot, err := openState(ctx, r.dir, stateSnapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func readinessState(ctx context.Context, snapshot *store.Store, identity target.
 	return snapshot.LoadBrineState(ctx, identity, control.Generation)
 }
 func (r readinessControl) Routes(ctx context.Context, observed target.Snapshot, policyHash string) (_ []string, err error) {
-	snapshot, err := openState(ctx, r.dir, stateSnapshot, nil)
+	snapshot, err := openState(ctx, r.dir, stateSnapshot)
 	if err != nil {
 		return nil, err
 	}

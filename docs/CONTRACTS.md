@@ -1165,132 +1165,24 @@ The upstream manuals for [Quadlet](https://docs.podman.io/en/stable/markdown/pod
 
 ## Operator enrollment
 
-### Exact-artifact operator updates
+### Control store bootstrap and operator updates
 
-`brine enroll SSH_DESTINATION --target-name NAME --update` uses admin SSH,
-the finished pinned target and terminal target-name confirmation. `--yes`
-does not authorize it. `--host-binary FILE` selects the matching Linux candidate.
-`--update-abort` resumes rollback of that candidate's pending transaction.
-These actions cannot combine with `--finish` or `--undo`. Update verification
-uses restricted ping, shell-command rejection and inventory. It never runs
-finish's empty-runtime capture on a used host.
+Enrollment initializes a private v38 SQLite database and fixed mutation and
+launch lock files as the enrolled runner, before installing the restricted SSH
+key. The host's local `init-store` entry point uses the fixed runner state
+directory. The dispatcher has no bootstrap operation.
 
-The root `update-plan` response binds the enrollment, host key, candidate bytes,
-artifact before and after hashes, file identities and metadata, control schema,
-quiescence and activation requirements in one digest. `update-apply` checks it
-under the enrollment lock. An existing update resumes its immutable manifest.
-A different candidate refuses. Ordinary enrollment apply retains its different-
-binary refusal and never serves as an upgrade shortcut.
+Ordinary store openers require the initialized schema. An older control
+database is refused without migration. Enrollment undo removes a control store
+only when enrollment recorded its file identities and can still prove that
+the files match and both the committed generation and the store revision are
+zero.
 
-Only registered updatable binary and unit artifacts can change. SSH policy,
-deploy key, requester, inventory key, polkit and the Caddy import remain fixed.
-Operator-owned policy and observation-grant bytes are not update payloads.
-Tool, runner-storage and package requirement changes refuse.
-`--replace-unrecorded-binary SHA256` permits only the exact observed binary
-hash. It does not adopt those bytes as a recorded rollback target. Such a
-transaction must finish forward if verified recorded rollback bytes are absent.
-Pre-enrollment original file bytes and metadata remain unchanged.
-
-Root serializes at the enrollment lock, closes durable ordinary admission,
-drains its existing leases, then revokes and drains exempt-stage leases before
-destructive work. The installed admission directory, ordinary lock and stage
-lock retain their recorded device and inode identities. Missing or malformed
-admission refuses fresh work. No process exit or reboot implicitly reopens it.
-The sole bootstrap exception is the same recorded update from a pre-gate binary.
-It fences the entire runner before installing closed admission and the settle
-unit, both before replacing the binary. New enrollment installs them before
-creating the runner user.
-
-`--quiesce=store` is the default. Bootstrap and `--quiesce=runner` stop all apps.
-Runner quiescence journals account expiry, linger and manager state, checks the
-supported PAM boundary, stops the manager, and proves process, cgroup, mount
-and store-fd absence. Store drain blockers require explicit runner quiescence.
-The protocol never takes the runner launch lock or takes exclusive admission
-while holding its mutation lock.
-
-The fenced capture retains raw DB and WAL bytes, original absence and their
-file identities. A newer schema refuses before effects. A declared forward
-migration must rehearse on an isolated copy, then use exactly
-`host control-migrate update ID migrating ATTEMPT` under a drainable stage
-lease. Root revokes that attempt and reads back schema and integrity before
-advancing. Lost migration replies are inspected before any idempotent retry.
-
-Abort quarantines only `control.db-shm`, `control.db-wal` and `control.db`, in
-that order. Per-file intent, identity and rename readback survive interruption.
-It reinstalls captured DB and WAL presence byte-for-byte, or restores original
-absence. SHM is not recovery data. Verification uses the hash-bound retained
-updater and an isolated copy, never a restored pre-gate command. Unrelated
-`.bak` and `-journal` names are untouched. Post-commit downgrade is unsupported.
-
-Activation has durable native issuer intent and readback. An unknown delivery
-never causes another restart. Only the observer is restarted when required.
-Other old-binary units are reported, not restarted. Terminal reopening retains
-its journal until admission is open, its exclusive lock is released, runner
-state is restored and the fixed reconcile handoff is acknowledged. Boot settle
-leaves nonterminal updates pending for the operator. Successful updates retain
-only their current recovery staging directory. Abort keeps the committed recovery
-point and the latest aborted staging until the next completed update supersedes
-it. A newly enabled settle unit is disabled before its added unit file is removed.
-Abort quarantine remains for operator
-inspection and removal. No fixture or mock proves the Debian PAM or native
-service behavior on a live host.
-
-See [Update an enrolled host](runbooks/operator-update.md).
-
-`brine enroll SSH_DESTINATION --finish` completes verification for an existing enrolled journal without replaying Apply. It requires the original public deploy key, a matching private key and the existing client identity-key file. Before restricted transport, a read-only host verification binds those keys, the installed binary hash and installed assets to the original protected enrollment. Missing packages or ID-map helpers refuse. The supplied host binary runs only as the operator's verifier and is never installed. Finish presents only verification, journaled fixture cleanup, empty runtime provenance and final private target writing. It retains the ordinary terminal target-name confirmation and cannot combine with `--undo`. The same host verification repeats after restricted ping, shell-command rejection and inventory; only then may existing verification cleanup and the normal target writer run.
-
-Rootless Podman requires Debian `uidmap` and executable `/usr/bin/newuidmap` and `/usr/bin/newgidmap`. Inventory explicitly includes uidmap even when installing without recommendations. Its exact package version and dependencies enter the confirmed transaction and original package journal. Missing helper executables refuse runtime verification before any Podman query.
-
-`brine enroll SSH_DESTINATION --target-name NAME --deploy-key /absolute/deploy.pub` uses the operator's existing OpenSSH configuration and strict known-host checking. It never uses the restricted deploy key for administration. Root SSH or non-interactive sudo is required. OpenSSH bootstrap uses fixed shell command strings with a strictly validated temporary-directory grammar; it trusts the already-authorized operator account that owns that temporary copy. It is not a root-owned staging area or an independent copy-to-exec content attestation. A differently sized or non-Linux client must supply a matching amd64/arm64 Linux executable with `--host-binary`. The private deploy key defaults to the public key path without `.pub`; `--identity` overrides that path. Only canonical Ed25519 deploy keys are accepted.
-
-Enrollment refuses non-terminal stdin, `--no-input` and machine-output modes. `--yes` does not skip confirmation. The operator must type the target name after the complete change list. The matching binary runs read-only inventory before that prompt. Debian 13, cgroup v2 and the D2 runtime versions are required. Unknown listener, SSH, PAM or package state fails closed. The first non-comment main SSH directive must be the unconditional Debian `Include /etc/ssh/sshd_config.d/*.conf`, with no earlier-sorting drop-in. Another proxy on ports 80/443, preexisting unowned runner resources and other Caddy file imports are conflicts. A journaled root-owned runner-only SSH drop-in forces the dispatcher for every runner login and enforces `/etc/ssh/brine/authorized_keys/%u`, no authorized-key command or principals file, and no PTY or forwarding/tunnels. sshd evaluates later Match/Include syntax itself. Effective global `PermitUserEnvironment` must already be exactly `no` across IPv4/IPv6 loopback and remote connection specifications; enrollment never changes that global-only directive. Effective AcceptEnv may contain only LANG, LC_* and the exact display-only names COLORTERM and NO_COLOR; no additional wildcards or display-name prefixes/suffixes are accepted. SetEnv may set only concrete locale variables. Loader/shell/path/runtime variables and other patterns are refused before mutation. A bounded all-branch Include audit supplements the four effective probes because environment lists are additive; this audit conservatively refuses unsafe entries even for other users. Include accepts only literal absolute paths or the exact `/etc/ssh/sshd_config.d/*.conf` pattern, excluding dotfiles and sorting in the controlled C locale. Other patterns, character classes, `?`, braces, tilde, relative paths, ambiguous escapes and any Include inside an included file are refused. Read-only preflight and staged validation compare the complete audited unique source load order with bounded `sshd -ddd -T` debug output; unavailable, truncated or mismatched traces refuse enrollment. The complete staged SSH configuration passes `sshd -t` and all forced-setting probes before promotion and SSH reload. Known failure restores verified original state and reloads; interrupted/unknown reloads keep a durable pending marker and require explicit operator undo rather than automatic apply retry. Undo validates and reloads the restored configuration before removing protected key resources.
-
-The operator-only hidden `host enrollment` endpoint accepts bounded JSON on stdin. It is not in the deploy dispatcher's operation allowlist. Its root-owned journal under `/var/lib/brine-enrollment` records intent before each mutation, runner identity, directory identity, file hashes, original file bytes/metadata, package versions and original Caddy service state. Reruns check observed state before applying a step. Directory intents explicitly remain pending until their inode has been durably recorded and ownership/mode changes completed. Interrupted creation is reconciled only for an empty directory under protected parents with the expected identity and root/bootstrap or planned ownership; unknown contents refuse recovery. Journaled original file bytes and metadata are a valid incomplete replacement state. A different binary or key is not an upgrade operation and cannot silently replace an enrolled one.
-
-Missing packages use a simulated apt transaction with exact versions for every new dependency. Missing runtime candidates are checked against D2 before confirmation. Apply is bound to the displayed fixed change list, exact transaction and relevant inventory; it repeats the binding check before creating a journal and under the lock before performing enrollment changes. Changed candidates, dependencies, installed versions or host trust require a fresh inventory and confirmation. Enrollment refuses package upgrades, removals and transaction drift. It masks Caddy before installation, removes a new Caddy package's verified default site from the candidate root configuration, validates the Brine root and only then unmasks and starts the service. Existing root Caddy configuration keeps its sites and gains the one fixed import. The complete candidate is journaled and validated in the protected enrollment directory before live replacement. Known validation/promotion failures restore verified original bytes and metadata; unknown or changed observed state keeps the journal and fails closed. Interrupted promotion resumes from either the recorded original or intended file, and candidate cleanup is recorded. Package removal during undo is limited to recorded installed packages; it does not autoremove or purge preexisting package configuration.
-
-Fresh enrollment explicitly requires Debian's `dbus-user-session` package. A
-running, lingering user manager and installed `dbus-daemon` alone do not supply
-the user bus that rootless Podman needs for systemd cgroups. The missing package
-and its dependencies enter the same exact reviewed apt transaction; preinstalled
-packages remain untouched. Container process binding still requires the expected
-systemd user scope.
-
-Fresh enrollment also explicitly requires Debian's `polkitd` 126 package line.
-The package supplies `/etc/polkit-1/rules.d`, the authorization daemon and its
-system D-Bus activation. Without it, a minimal host cannot install the protected
-Caddy reload rule or authorize the runner's reload request. Missing polkitd and
-its dependencies enter the exact reviewed apt transaction before rule installation.
-Preinstalled packages remain untouched. Undo removes only the journaled rule and,
-when enrollment installed them, the verified transaction's packages.
-
-Private module descriptor and publication helpers admit two additional standard
-OCI masks observed on the Debian amd64 runtime. `/proc/acpi` must be a read-only
-tmpfs root with an actually empty, non-symlink directory of the observed root
-ownership and mode. `/proc/kcore` must be a read-only, nosuid `/null` mount from
-`devtmpfs`, with a non-symlink null character device, major 1/minor 3, mode 0666,
-one link, zero size and the unmapped 65534 owner/group. Other extra paths and
-writable or changed nodes still refuse before helper input.
-
-The runner has a root-owned home and `.ssh`, with only runner-owned `.config`, `.local`, `.cache` and state below them. `authorized_keys` and the root-owned forced SSH command name `/usr/bin/env BRINE_AUTHENTICATED=deploy /usr/local/bin/brine host serve` with `restrict`. SSH AcceptEnv and SetEnv cannot supply that marker. The marker selects the enrolled runner principal; it does not independently prove an SSH login. A process already running as `brine` can set it locally and has that same principal's deployment authority. The host factory checks the captured marker before opening the store for every operation except ping. Run-op captures no marker and only receives the execution runner, not dispatcher planning or job-acceptance dependencies. The root-owned external deploy key is at `/etc/ssh/brine/authorized_keys/brine`; `.ssh` remains empty after verification. A root-written inventory identity key at `/etc/ssh/brine/inventory-key` supplies the shared snapshot collector without trusting runner-writable state. Caddy's generation parent is root-owned and group-writable by the runner so the unprivileged generation adapter can create and promote generations. The polkit rule grants only `caddy.service` reload.
-
-Enrollment also journals root-owned `/etc/ssh/brine/operator-policy.toml` and `/etc/ssh/brine/requester`, both mode 0644. The requester is an opaque digest of the canonical deploy public key, never a request argument. The operator confirms a default policy with no allowed registries, domains or secrets, app ports 20000-20999, 512 MiB and 128 PID ceilings, a 1 GiB disk reserve and Caddy HTTPS port 443. Deployment stays denied until the operator edits that protected policy. Enrollment installs the default only if the policy is absent, never replaces it on re-run, and verifies file ownership and mode rather than content. Deployment still strictly parses and validates the contents. Undo removes only the unchanged enrollment-installed default; an edited or preexisting operator policy and its protected parent directory remain in place and are explicitly reported. The loader requires root-owned, non-writable parents and a root-owned regular file with no symlink or hard link. Policy TOML decoding is strict. The explicit `caddy_port` sets the local routed-health listener; production currently requires the explicit value 443, matching the generated Caddy sites. Other listener ports remain unsupported and are refused before deployment rather than failing routed health checks.
-
-The host opens the secure store in `/home/brine/.local/state/brine`. Its control generation counts immutable committed releases; duplicate commits, plans and queued jobs do not advance it. Ping does not initialize the control store. Inventory reads the control generation without creating a database and recognizes zero only for an affirmatively empty private state directory. Quadlet directories are created only during a journaled executor step, not during enrollment verification or planning.
-
-Connected image resolution uses bounded HTTPS requests and verifies the exact bytes for the pinned index, selected platform manifest and image config. Only Linux amd64 and arm64 are supported. It supports anonymous same-origin bearer token services and Docker Hub's fixed anonymous token service; it never reads operator registry credentials. The `docker.io` image origin uses `registry-1.docker.io` for the registry API. Only that API origin may use `https://auth.docker.io/token` with service `registry.docker.io`; the resolver binds the requested repository's pull scope. Redirects are limited to blob requests on the same origin, GHCR's fixed `pkg-containers.githubusercontent.com` blob host, or Docker Hub's fixed `production.cloudfront.docker.com` and `production.cloudflare.docker.com` blob hosts. Cross-origin blob redirects strip Authorization. Manifest and token redirects refuse, as do other origins, alternate cross-origin ports, and insecure redirects. Unsupported authentication refuses planning. Private registries that require credentials remain unwired.
-
-`jobs.Runner` calls the production `Reconciler.ReconcileUnderLock(ctx, lock, currentOperationID, false)` adapter after taking its host lock and before loading its operation. The current runner is excluded. The error-only adapter discards the report and preserves errors. This host-lock-only path defers queued/launch-unknown records, rather than taking a launch lock in reverse order. The server factory supplies `Server.Reconciler`; `ExecutorFor` binds fresh facts to each operation's retained desired input using the normal executor adapters. The existing release adapter treats `store.ErrNotFound` as absence.
-
-`reconcile` is an exception to new-deployment planning: it settles already-accepted immutable deployment intent and never relaunches an abandoned deployment. Its exact dispatcher arguments are `{"dry_run":true|false}`. Remote non-dry-run reconciliation records its own durable recovery-job intent under the short launch fence, launches the existing detached `host run-op ID` transient unit, and returns `{"status":"accepted","operation_id":"..."}`. Poll `brine status --target NAME --operation ID` for the job's state/events. The runner atomically claims the recovery receipt, excludes its own ID from inspection, and runs the recovery engine with the existing fifteen-minute job limit, independent of the fifteen-second SSH observer request. Success/failure is journaled on that receipt. Failure to acquire the locks before inspection or effects records `failed` with `lock_unavailable`, through the legal `preflight` transition; a timeout or error after recovery work starts remains `recovery_required`. An interrupted or uncertain recovery job is never blindly replayed. Local/boot reconciliation remains a synchronous bounded engine entry point.
-
-Only dry-run uses read-only authorization, and it writes neither events nor runtime effects. Strictly validated preview intent reaches the factory before runtime initialization. The preview opens a bounded isolated read-only copy of the existing database/WAL while fencing existing launch/host lock files; SQLite may rebuild shared-memory metadata only in that disposable private copy. Source database, sidecar and lock bytes, permissions and mtimes are unchanged; no lock is created. The preview returns a report with `dry_run:true` and outcomes. If it cannot assess operations, an empty-outcome report explicitly includes `control_state`: `database_missing`, `schema_upgrade_required`, `schema_unsupported` or `preview_unavailable`. It never initializes or migrates the source database. Missing fences or an oversized/changing capture cannot produce a recovery assessment. Standalone reconciliation acquires the secure launch fence before a nonblocking host-lock attempt. Host contention releases the launch fence before waiting and retrying within the lock deadline. Once both locks are held, it settles launch-state records, then releases the launch fence before deployment inspection/continuation. Apply holds only the separate launch fence from operation creation through launch settlement, so an active deploy does not delay acceptance. Recovery-required is terminal. Success requires live committed-artifact evidence in addition to the durable release; safe continuation revalidates the plan before resuming only its unfinished suffix.
-
-Enrollment's fixed change list includes root-owned `/etc/systemd/user/brine-reconcile.service` (0644) and `/etc/systemd/user-generators/brine-reconcile` (0755). The user generator adds a disposable default-target dependency only when running as `brine`; other user managers are unchanged. The oneshot calls `/usr/local/bin/brine host reconcile --json`, has a fifteen-minute deadline and no automatic restart. The local entry point refuses root and uses the enrolled runtime identity/policy checks. Enrollment journals both files and any newly created protected parent directories. Undo withdraws the generator before the unit, verifies recorded hashes/metadata and removes only recorded empty directories. Existing directories remain intact. This defines boot behavior; fixture/generator tests are not evidence of a real host reboot.
-
-Before writing the successful client target, enrollment calls `ping` with the actual private deploy key through the pinned transport, repeats it with a shell command that must be ignored, and checks that a root-planted `.bashrc` did not execute. It also calls inventory through the restricted key, then removes the planted startup file and unrestricted home `.ssh/authorized_keys`, `.ssh/authorized_keys2` and `.ssh/environment` fixtures and repeats the host inventory. Podman’s read-only resource queries can create or update empty SQLite/lock metadata. Verification checks that containers, images, volumes and secrets are empty, accepts only the fixed metadata tree with runner ownership and no symlinks/hard links, and records its hashes and modes in the protected journal. Operator-confirmed verification may refresh that empty metadata record after repeating all checks; undo never refreshes it and refuses hash drift or any unknown/application data. Target files live in the private client configuration directory; no key or inventory goes into source control.
-
-`brine enroll SSH_DESTINATION --target-name NAME --undo` requires the same interactive confirmation. Partial enrollment can be undone through authenticated operator SSH even when final client configuration was not written. A read-only undo-specific probe checks host trust and journal-associated runner ownership without requiring deploy SSH environment prerequisites; a subsequently unsafe AcceptEnv policy must not prevent protected operator cleanup. Undo verifies recorded hashes and directory identity, refuses app data or changed Caddy generations, restores the original root Caddy configuration and service state, stops the runner and waits for its processes/runtime directory to disappear. It reconciles actual account absence after `userdel --remove`, including exit 12, instead of treating the exit code as proof or retrying blindly. Only a verified Brine-created home is removed. The runner account/group, linger, runtime directory, subordinate IDs and processes must all be absent before success. Preinstalled packages are never removed.
+The administrator closes the protected admission marker and drains the ordinary
+shared lease before swapping the binary. The administrator reopens admission
+after checking the artifact, store version, and restricted SSH command. A
+closed marker remains closed across process exit and reboot. See
+[Update the Brine host binary](runbooks/operator-update.md).
 
 ## Read-only diagnosis
 
@@ -1359,8 +1251,8 @@ separately. Disposition admission checks the exact executing task and action
 before effects. The final transaction records the disposition, completion,
 receipt and executing task outcome together. Retirement keeps the original
 fences held and promises retention until the actual commit time plus 30 days.
-No local data or remote object is deleted. Early purge remains a separate
-reviewed maintenance operation.
+No local data or remote object is deleted; any local cleanup after retention or
+remote object deletion belongs to the operator outside Brine.
 
 Recovery uses these exact dispatcher shapes, with aliases, duplicate keys,
 unknown fields and null required values refused:
@@ -1375,10 +1267,13 @@ and `brine archive sqlite resolve OPERATION_ID --continue|--abandon --target NAM
 JSON and JSONL each return one envelope. Resolver tasks may be observed with
 `--no-wait` and `status --operation`. Generic `brine resolve` still refuses tasks.
 Inspection reports preparation progress without requiring a manifest or a
-disposition. Before sequence 8, only safe abandonment is available. A saved
-manifest permits continuation through fresh verification of the original source,
-without preparing, uploading or claiming again. After runtime retirement or a
-rename, abandonment refuses. Safe abandonment retains and rechecks the original
+disposition. Before sequence 8, only safe abandonment is available. Continuation
+is available only after a saved manifest, completed runtime retirement, and all
+recorded trees already archived at their recorded destinations; it settles the
+final retirement record after fresh verification of the original source without
+reissuing an uncertain rename, preparation, upload, or claim. Incomplete runtime
+retirement or partial tree movement remains fenced for operator inspection.
+After runtime retirement or a rename, abandonment refuses. Safe abandonment retains and rechecks the original
 source holds at commit and does not require remote credentials. A resolver
 completes only itself; the original `recovery_required` history stays immutable.
 Lost completion replies return the protected stored receipt without replay.
@@ -1624,49 +1519,26 @@ bounded regular 0600 file in the same JSON packet format as `backup credentials
 set` stdin. Existing delivered credentials are reused. Missing credentials stop
 before apply and print a copyable deploy command naming the required file.
 
-### Retained archive maintenance requirements
+### Retained archive status and scoped credential renewal
 
-Retained maintenance plans bind the original archive plan, immutable retirement timestamp and thirty-day deadline, current enrolled requester/policy/target, and the exact archives-parent device/inode for every recorded tree. Early purge requires a distinct reviewed purge plan and apply. Expiry refuses before the exact deadline. A saved plan is not execution authority: recovery requires a durable deletion intent. Deletion journals each tree's intent and receipt; an unknown outcome inspects/adopts only that tree and namespace. A replaced archives parent cannot make an undeleted bundle appear absent. Traversal uses pinned no-follow directory handles and refuses symlinks, hard links, special files, foreign devices/ownership, unsafe modes and bounded-traversal overflow. Host and original replica lifetime locks precede the first deletion intent. Retirement, manifests, bindings, fences, remote prefixes and maintenance history remain immutable. No maintenance interface has remote-delete authority.
+Renewable archive credentials have a distinct archive/binding/epoch scope and immutable private namespace, never an app-name or current-replica lookup. Their metadata records original destination/credential references, current authorization, version, received time and supplied expiry without secret values. The archive delivery service has no replica activation interface; it does not pretend a retained binding is unfenced. Unknown delivery adopts only exact sealed plan/scope metadata and identical private environment bytes. An environment without its receipt remains a reserved, unusable version. Renewal does not extend the original retirement deadline.
 
-Renewable archive credentials have a distinct archive/binding/epoch scope and immutable private namespace, never an app-name or current-replica lookup. Their metadata records original destination/credential references, current authorization, version, received time and supplied expiry without secret values. The archive delivery service has no replica activation interface; it does not pretend a retained binding is unfenced. Unknown delivery adopts only exact sealed plan/scope metadata and identical private environment bytes. An environment without its receipt remains a reserved, unusable version. Renewal does not extend the original retirement deadline. Fresh retention verification must independently restore the original remote source and bound proof validity by the original deadline, credential lifetime and current protected destination-retention evidence. Failed checks preserve the timestamp of the previous proof rather than relabeling it fresh.
+The restricted enrolled dispatcher exposes the archive status and scoped credential services through public target commands:
 
-The restricted enrolled dispatcher exposes the same services through public
-target commands:
-
-- `brine archive maintain plan ARCHIVE_ID --kind KIND --target NAME` records
-  reviewed `verify_retention`, `purge_archive` or `expire_archive` intent without
-  provider or deletion effects. `maintain apply ARCHIVE_ID --plan PLAN_ID`
-  submits the exact plan; another archive ID cannot select it.
 - `brine archive credentials plan ARCHIVE_ID --binding BINDING_ID --epoch EPOCH_ID
   --target NAME` reviews renewal with optional `--expires-at UTC_TIME`.
   `credentials set` takes the same archive/binding/epoch selectors and
   `--plan PLAN_ID`, with bounded private JSON on stdin. No replica activates and
   no secret enters argv or output.
-- `brine archive status ARCHIVE_ID --target NAME` reports unverified, verified,
-  degraded, expired, deletion_pending or local_deleted and preserves the last
-  verification timestamp. It never probes the provider or refreshes proof age.
-  Missing/expired credentials, unknown current destination retention and stale
-  verification are not healthy.
-- `brine archive maintain resolve OPERATION_ID --target NAME` derives the exact
-  original archive and plan from the retained maintenance operation. It
-  inspects an already-journaled unknown local deletion, adopts known effects and
-  completes only its admitted original scope. The original operation outcome
-  stays unchanged. A reviewed plan or missing path alone supplies no deletion
-  authority.
-
-Maintenance apply and resolve use detached jobs with saved idempotency keys and
-operation IDs. `--no-wait` returns acceptance only. A terminal receipt binds
-`kind`, `operation_id`, `original_operation_id`, `plan_id`, `archive_id`,
-`maintenance_kind`, `outcome`, `evidence_sha256` and `completed_at`.
-Verification reports `verified`; purge/expiry report `local_deleted`.
-
-Maintenance admits the original prepared root, exact original held fence and current destination/target policy, checks the original replica managers and both source/archive mounts, and ignores a fresh unrelated app-name writer. Initialized verification independently restores the original source into a private isolated workspace. Original exact-version credentials remain usable until renewed; archive renewals select only their exact sealed original scope. Physical/provider acceptance remains required.
-
-Retained local deletion never crosses mounts, including same-device bind mounts. Directory opens below the admitted root require Linux `openat2` with `RESOLVE_NO_XDEV`, `RESOLVE_NO_SYMLINKS` and `RESOLVE_BENEATH`; namespace and traversal checks require known matching `statx` mount IDs. Preflight rejects mounted live data before unlinking any archive entry. Unknown mount evidence or unsupported kernel facilities refuse deletion; there is no weaker traversal fallback.
-
-Reconciliation snapshots the single tree index whose deletion intent was already in flight when it starts. Only that tree may adopt absence as an unknown prior effect. Later trees in the same run require actual deletion; unexplained absence refuses with recovery required, even after this run writes their intents.
-
-Residual same-identity filesystem race: pinned directory handles do not prevent the owner's own same-UID processes from renaming an already opened subdirectory out of the archive on the same filesystem. Purge can continue unlinking that original directory's contents through its pinned handle after the rename. Brine's lifetime locks coordinate managed writers, not arbitrary same-UID filesystem changes; the archive walker is not a sandbox against the enrolled identity. The owner must avoid manual moves or other unmanaged mutations of archived directories during purge. Mount-boundary checks remain enforced, but do not provide continuous pathname containment against this rename race. Additional ancestor observations would themselves race with the next unlink, so this remains an explicit residual rather than a claimed isolation guarantee.
+- `brine archive status ARCHIVE_ID --target NAME` reports archived credential
+  health and local archive state without probing the provider or modifying
+  archived trees. Missing/expired credentials and unknown current destination
+  retention are not healthy.
+- `brine archive sqlite resolve` settles lost-effect receipts after all archived
+  trees are positively verified in archive storage, or safely abandons an
+  unfinished preparation while releasing only its original fence. Pre-rename
+  or uncertain runtime states refuse `--continue` rather than re-issuing
+  runtime retirement or directory renames.
 
 ## Read-only target readiness
 

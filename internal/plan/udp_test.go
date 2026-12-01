@@ -24,7 +24,7 @@ func udpInput(t *testing.T, existing bool) Input {
 	if !existing {
 		return in
 	}
-	id := "sha256:" + strings.Repeat("c", 64)
+	id := strings.Repeat("c", 32)
 	endpoint := UDPEndpoint{"ipv4", "192.0.2.10", 4433}
 	allocation := &UDPAllocation{Endpoint: endpoint, ContainerPort: 4433, ClientAddress: "relay.example.test", Exposure: spec.UDPPublic, GrantHash: in.Desired.UDP.Grant.Hash()}
 	in.State.UDP.Incarnations = append(in.State.UDP.Incarnations, AppIncarnation{"hello", id})
@@ -57,7 +57,7 @@ func TestUDPTransitions(t *testing.T) {
 				in.State.Releases = []CurrentRelease{}
 				in.State.UDP.Incarnations = []AppIncarnation{}
 			case "wrong-incarnation":
-				in.State.UDP.Reservations[0].Incarnation = "sha256:" + strings.Repeat("d", 64)
+				in.State.UDP.Reservations[0].Incarnation = strings.Repeat("d", 32)
 			}
 			p := build(t, in)
 			if mode != "unsettled" && mode != "orphan" && mode != "wrong-incarnation" && p.Kind == Conflict {

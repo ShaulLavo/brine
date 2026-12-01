@@ -51,7 +51,10 @@ func run(deps cli.Dependencies, args []string) int {
 }
 
 func runWithRuntime(deps cli.Dependencies, args []string, authenticated string) int {
-	lifecycle := cli.RuntimeLifecycle{ControlMigrate: host.ControlMigrate, UDPGrantHeld: host.UDPGrantHeld, OpenPermits: func(ctx context.Context) (cli.RuntimeServices, error) {
+	deps.HostInitializeStore = host.InitializeStore
+	deps.HostInspectStore = host.InspectInitializedStore
+	deps.HostUndoStore = host.UndoInitializedStore
+	lifecycle := cli.RuntimeLifecycle{UDPGrantHeld: host.UDPGrantHeld, OpenPermits: func(ctx context.Context) (cli.RuntimeServices, error) {
 		runtime, err := host.OpenPermits(ctx)
 		if err != nil {
 			return cli.RuntimeServices{}, err
@@ -111,6 +114,6 @@ func hostRuntimeOpener(args []string, authenticated string) func(context.Context
 		if err != nil {
 			return cli.RuntimeServices{}, err
 		}
-		return cli.RuntimeServices{Archives: runtime.Archives, ArchiveMaintenance: runtime.ArchiveMaintenance, ArchiveCredentials: runtime.ArchiveCredentials, Runner: runtime.Runner, Reconciler: runtime.Reconciler, Close: runtime.Close}, nil
+		return cli.RuntimeServices{ArchiveMaintenance: runtime.ArchiveMaintenance, ArchiveCredentials: runtime.ArchiveCredentials, Runner: runtime.Runner, Reconciler: runtime.Reconciler, Close: runtime.Close}, nil
 	}
 }

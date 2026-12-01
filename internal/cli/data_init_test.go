@@ -37,7 +37,7 @@ func TestDataInitializationClientCarriesOnlyPlanReferences(t *testing.T) {
 		if r.Op != "operation" {
 			t.Fatal("initialization did not poll status")
 		}
-		receipt, err := json.Marshal(datainit.Operation{ID: strings.Repeat("1", 32), PlanID: hash, Fence: data.FenceID(strings.Repeat("2", 32)), State: "succeeded"})
+		receipt, err := json.Marshal(datainit.Operation{ID: operationID, PlanID: hash, Fence: data.FenceID(strings.Repeat("2", 32)), State: "succeeded"})
 		if err != nil {
 			t.Fatal(err)
 		}

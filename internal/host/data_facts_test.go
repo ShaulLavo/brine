@@ -23,7 +23,7 @@ import (
 
 func persistentHostFixture(t *testing.T) (*store.Store, policy.Desired, DataFacts) {
 	t.Helper()
-	s, err := store.OpenContext(t.Context(), t.TempDir())
+	s, err := openInitializedStore(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,15 +118,12 @@ func TestDataFactsUntouchedAllocationAndMissingHistory(t *testing.T) {
 }
 func TestDataFactsNeverRepairsExistingDataAndReportsFences(t *testing.T) {
 	s, d, f := persistentHostFixture(t)
-	ctx := context.Background()
 	first := collectPersistent(t, f, d)
 	path := filepath.Join(string(first.Database.Root), first.Database.RelativeDirectory, "app.db")
 	if err := os.WriteFile(path, []byte("not-sqlite"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.HoldDataFence(ctx, first.Database.DatabaseID, "fixture-fence"); err != nil {
-		t.Fatal(err)
-	}
+	holdHostTestFence(t, s, first.Database.DatabaseID, string(d.Name), "fixture-fence")
 	fact := collectPersistent(t, f, d)
 	if fact.Schema.State != data.Unknown || !fact.Fenced {
 		t.Fatalf("unsafe observed facts %+v", fact)

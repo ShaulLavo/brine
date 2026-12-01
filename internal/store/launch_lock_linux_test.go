@@ -80,9 +80,12 @@ func TestLaunchLockRejectsUnsafeFiles(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			s := openTest(t)
 			path := filepath.Join(s.dir, "launch.lock")
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
 			var err error
 			if kind == "symlink" {
-				err = os.Symlink(filepath.Join(s.dir, "brine.db"), path)
+				err = os.Symlink(filepath.Join(s.dir, "control.db"), path)
 			} else {
 				err = os.Mkdir(path, 0700)
 			}
@@ -99,8 +102,11 @@ func TestLaunchLockRejectsUnsafeFiles(t *testing.T) {
 
 func TestLaunchLockExclusionAndSIGKILLRecovery(t *testing.T) {
 	dir := stateDir(t)
+	if err := Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
 	cmd := startHelper(t, dir, "", "launch-lock")
-	s, err := OpenContext(t.Context(), dir)
+	s, err := OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

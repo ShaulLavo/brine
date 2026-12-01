@@ -30,7 +30,7 @@ func assertArchiveCandidateLiveWAL(t *testing.T, ctx context.Context, writer *St
 	if readOnly {
 		reader, err = OpenReadOnly(ctx, writer.dir)
 	} else {
-		reader, err = OpenContext(t.Context(), writer.dir)
+		reader, err = OpenReadWrite(t.Context(), writer.dir)
 	}
 	if err != nil {
 		t.Fatal(err)

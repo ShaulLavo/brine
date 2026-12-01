@@ -46,24 +46,14 @@ func archiveClosedValue[T any](raw []byte, required, optional []string) (T, erro
 	}
 	return value, nil
 }
-func decodeArchiveMaintenancePlanResponse(raw []byte) (archive.MaintenancePlan, error) {
-	p, err := archiveClosedValue[archive.MaintenancePlan](raw, []string{"id", "archive_id", "archive_plan_id", "kind", "requester", "policy_hash", "target_hash", "created_at", "retired_at", "retain_until", "parents"}, nil)
-	if err != nil || !p.Valid() {
-		return archive.MaintenancePlan{}, strictjson.ErrObject
-	}
-	return p, nil
-}
 func decodeArchiveStatusResponse(raw []byte) (archive.MaintenanceStatus, error) {
-	s, err := archiveClosedValue[archive.MaintenanceStatus](raw, []string{"archive_id", "state", "observed_at", "retired_at", "retain_until"}, []string{"reason", "last_verification", "deletion", "credentials"})
+	s, err := archiveClosedValue[archive.MaintenanceStatus](raw, []string{"archive_id", "state", "observed_at", "retired_at", "retain_until"}, []string{"reason", "credentials"})
 	if err != nil || !data.ValidID(string(s.ArchiveID)) || s.ObservedAt.IsZero() || s.RetiredAt.IsZero() || !s.RetainUntil.Equal(s.RetiredAt.Add(30*24*time.Hour)) {
 		return archive.MaintenanceStatus{}, strictjson.ErrObject
 	}
 	switch s.State {
-	case "unverified", "verified", "degraded", "expired", "deletion_pending", "local_deleted":
+	case "retained", "degraded", "expired":
 	default:
-		return archive.MaintenanceStatus{}, strictjson.ErrObject
-	}
-	if s.Proof != nil && s.Proof.ArchiveID != s.ArchiveID || s.Deletion != nil && s.Deletion.ArchiveID != s.ArchiveID {
 		return archive.MaintenanceStatus{}, strictjson.ErrObject
 	}
 	return s, nil

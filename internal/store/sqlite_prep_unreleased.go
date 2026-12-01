@@ -71,12 +71,12 @@ func effectiveSQLiteInput(ctx context.Context, q dataQuerier, in sqliteprep.Inpu
 			return original, &IntegrityError{}
 		}
 		seen[previous] = true
-		var raw []byte
-		if err := q.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_preparations WHERE id=?", previous).Scan(&raw); err != nil {
+		rec, _, _, err := readSQLitePrepRecord(ctx, q, previous)
+		if err != nil {
 			return original, err
 		}
-		intent, err := sqliteprep.DecodeIntent(raw)
-		if err != nil || intent.Input.PreparationID != previous || intent.Input.App != original.App || intent.Input.DatabaseID != original.DatabaseID {
+		intent := rec.Intent
+		if intent.Input.PreparationID != previous || intent.Input.App != original.App || intent.Input.DatabaseID != original.DatabaseID {
 			return original, &IntegrityError{}
 		}
 		_, stored, err := readSQLiteOperation(ctx, q, intent.Task)
@@ -102,7 +102,7 @@ func readSQLiteUnreleased(ctx context.Context, tx *sql.Tx, in sqliteprep.Input, 
 		return sqliteCurrent{}, err
 	}
 	var released int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM release_heads WHERE app=?", in.App).Scan(&released); err != nil || released != 0 {
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM apps WHERE name=? AND retired_at IS NULL AND current_release_id IS NOT NULL", in.App).Scan(&released); err != nil || released != 0 {
 		return sqliteCurrent{}, errors.Join(ErrConflict, err)
 	}
 	allocation, err := readPreparationEvidence(ctx, tx, b.DatabaseID)
@@ -175,7 +175,7 @@ func readUnreleasedDeclaration(ctx context.Context, q dataQuerier, id string, in
 		return p, d, err
 	}
 	var count int
-	if err = q.QueryRowContext(ctx, "SELECT count(*) FROM data_databases WHERE incarnation_id=?", incarnation).Scan(&count); err != nil || count != len(d.Databases) {
+	if err = q.QueryRowContext(ctx, "SELECT count(*) FROM databases WHERE app_id=?", incarnation).Scan(&count); err != nil || count != len(d.Databases) {
 		return p, d, errors.Join(ErrConflict, err)
 	}
 	for _, declaration := range d.Databases {
@@ -254,7 +254,12 @@ func uniqueSQLiteMarkers(markers []string) bool {
 
 func validateUnreleasedMapping(ctx context.Context, q dataQuerier, p plan.Plan, d policy.Desired, declaration data.SQLiteDatabase, incarnation data.AppIncarnationID) error {
 	var id data.DatabaseID
-	if err := q.QueryRowContext(ctx, "SELECT d.id FROM data_databases d JOIN data_engine_kinds k ON k.database_id=d.id WHERE d.incarnation_id=? AND d.name=? AND k.engine='sqlite'", incarnation, declaration.Name).Scan(&id); err != nil {
+	var defsRaw []byte
+	if err := q.QueryRowContext(ctx, "SELECT id,definitions FROM databases WHERE app_id=? AND name=?", incarnation, declaration.Name).Scan(&id, &defsRaw); err != nil {
+		return err
+	}
+	defs, err := decodeSchemaRegistry(defsRaw)
+	if err != nil {
 		return err
 	}
 	permit, err := readReplicaPermit(ctx, q, id)
@@ -265,9 +270,8 @@ func validateUnreleasedMapping(ctx context.Context, q dataQuerier, p plan.Plan, 
 		if definition.Database != declaration.Name {
 			continue
 		}
-		var catalog string
-		if err = q.QueryRowContext(ctx, "SELECT catalog_sha256 FROM data_schema_definitions WHERE database_id=? AND marker=?", id, definition.Marker).Scan(&catalog); err != nil || catalog != definition.CatalogSHA256 {
-			return errors.Join(ErrConflict, err)
+		if defs[definition.Marker] != definition.CatalogSHA256 {
+			return ErrConflict
 		}
 	}
 	proposal := data.AllocationProposal{Database: permit.Database, Replica: permit.Replica}
@@ -295,7 +299,7 @@ func validateUnreleasedMapping(ctx context.Context, q dataQuerier, p plan.Plan, 
 
 func readUnreleasedDelivery(ctx context.Context, q dataQuerier, r CredentialRecord) (string, error) {
 	var raw []byte
-	if err := q.QueryRowContext(ctx, "SELECT canonical FROM data_credential_records WHERE kind='plan' AND json_extract(canonical,'$.plan_id')=?", r.PlanID).Scan(&raw); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT canonical FROM plans WHERE kind='active_credentials' AND json_extract(CAST(canonical AS TEXT),'$.plan_id')=?", r.PlanID).Scan(&raw); err != nil {
 		return "", err
 	}
 	var stored CredentialRecord
@@ -313,7 +317,7 @@ func readUnreleasedDelivery(ctx context.Context, q dataQuerier, r CredentialReco
 		return "", ErrConflict
 	}
 	var count int
-	if err := q.QueryRowContext(ctx, "SELECT count(*) FROM data_credential_records WHERE kind='plan' AND json_extract(canonical,'$.plan_id')=?", r.PlanID).Scan(&count); err != nil || count != 1 {
+	if err := q.QueryRowContext(ctx, "SELECT count(*) FROM plans WHERE kind='active_credentials' AND json_extract(CAST(canonical AS TEXT),'$.plan_id')=?", r.PlanID).Scan(&count); err != nil || count != 1 {
 		return "", errors.Join(ErrConflict, err)
 	}
 	return r.TargetHash, nil
@@ -360,11 +364,11 @@ func (c *sqliteCurrent) unreleasedHistory(ctx context.Context, tx *sql.Tx, p pla
 		return err
 	}
 	c.unreleased.ProducerOperations = append(c.unreleased.ProducerOperations, activations...)
-	var history, starts int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_writer_history WHERE database_id=?", c.scope.DatabaseID).Scan(&history); err != nil {
+	var initialized, writerAttempted, starts int
+	if err = tx.QueryRowContext(ctx, "SELECT CASE WHEN initialized_by IS NOT NULL THEN 1 ELSE 0 END, writer_attempted FROM databases WHERE id=?", c.scope.DatabaseID).Scan(&initialized, &writerAttempted); err != nil {
 		return err
 	}
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_writer_starts WHERE incarnation_id=?", c.scope.IncarnationID).Scan(&starts); err != nil || starts != 0 || successes > 1 || history != successes {
+	if err = tx.QueryRowContext(ctx, "SELECT CASE WHEN writer_start_operation_id IS NOT NULL THEN 1 ELSE 0 END FROM apps WHERE id=?", c.scope.IncarnationID).Scan(&starts); err != nil || starts != 0 || writerAttempted != 0 || successes > 1 || initialized != successes {
 		return errors.Join(ErrConflict, err)
 	}
 	if err = c.unreleasedPending(ctx, tx, in); err != nil {
@@ -383,7 +387,7 @@ func (c *sqliteCurrent) unreleasedHistory(ctx context.Context, tx *sql.Tx, p pla
 		return nil
 	}
 	var incarnationHistory int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_writer_history h JOIN data_databases d ON d.id=h.database_id WHERE d.incarnation_id=?", c.scope.IncarnationID).Scan(&incarnationHistory); err != nil || incarnationHistory != 0 {
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM databases WHERE app_id=? AND (writer_attempted!=0 OR initialized_by IS NOT NULL)", c.scope.IncarnationID).Scan(&incarnationHistory); err != nil || incarnationHistory != 0 {
 		return errors.Join(ErrConflict, err)
 	}
 	allocation, err := readAllocation(ctx, tx, c.scope.DatabaseID)
@@ -408,7 +412,7 @@ func (c *sqliteCurrent) unreleasedHistory(ctx context.Context, tx *sql.Tx, p pla
 }
 
 func sqliteAllocationProducer(ctx context.Context, q dataQuerier, planID string) (string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT o.id FROM operations o WHERE o.plan_id=? AND o.kind='deploy' AND o.state='succeeded' AND EXISTS(SELECT 1 FROM events e WHERE e.operation_id=o.id AND e.kind='step' AND json_extract(e.payload,'$.step')='prepare_data' AND json_extract(e.payload,'$.outcome')='intent') AND EXISTS(SELECT 1 FROM events e WHERE e.operation_id=o.id AND e.kind='step' AND json_extract(e.payload,'$.step')='prepare_data' AND json_extract(e.payload,'$.outcome')='completed') LIMIT 2`, planID)
+	rows, err := q.QueryContext(ctx, `SELECT o.id FROM operations o WHERE o.plan_id=? AND o.kind='deploy' AND o.state='succeeded' AND EXISTS(SELECT 1 FROM events e WHERE e.operation_id=o.id AND e.kind='step' AND json_extract(CAST(e.payload AS TEXT),'$.step')='prepare_data' AND json_extract(CAST(e.payload AS TEXT),'$.outcome')='intent') AND EXISTS(SELECT 1 FROM events e WHERE e.operation_id=o.id AND e.kind='step' AND json_extract(CAST(e.payload AS TEXT),'$.step')='prepare_data' AND json_extract(CAST(e.payload AS TEXT),'$.outcome')='completed') LIMIT 2`, planID)
 	if err != nil {
 		return "", err
 	}
@@ -429,8 +433,7 @@ func sqliteAllocationProducer(ctx context.Context, q dataQuerier, planID string)
 
 func (c sqliteCurrent) unreleasedPending(ctx context.Context, q dataQuerier, in sqliteprep.Input) error {
 	var count int
-	query := `SELECT (SELECT count(*) FROM data_credential_rotations WHERE binding_id=? AND stage NOT IN ('active','verified','superseded'))+(SELECT count(*) FROM data_replica_revisions WHERE binding_id=? AND stage NOT IN ('active','cancelled'))`
-	if err := q.QueryRowContext(ctx, query, c.scope.BindingID, c.scope.BindingID).Scan(&count); err != nil || count != 0 {
+	if err := q.QueryRowContext(ctx, "SELECT count(*) FROM databases WHERE id=? AND pending_replica_change IS NOT NULL", c.scope.DatabaseID).Scan(&count); err != nil || count != 0 {
 		return errors.Join(ErrConflict, err)
 	}
 	rows, err := q.QueryContext(ctx, "SELECT id FROM operations WHERE app=? AND state NOT IN ('succeeded','failed','rolled_back','recovery_required') ORDER BY id LIMIT 65", in.App)
@@ -491,13 +494,12 @@ func (c sqliteCurrent) admitUnreleasedPending(ctx context.Context, q dataQuerier
 		if ref.DatabaseID != c.scope.DatabaseID {
 			continue
 		}
-		var raw []byte
-		if err = q.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_preparations WHERE id=?", ref.PreparationID).Scan(&raw); err != nil {
+		rec, _, _, err := readSQLitePrepRecord(ctx, q, ref.PreparationID)
+		if err != nil {
 			return err
 		}
-		intent, err := sqliteprep.DecodeIntent(raw)
-		if err != nil || intent.Input != in || intent.Fence != ref.Fence {
-			return errors.Join(ErrConflict, err)
+		if rec.Intent.Input != in || rec.Intent.Fence != ref.Fence {
+			return ErrConflict
 		}
 		return nil
 	}
@@ -505,7 +507,10 @@ func (c sqliteCurrent) admitUnreleasedPending(ctx context.Context, q dataQuerier
 }
 
 func sqliteInitEntries(ctx context.Context, q dataQuerier, database data.DatabaseID) ([]sqliteInitHistory, error) {
-	rows, err := q.QueryContext(ctx, `SELECT o.id,o.plan_id,o.fence_id FROM data_init_operations o JOIN data_init_plans p ON p.id=o.plan_id JOIN data_fences f ON f.id=o.fence_id WHERE f.database_id=? OR json_extract(p.canonical,'$.database.database_id')=? ORDER BY o.id LIMIT 65`, database, database)
+	rows, err := q.QueryContext(ctx, `SELECT o.id,o.secret_ref,COALESCE(o.effect_fence_id,'')
+		FROM operations o JOIN plans p ON p.id=o.secret_ref AND p.kind=?
+		WHERE o.kind=? AND o.effect_state IS NOT NULL AND p.database_id=? ORDER BY o.id LIMIT 65`,
+		initializationPlanKind, ops.DataInitApply, database)
 	if err != nil {
 		return nil, err
 	}
@@ -530,7 +535,8 @@ func sqliteInitEntries(ctx context.Context, q dataQuerier, database data.Databas
 }
 
 func sqliteInitTerminal(ctx context.Context, q dataQuerier, entry *sqliteInitHistory) error {
-	rows, err := q.QueryContext(ctx, "SELECT sequence,state,created_at,receipt FROM data_init_events WHERE operation_id=? ORDER BY sequence LIMIT 10", entry.Operation)
+	rows, err := q.QueryContext(ctx, `SELECT created_at,payload FROM events
+		WHERE operation_id=? AND kind='step' AND json_extract(CAST(payload AS TEXT),'$.step') LIKE 'init_%' ORDER BY seq LIMIT 16`, entry.Operation)
 	if err != nil {
 		return err
 	}
@@ -538,18 +544,23 @@ func sqliteInitTerminal(ctx context.Context, q dataQuerier, entry *sqliteInitHis
 	previous := ""
 	var previousAt time.Time
 	for rows.Next() {
-		var sequence int
-		var state, at string
-		var receipt []byte
-		if err = rows.Scan(&sequence, &state, &at, &receipt); err != nil {
+		var at string
+		var payload []byte
+		if err = rows.Scan(&at, &payload); err != nil {
 			return err
 		}
+		var step ops.StepPayload
 		eventAt, timeErr := time.Parse(time.RFC3339Nano, at)
-		if timeErr != nil || eventAt.IsZero() || eventAt.Before(previousAt) || state == "restore_point_verified" && len(receipt) == 0 || state != "restore_point_verified" && receipt != nil || sequence != entry.Sequence+1 || !sqliteInitEdge(previous, state) {
+		if timeErr != nil || eventAt.IsZero() || eventAt.Before(previousAt) || json.Unmarshal(payload, &step) != nil || !strings.HasPrefix(step.Step, "init_") {
 			return &IntegrityError{}
 		}
-		raw, _ := json.Marshal([]any{sequence, state, at, receipt})
-		entry.Sequence, entry.Terminal, entry.EventSHA256 = sequence, state, sqliteHash(raw)
+		state := strings.TrimPrefix(step.Step, "init_")
+		if !sqliteInitEdge(previous, state) {
+			return &IntegrityError{}
+		}
+		entry.Sequence++
+		raw, _ := json.Marshal([]any{entry.Sequence, state, at})
+		entry.Terminal, entry.EventSHA256 = state, sqliteHash(raw)
 		if entry.Sequence == 1 {
 			entry.startedAt = eventAt
 		}
@@ -586,17 +597,21 @@ func (c sqliteCurrent) validateInitEntry(ctx context.Context, q dataQuerier, ent
 	if p.Database != c.permit.Database || p.ReplicaEpoch != c.scope.EpochID || p.RemotePrefix != strings.TrimSuffix(c.scope.RemotePrefix, "/") || p.Request.App != c.scope.App || p.TargetHash != c.unreleased.DeclarationTargetSHA256 {
 		return p, "", ErrConflict
 	}
-	var fenceState string
-	if err = q.QueryRowContext(ctx, "SELECT state FROM data_fences WHERE id=? AND operation_id=? AND database_id=? AND incarnation_id=?", entry.Fence, entry.Operation, c.scope.DatabaseID, c.scope.IncarnationID).Scan(&fenceState); err != nil || fenceState != "released" {
+	if !data.ValidID(entry.Fence) {
+		return p, "", ErrConflict
+	}
+	var held int
+	if err = q.QueryRowContext(ctx, "SELECT count(*) FROM databases WHERE id=? AND fence_id=?", c.scope.DatabaseID, entry.Fence).Scan(&held); err != nil || held != 0 {
 		return p, "", errors.Join(ErrConflict, err)
 	}
-	var outer string
 	var outerCount int
 	if err = q.QueryRowContext(ctx, "SELECT count(*) FROM operations WHERE kind='data_init_apply' AND secret_ref=? AND requester=? AND app=?", p.ID, p.Requester.String(), p.Request.App).Scan(&outerCount); err != nil || outerCount != 1 {
 		return p, "", errors.Join(ErrConflict, err)
 	}
-	if err = q.QueryRowContext(ctx, "SELECT id FROM operations WHERE kind='data_init_apply' AND secret_ref=? AND requester=? AND app=? AND state IN ('succeeded','failed','recovery_required')", p.ID, p.Requester.String(), p.Request.App).Scan(&outer); err != nil {
-		return p, "", err
+	var outer string
+	if err = q.QueryRowContext(ctx, "SELECT id FROM operations WHERE id=? AND kind='data_init_apply' AND secret_ref=? AND requester=? AND app=? AND app_id=? AND effect_fence_id=? AND effect_state=? AND state IN ('succeeded','failed','recovery_required')",
+		entry.Operation, p.ID, p.Requester.String(), p.Request.App, c.scope.IncarnationID, entry.Fence, entry.Terminal).Scan(&outer); err != nil {
+		return p, "", errors.Join(ErrConflict, err)
 	}
 	origin, d, err := readUnreleasedDeclaration(ctx, q, p.Request.FirstReleasePlan, c.scope.IncarnationID)
 	if err != nil || origin.DesiredHash != p.DesiredHash || origin.Target != c.unreleased.DeclarationTarget {
@@ -608,7 +623,7 @@ func (c sqliteCurrent) validateInitEntry(ctx context.Context, q dataQuerier, ent
 		return p, "", errors.Join(ErrConflict, err)
 	}
 	var verifications int
-	if err = q.QueryRowContext(ctx, "SELECT count(*) FROM data_init_events WHERE operation_id=? AND state='restore_point_verified'", entry.Operation).Scan(&verifications); err != nil || verifications > 1 {
+	if err = q.QueryRowContext(ctx, "SELECT count(*) FROM events WHERE operation_id=? AND kind='step' AND json_extract(CAST(payload AS TEXT),'$.step')='init_restore_point_verified'", entry.Operation).Scan(&verifications); err != nil || verifications > 1 {
 		return p, "", errors.Join(ErrConflict, err)
 	}
 	if verifications == 1 {
@@ -624,31 +639,31 @@ func (c sqliteCurrent) validateInitEntry(ctx context.Context, q dataQuerier, ent
 	}
 
 	var count int
-	if err = q.QueryRowContext(ctx, "SELECT count(*) FROM data_writer_history WHERE database_id=? AND operation_id=?", c.scope.DatabaseID, entry.Operation).Scan(&count); err != nil || count != 1 || c.accepted[p.Definition.Marker] != p.Definition.CatalogSHA256 {
+	if err = q.QueryRowContext(ctx, "SELECT count(*) FROM databases WHERE id=? AND initialized_by=? AND writer_attempted=0", c.scope.DatabaseID, entry.Operation).Scan(&count); err != nil || count != 1 || c.accepted[p.Definition.Marker] != p.Definition.CatalogSHA256 {
 		return p, "", errors.Join(ErrConflict, err)
 	}
 	return p, outer, nil
 }
 
 func validateInitVerification(ctx context.Context, q dataQuerier, p datainit.Plan, operation string) error {
-	var raw, registeredRaw []byte
-	if err := q.QueryRowContext(ctx, "SELECT receipt FROM data_init_events WHERE operation_id=? AND state='restore_point_verified'", operation).Scan(&raw); err != nil {
+	var raw []byte
+	if err := q.QueryRowContext(ctx, "SELECT initialization_receipt FROM backup_points WHERE initialization_operation_id=?", operation).Scan(&raw); err != nil {
 		return err
 	}
 	var verified datainit.VerifiedRestorePoint
-	if len(raw) > 16384 || json.Unmarshal(raw, &verified) != nil || !verified.Admits(p, verified.Receipt.ObservedAt) || verified.Receipt.OperationID != operation+"-empty-verify" {
+	if len(raw) > 16384 || !decodePointRecord(raw, &verified) || !verified.Admits(p, verified.Receipt.ObservedAt) || verified.Receipt.OperationID != operation+"-empty-verify" {
 		return &IntegrityError{}
 	}
-	canonical, _ := json.Marshal(verified)
-	if !bytes.Equal(raw, canonical) {
-		return &IntegrityError{}
+	row, err := readSQLitePointRow(ctx, q, verified.PointID)
+	if err != nil || row.database != p.Database.DatabaseID || row.binding != p.Database.ReplicaBindingID || row.epoch != p.ReplicaEpoch {
+		return errors.Join(&IntegrityError{}, err)
 	}
-	if err := q.QueryRowContext(ctx, "SELECT canonical FROM data_restore_points WHERE id=? AND binding_id=? AND epoch_id=?", verified.PointID, p.Database.ReplicaBindingID, p.ReplicaEpoch).Scan(&registeredRaw); err != nil {
+	registered, err := decodeSQLiteOrigin(row, p.RemotePrefix)
+	if err != nil {
 		return err
 	}
-	var registered data.SQLiteRestorePoint
 	source := verified.Receipt.Source.Snapshot
-	if json.Unmarshal(registeredRaw, &registered) != nil || registered.Validate() != nil || registered.Kind != data.RestorePointSnapshot || registered.Snapshot == nil || registered.ID != verified.PointID || registered.Schema.State != data.VerifiedEmpty || registered.Schema.DatabaseID != p.Database.DatabaseID || registered.Snapshot.ObjectKey != source.ObjectKey || registered.Snapshot.SHA256 != source.SHA256 || registered.Snapshot.Size != source.Size || !registered.RecordedAt.Equal(verified.Receipt.ObservedAt) {
+	if registered.Validate() != nil || registered.Kind != data.RestorePointSnapshot || registered.Snapshot == nil || registered.ID != verified.PointID || registered.Schema.State != data.VerifiedEmpty || registered.Schema.DatabaseID != p.Database.DatabaseID || registered.Snapshot.ObjectKey != source.ObjectKey || registered.Snapshot.SHA256 != source.SHA256 || registered.Snapshot.Size != source.Size || !registered.RecordedAt.Equal(verified.Receipt.ObservedAt) {
 		return &IntegrityError{}
 	}
 	return nil
@@ -719,7 +734,10 @@ func validateRetainedUnreleased(ctx context.Context, q dataQuerier, i sqliteprep
 
 func retainedUnreleasedInitializer(ctx context.Context, q dataQuerier, p plan.Plan, i sqliteprep.Intent) error {
 	var operation, planID string
-	err := q.QueryRowContext(ctx, `SELECT o.id,o.plan_id FROM data_init_operations o JOIN data_init_plans p ON p.id=o.plan_id JOIN data_init_events e ON e.operation_id=o.id WHERE json_extract(p.canonical,'$.database.database_id')=? AND e.state='succeeded' AND json_extract(p.canonical,'$.request.first_release_plan')=?`, i.Scope.DatabaseID, p.Hash).Scan(&operation, &planID)
+	err := q.QueryRowContext(ctx, `SELECT o.id,o.secret_ref FROM operations o
+		JOIN plans p ON p.id=o.secret_ref AND p.kind=?
+		WHERE o.kind=? AND o.effect_state='succeeded' AND p.database_id=? AND json_extract(CAST(p.canonical AS TEXT),'$.request.first_release_plan')=?`,
+		initializationPlanKind, ops.DataInitApply, i.Scope.DatabaseID, p.Hash).Scan(&operation, &planID)
 	if err != nil {
 		return err
 	}
@@ -759,7 +777,9 @@ func validateUnreleasedDecision(p plan.Plan, d policy.Desired) error {
 }
 
 func sqliteUnreleasedActivationProducers(ctx context.Context, q dataQuerier, app string, binding data.ReplicaBindingID) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id FROM operations WHERE app=? AND kind='credential_activation' AND secret_ref IN (SELECT json_extract(canonical,'$.plan_id') FROM data_credential_records WHERE binding_id=?) ORDER BY id LIMIT 65`, app, binding)
+	rows, err := q.QueryContext(ctx, `SELECT id FROM operations WHERE app=? AND kind='credential_activation'
+		AND secret_ref IN (SELECT json_extract(CAST(p.canonical AS TEXT),'$.plan_id') FROM plans p JOIN databases d ON d.id=p.database_id WHERE p.kind='active_credentials' AND d.binding_id=?)
+		ORDER BY id LIMIT 65`, app, binding)
 	if err != nil {
 		return nil, err
 	}

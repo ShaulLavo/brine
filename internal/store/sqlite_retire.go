@@ -11,7 +11,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/result"
-	"github.com/ShaulLavo/brine/internal/strictjson"
 )
 
 type SQLiteRetireInput struct {
@@ -55,33 +54,35 @@ func (s *Store) SaveSQLiteRetireInput(ctx context.Context, in SQLiteRetireInput)
 	if err != nil || len(raw) > sqliteTaskInputLimit {
 		return "", ErrInvalid
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
+	id := sqliteHash(raw)
+	err = s.withWrite(ctx, func(tx *sql.Tx) error {
+		p, err := loadArchivePlan(ctx, tx, in.PlanID)
+		if err != nil || p.Removal == nil || p.Candidate.App != in.App {
+			return errors.Join(ErrConflict, err)
+		}
+		if in.Kind == ops.SQLiteRetire && !s.removalNow().Before(p.Removal.ExpiresAt) {
+			return result.New(result.PlanStale, ErrConflict)
+		}
+		if in.Kind == ops.SQLiteRetireResolve {
+			if _, err = readSQLiteRetireOriginal(ctx, tx, p, in.OriginalOperationID); err != nil {
+				return err
+			}
+		}
+		key := sqliteRetireInputKey(id)
+		if _, err = tx.ExecContext(ctx, `INSERT INTO plans(id,app,kind,canonical,content_hash)
+			VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, key, in.App, sqliteRetireInputPlanKind, raw, digest(raw)); err != nil {
+			return err
+		}
+		var stored []byte
+		if err = tx.QueryRowContext(ctx, "SELECT canonical FROM plans WHERE id=? AND kind=?", key, sqliteRetireInputPlanKind).Scan(&stored); err != nil || !bytes.Equal(stored, raw) {
+			return errors.Join(ErrConflict, err)
+		}
+		return nil
+	})
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = tx.Rollback() }()
-	p, err := loadArchivePlan(ctx, tx, in.PlanID)
-	if err != nil || p.Removal == nil || p.Candidate.App != in.App {
-		return "", errors.Join(ErrConflict, err)
-	}
-	if in.Kind == ops.SQLiteRetire && !s.removalNow().Before(p.Removal.ExpiresAt) {
-		return "", result.New(result.PlanStale, ErrConflict)
-	}
-	if in.Kind == ops.SQLiteRetireResolve {
-		if _, err = readSQLiteRetireOriginal(ctx, tx, p, in.OriginalOperationID); err != nil {
-			return "", err
-		}
-	}
-	id := sqliteHash(raw)
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_retire_inputs VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING", id, in.Kind, in.App, in.PlanID, in.OriginalOperationID, in.Disposition, raw); err != nil {
-		return "", err
-	}
-	var stored []byte
-	if err = tx.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_retire_inputs WHERE id=?", id).Scan(&stored); err != nil || !bytes.Equal(stored, raw) {
-		return "", errors.Join(ErrConflict, err)
-	}
-	return id, tx.Commit()
+	return id, nil
 }
 
 func readSQLiteRetireOperation(ctx context.Context, q dataQuerier, id string) (ops.Operation, SQLiteRetireInput, error) {
@@ -98,13 +99,13 @@ func readSQLiteRetireInput(ctx context.Context, q dataQuerier, op ops.Operation)
 	if !isSQLiteRetireKind(op.Kind) {
 		return in, ErrConflict
 	}
-	var columns SQLiteRetireInput
 	var raw []byte
-	err := q.QueryRowContext(ctx, "SELECT kind,app,plan_id,original_operation_id,disposition,canonical FROM data_sqlite_retire_inputs WHERE id=?", op.SecretRef).Scan(&columns.Kind, &columns.App, &columns.PlanID, &columns.OriginalOperationID, &columns.Disposition, &raw)
+	var inputHash sql.NullString
+	err := q.QueryRowContext(ctx, "SELECT input,input_hash FROM operations WHERE id=?", op.ID).Scan(&raw, &inputHash)
 	if err != nil {
 		return in, err
 	}
-	if len(raw) > sqliteTaskInputLimit || json.Unmarshal(raw, &in) != nil || !in.valid() || in != columns {
+	if len(raw) == 0 || len(raw) > sqliteTaskInputLimit || !inputHash.Valid || inputHash.String != digest(raw) || json.Unmarshal(raw, &in) != nil || !in.valid() {
 		return in, &IntegrityError{}
 	}
 	canonical, err := json.Marshal(in)
@@ -131,9 +132,8 @@ func readSQLiteRetireOriginal(ctx context.Context, q dataQuerier, p archive.Plan
 	if err != nil || op.Kind != ops.SQLiteRetire || op.State != ops.RecoveryRequired || in.PlanID != p.ID || op.App != p.Candidate.App || op.Requester != p.Requester {
 		return op, errors.Join(ErrConflict, err)
 	}
-	var count int
-	err = q.QueryRowContext(ctx, "SELECT count(*) FROM data_sqlite_archive_attempts a JOIN data_archive_operations o ON o.id=a.archive_operation_id WHERE o.plan_id=? AND a.task_operation_id=?", p.ID, id).Scan(&count)
-	if err != nil || count != 1 {
+	attempt, err := readArchiveAttemptByPlan(ctx, q, p.ID)
+	if err != nil || attempt.TaskOperationID != id {
 		return op, errors.Join(ErrConflict, err)
 	}
 	return op, nil
@@ -165,8 +165,8 @@ func sameSQLiteRetireTask(a, b ops.Operation) bool {
 
 func readSQLiteRetireSuccess(ctx context.Context, q dataQuerier, op ops.Operation, in SQLiteRetireInput) (archive.RemovalReceipt, error) {
 	var raw []byte
-	if err := q.QueryRowContext(ctx, "SELECT canonical FROM operation_outcomes WHERE operation_id=?", op.ID).Scan(&raw); err != nil {
-		return archive.RemovalReceipt{}, err
+	if err := q.QueryRowContext(ctx, "SELECT outcome FROM operations WHERE id=?", op.ID).Scan(&raw); err != nil || len(raw) == 0 {
+		return archive.RemovalReceipt{}, errors.Join(&IntegrityError{}, err)
 	}
 	outcome, err := ops.DecodeTaskOutcome(op, raw)
 	if err != nil {
@@ -176,9 +176,12 @@ func readSQLiteRetireSuccess(ctx context.Context, q dataQuerier, op ops.Operatio
 	if err != nil || r.OperationID != op.ID || r.PlanID != in.PlanID || op.Kind == ops.SQLiteRetireResolve && in.Disposition != map[string]string{"retired": "continue", "abandoned": "abandon"}[r.Outcome] {
 		return r, &IntegrityError{}
 	}
-	var archiveID, attempt, completing, decision string
-	err = q.QueryRowContext(ctx, "SELECT archive_id,attempt_operation_id,completing_operation_id,outcome FROM data_sqlite_archive_completions WHERE completing_operation_id=?", op.ID).Scan(&archiveID, &attempt, &completing, &decision)
-	if err != nil || string(r.ArchiveID) != archiveID || r.AttemptOperationID != attempt || r.OperationID != completing || r.Outcome != decision || op.Kind == ops.SQLiteRetire && attempt != op.ID || op.Kind == ops.SQLiteRetireResolve && attempt != op.RecoveryOf {
+	attempt, err := readArchiveAttemptByArchive(ctx, q, r.ArchiveID)
+	if err != nil {
+		return r, errors.Join(&IntegrityError{}, err)
+	}
+	comp, err := readArchiveCompletion(ctx, q, attempt.TaskOperationID)
+	if err != nil || comp == nil || comp.AttemptOperationID != r.AttemptOperationID || comp.CompletingOperationID != op.ID || comp.Outcome != r.Outcome || op.Kind == ops.SQLiteRetire && comp.AttemptOperationID != op.ID || op.Kind == ops.SQLiteRetireResolve && comp.AttemptOperationID != op.RecoveryOf {
 		return r, errors.Join(&IntegrityError{}, err)
 	}
 	p, err := loadArchivePlan(ctx, q, in.PlanID)
@@ -189,43 +192,73 @@ func readSQLiteRetireSuccess(ctx context.Context, q dataQuerier, op ops.Operatio
 }
 
 func (s *Store) FailUnclaimedSQLiteRetire(ctx context.Context, task ops.Operation, code string) error {
-	return s.settleSQLiteRetire(ctx, task, ops.Failed, code)
+	return s.settleSQLiteRetire(ctx, task, ops.Preflight, ops.Failed, code)
 }
 
 func (s *Store) MarkSQLiteRetireRecovery(ctx context.Context, task ops.Operation, code string) error {
-	return s.settleSQLiteRetire(ctx, task, ops.RecoveryRequired, code)
+	return s.settleSQLiteRetire(ctx, task, ops.Preflight, ops.RecoveryRequired, code)
 }
 
-func (s *Store) settleSQLiteRetire(ctx context.Context, task ops.Operation, state ops.State, code string) error {
-	if code == "" || len(code) > 128 || state != ops.Failed && state != ops.RecoveryRequired {
+func (s *Store) ReconcileSQLiteRetire(ctx context.Context, task ops.Operation, expected, state ops.State, code string) error {
+	return s.settleSQLiteRetire(ctx, task, expected, state, code)
+}
+
+func validSQLiteRetireExpectedState(expected ops.State) bool {
+	return expected == ops.Preflight || expected == ops.Queued || expected == ops.LaunchUnknown
+}
+
+func (s *Store) settleSQLiteRetire(ctx context.Context, task ops.Operation, expected, state ops.State, code string) error {
+	if code == "" || len(code) > 128 || (state != ops.Failed && state != ops.RecoveryRequired) || !validSQLiteRetireExpectedState(expected) {
 		return ErrInvalid
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		op, in, err := readSQLiteRetireOperation(ctx, tx, task.ID)
+		if err != nil || !sameSQLiteRetireTask(op, task) || op.State != expected {
+			return errors.Join(ErrConflict, err)
+		}
+		if err := checkSQLiteRetireFailEligibility(ctx, tx, op, in.PlanID, expected, state); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, "UPDATE operations SET effect_state=? WHERE id=? AND effect_state IS NULL", code, op.ID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(ErrConflict, err)
+		}
+		failure := result.RecoveryRequired
+		if state == ops.Failed {
+			failure = result.Conflict
+		}
+		return completeTaskFromStateTx(ctx, tx, op.ID, expected, state, ops.TaskOutcome{Error: failure})
+	})
+}
+
+func checkSQLiteRetireFailEligibility(ctx context.Context, tx *sql.Tx, op ops.Operation, planID string, expected, target ops.State) error {
+	if target != ops.Failed {
+		return nil
+	}
+	var ownEffects int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM operations WHERE id=? AND (archive_id IS NOT NULL OR archive_recovery IS NOT NULL)", op.ID).Scan(&ownEffects); err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-	op, in, err := readSQLiteRetireOperation(ctx, tx, task.ID)
-	if err != nil || !sameSQLiteRetireTask(op, task) || op.State != ops.Preflight {
-		return errors.Join(ErrConflict, err)
+	if ownEffects != 0 {
+		return ErrConflict
 	}
-	var claimed int
-	err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_archive_operations WHERE plan_id=?", in.PlanID).Scan(&claimed)
-	if err != nil || state == ops.Failed && (claimed != 0 || op.Kind != ops.SQLiteRetire) {
-		return errors.Join(ErrConflict, err)
+	if expected != ops.Preflight {
+		return nil
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_retire_settlements VALUES(?,?)", op.ID, code); err != nil {
+	if op.Kind != ops.SQLiteRetire {
+		return ErrConflict
+	}
+	_, err := readArchiveAttemptByPlan(ctx, tx, planID)
+	if err == nil {
+		return ErrConflict
+	}
+	if !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	failure := result.RecoveryRequired
-	if state == ops.Failed {
-		failure = result.Conflict
-	}
-	if err = completeTaskTx(ctx, tx, op.ID, state, ops.TaskOutcome{Error: failure}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) ReadSQLiteRetireOutcome(ctx context.Context, id string) (*ops.TaskOutcome, error) {
@@ -247,15 +280,15 @@ func (s *Store) ReadSQLiteRetireOutcome(ctx context.Context, id string) (*ops.Ta
 
 func readSQLiteRetireOutcome(ctx context.Context, tx *sql.Tx, op ops.Operation, in SQLiteRetireInput) (*ops.TaskOutcome, error) {
 	var raw []byte
-	err := tx.QueryRowContext(ctx, "SELECT canonical FROM operation_outcomes WHERE operation_id=?", op.ID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := tx.QueryRowContext(ctx, "SELECT outcome FROM operations WHERE id=?", op.ID).Scan(&raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
 		if !op.State.IsTerminal() {
 			return nil, nil
 		}
 		return nil, checkSQLiteRetireLaunchFailure(ctx, tx, op)
-	}
-	if err != nil {
-		return nil, err
 	}
 	outcome, err := ops.DecodeTaskOutcome(op, raw)
 	if err != nil {
@@ -272,28 +305,22 @@ func readSQLiteRetireOutcome(ctx context.Context, tx *sql.Tx, op ops.Operation, 
 }
 
 func checkSQLiteRetireSettlement(ctx context.Context, q dataQuerier, op ops.Operation) error {
-	var code string
-	if err := q.QueryRowContext(ctx, "SELECT code FROM data_sqlite_retire_settlements WHERE operation_id=?", op.ID).Scan(&code); err != nil {
+	var code sql.NullString
+	if err := q.QueryRowContext(ctx, "SELECT effect_state FROM operations WHERE id=?", op.ID).Scan(&code); err != nil {
 		return err
 	}
-	if code == "" || op.State != ops.Failed && op.State != ops.RecoveryRequired {
+	if !code.Valid || code.String == "" || op.State != ops.Failed && op.State != ops.RecoveryRequired {
 		return &IntegrityError{}
 	}
 	if op.State != ops.Failed {
 		return nil
 	}
-	var claimed int
-	err := q.QueryRowContext(ctx, "SELECT count(*) FROM data_sqlite_archive_attempts WHERE task_operation_id=?", op.ID).Scan(&claimed)
-	if err != nil || claimed != 0 || op.Kind != ops.SQLiteRetire {
+	var ownEffects int
+	err := q.QueryRowContext(ctx, "SELECT count(*) FROM operations WHERE id=? AND (archive_id IS NOT NULL OR archive_recovery IS NOT NULL)", op.ID).Scan(&ownEffects)
+	if err != nil || ownEffects != 0 {
 		return errors.Join(&IntegrityError{}, err)
 	}
 	return nil
-}
-
-// strictSQLiteRetireObject is shared by canonical protected claim decoders.
-func strictSQLiteRetireObject(raw []byte, fields ...string) bool {
-	_, err := strictjson.Object(raw, fields...)
-	return len(raw) <= 4096 && err == nil
 }
 
 func (s *Store) removalNow() time.Time {

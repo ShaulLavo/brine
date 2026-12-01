@@ -78,9 +78,7 @@ func TestCandidateSchemaBeforeFirstCommittedRelease(t *testing.T) {
 	if err = s.RecordAllocation(ctx, receipt); !errors.Is(err, ErrConflict) {
 		t.Fatal("history repaired by replacement allocation", err)
 	}
-	if _, err = s.HoldDataFence(ctx, reserved.Database.DatabaseID, "fence-owner"); err != nil {
-		t.Fatal(err)
-	}
+	holdTestFence(t, s, reserved.Database.DatabaseID, string(desired.Name), "fence-owner")
 	if _, err = ro.CandidateWriterSchema(ctx, reserved.Database.IncarnationID, desired); !errors.Is(err, ErrConflict) {
 		t.Fatal("candidate bypassed held fence", err)
 	}

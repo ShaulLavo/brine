@@ -38,8 +38,9 @@ func setArchiveUDPRow(t *testing.T, s *Store, app, state string) {
 func TestUDPArchiveAdmissionRefusesLiveClaimsWithoutBlockingAbandon(t *testing.T) {
 	for _, state := range []string{"staged", "active", "releasing", "released"} {
 		t.Run(state, func(t *testing.T) {
-			s := openTest(t)
-			p, o, _ := preparedStoredArchive(t, s)
+			r := newRemovalFixture(t, false)
+			s, p := r.fx.s, r.plan
+			o := r.preparedArchive(r.claim())
 			setArchiveUDPRow(t, s, p.Candidate.App, state)
 			err := s.CheckArchiveUDP(t.Context(), p.Candidate.App)
 			if (err == nil) != (state == "released") {
@@ -65,7 +66,7 @@ func TestUDPArchiveAdmissionRefusesLiveClaimsWithoutBlockingAbandon(t *testing.T
 				t.Fatal(err)
 			}
 			done := archive.Disposition{ArchiveID: p.ArchiveID, Sequence: 2, Stage: archive.Abandoned, CommittedAt: time.Now().UTC()}
-			if _, err := s.FinishArchiveDisposition(t.Context(), o, current, done); err != nil {
+			if _, _, err := s.FinishRemoval(t.Context(), r.task.ID, o, current, done, r.guard); err != nil {
 				t.Fatal("safe abandonment blocked", err)
 			}
 		})
@@ -80,32 +81,24 @@ func TestUDPArchiveFinalTransactionRechecksLateClaim(t *testing.T) {
 }
 func assertArchiveFinalRechecksUDP(t *testing.T, state string) {
 	t.Helper()
-	s := openTest(t)
-	p, o, _ := preparedStoredArchive(t, s)
-	current := archive.Disposition{}
-	for _, stage := range []archive.DispositionStage{archive.CleanupIntent, archive.RuntimeRetired, archive.RenameIntent, archive.Renamed} {
-		next := archive.Disposition{ArchiveID: p.ArchiveID, Sequence: current.Sequence + 1, Stage: stage}
-		var err error
-		current, err = s.AdvanceArchiveDisposition(t.Context(), o, current, next)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	r := newRemovalFixture(t, false)
+	s, p := r.fx.s, r.plan
+	o := r.preparedArchive(r.claim())
+	current := removalReadyToFinish(t, r, o)
 	// A separate SQLite handle installs a claim after retirement admission.
-	other, err := OpenContext(t.Context(), s.dir)
+	other, err := OpenReadWrite(t.Context(), s.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = other.Close() }()
 	setArchiveUDPRow(t, other, p.Candidate.App, state)
-	done := archive.Disposition{ArchiveID: p.ArchiveID, Sequence: current.Sequence + 1, Stage: archive.Retired, CommittedAt: time.Now().UTC()}
-	done.RetainUntil = done.CommittedAt.Add(30 * 24 * time.Hour)
-	_, err = s.FinishArchiveDisposition(t.Context(), o, current, done)
+	done := archive.Disposition{ArchiveID: p.ArchiveID, Sequence: current.Sequence + 1, Stage: archive.Retired}
+	_, _, err = s.FinishRemoval(t.Context(), r.task.ID, o, current, done, r.guard)
 	if (err == nil) != (state == "released") {
 		t.Fatal(state, err)
 	}
 	var live bool
-	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM data_active_incarnations WHERE app=?)", p.Candidate.App).Scan(&live); err != nil {
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM apps WHERE name=? AND retired_at IS NULL)", p.Candidate.App).Scan(&live); err != nil {
 		t.Fatal(err)
 	}
 	if live != (state != "released") {

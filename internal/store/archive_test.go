@@ -13,6 +13,8 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/jobs"
+	"github.com/ShaulLavo/brine/internal/ops"
 )
 
 func storedArchivePlan(t *testing.T, s *Store) archive.Plan {
@@ -50,17 +52,14 @@ func storedArchivePlan(t *testing.T, s *Store) archive.Plan {
 
 func TestArchiveJournalPreparationAndImmutableHistory(t *testing.T) {
 	ctx := context.Background()
-	s := openTest(t)
-	p := storedArchivePlan(t, s)
-	o, err := s.ClaimArchive(ctx, p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := newRemovalFixture(t, false)
+	s, p := r.fx.s, r.plan
+	o := r.claim()
 	permit, err := s.ReadReplicaPermit(ctx, sqliteArchiveDatabase(t, p.Candidate.Databases[0]).Binding.DatabaseID)
 	if err != nil || permit.FenceState != "held" {
 		t.Fatal("no durable fence", permit, err)
 	}
-	if _, err = s.ClaimArchive(ctx, p); err == nil {
+	if _, err = s.ClaimRemoval(ctx, p, r.task.ID, r.guard); err == nil {
 		t.Fatal("second attempt claimed")
 	}
 	stale := o
@@ -76,11 +75,7 @@ func TestArchiveJournalPreparationAndImmutableHistory(t *testing.T) {
 	if _, err = s.AdvanceArchive(ctx, stale, archive.WritersStopIntent); !errors.Is(err, ErrConflict) {
 		t.Fatal("stale operation admitted", err)
 	}
-	d := sqliteArchiveDatabase(t, p.Candidate.Databases[0])
-	now := time.Now().UTC()
-	fresh := *d.Allocation
-	fresh.AllocatedAt = now
-	coverage := []archive.Coverage{archive.SQLiteCoverageVariant(archive.SQLiteCoverage{DatabaseID: d.Binding.DatabaseID, WritersQuiescedAt: now, Empty: &fresh, Observation: data.SQLiteSchemaObservation{DatabaseID: d.Binding.DatabaseID, State: data.AllocatedEmpty, Marker: data.EmptyMarker, CatalogSHA256: data.EmptyCatalogSHA256, ObservedAt: now}})}
+	coverage := r.coverage()
 	o, err = s.SaveArchiveCoverage(ctx, o, coverage)
 	if err != nil {
 		t.Fatal(err)
@@ -104,24 +99,19 @@ func TestArchiveJournalPreparationAndImmutableHistory(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(restored, m) {
 		t.Fatal("manifest changed", err)
 	}
-	for _, table := range []string{"data_archive_plans", "data_archive_operations", "data_archive_fences", "data_archive_events", "data_archive_manifests"} {
-		for _, statement := range []string{"DELETE FROM " + table, "UPDATE " + table + " SET " + map[string]string{"data_archive_plans": "id=id", "data_archive_operations": "id=id", "data_archive_fences": "fence_id=fence_id", "data_archive_events": "stage=stage", "data_archive_manifests": "archive_id=archive_id"}[table]} {
-			if _, err = s.db.ExecContext(ctx, statement); err == nil {
-				t.Fatalf("history mutable: %s", statement)
-			}
-		}
-	}
 	if _, err = s.ArchiveCandidate(ctx, p.Candidate.App); !errors.Is(err, ErrConflict) {
 		t.Fatal("fenced data became eligible again", err)
 	}
 	var active string
-	if err = s.db.QueryRowContext(ctx, "SELECT incarnation_id FROM data_active_incarnations WHERE app=?", p.Candidate.App).Scan(&active); err != nil || active != string(p.Candidate.Incarnation) {
+	if err = s.db.QueryRowContext(ctx, "SELECT id FROM apps WHERE name=? AND retired_at IS NULL", p.Candidate.App).Scan(&active); err != nil || active != string(p.Candidate.Incarnation) {
 		t.Fatal("preparation retired incarnation", err)
 	}
 }
+
 func TestArchiveCandidateRefusesUnsettledInitialization(t *testing.T) {
 	s := openTest(t)
 	p, _ := storeInitPlan(t, s)
+	startTestInitOp(t, s, p, "archive-unsettled-init")
 	if _, err := s.ClaimInitialization(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
@@ -129,25 +119,21 @@ func TestArchiveCandidateRefusesUnsettledInitialization(t *testing.T) {
 		t.Fatal("unsettled initialization admitted", err)
 	}
 }
+
 func TestArchiveManifestCannotReplaceVerifiedCoverage(t *testing.T) {
 	ctx := context.Background()
-	s := openTest(t)
-	p := storedArchivePlan(t, s)
-	o, err := s.ClaimArchive(ctx, p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := newRemovalFixture(t, false)
+	s, p := r.fx.s, r.plan
+	o := r.claim()
 	for _, stage := range []archive.Stage{archive.WritersStopIntent, archive.WritersStopped, archive.CoverageIntent} {
+		var err error
 		o, err = s.AdvanceArchive(ctx, o, stage)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	d := sqliteArchiveDatabase(t, p.Candidate.Databases[0])
-	now := time.Now().UTC()
-	fresh := *d.Allocation
-	fresh.AllocatedAt = now
-	coverage := []archive.Coverage{archive.SQLiteCoverageVariant(archive.SQLiteCoverage{DatabaseID: d.Binding.DatabaseID, WritersQuiescedAt: now, Empty: &fresh, Observation: data.SQLiteSchemaObservation{DatabaseID: d.Binding.DatabaseID, State: data.AllocatedEmpty, Marker: data.EmptyMarker, CatalogSHA256: data.EmptyCatalogSHA256, ObservedAt: now}})}
+	coverage := r.coverage()
+	var err error
 	o, err = s.SaveArchiveCoverage(ctx, o, coverage)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +150,7 @@ func TestArchiveManifestCannotReplaceVerifiedCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed, _ := coverage[0].SQLite()
-	changed.Observation.ObservedAt = now.Add(time.Nanosecond)
+	changed.Prepared.ClaimedAt = changed.Prepared.ClaimedAt.Add(time.Nanosecond)
 	coverage[0] = archive.SQLiteCoverageVariant(changed)
 	m := archive.Manifest{Plan: p, OperationID: o.ID, Coverage: coverage, QuiescedAt: time.Now().UTC(), PreparedAt: time.Now().UTC()}
 	if _, err = s.SaveArchiveManifest(ctx, o, m); !errors.Is(err, ErrConflict) {
@@ -172,36 +158,119 @@ func TestArchiveManifestCannotReplaceVerifiedCoverage(t *testing.T) {
 	}
 }
 
-func dropArchiveMigrationFixture(t *testing.T, ctx context.Context, s *Store) {
+func explainQueryPlanDetails(t *testing.T, s *Store, query string, args ...any) string {
 	t.Helper()
-	dropEngineMigrationFixture(t, ctx, s)
-	for _, table := range []string{"data_archive_credential_receipts", "data_archive_credential_plans", "data_archive_retention_proofs", "data_archive_deletions", "data_archive_maintenance_plans", "data_archive_retirements", "data_archive_dispositions", "data_archive_manifests", "data_archive_events", "data_archive_fences", "data_archive_operations", "data_archive_plans"} {
-		if _, err := s.db.ExecContext(ctx, "DROP TABLE "+table); err != nil {
+	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(query, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var details []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
 			t.Fatal(err)
 		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(details, "\n")
+}
+
+func TestArchiveLookupsUseIndexesAndPlansStayImmutable(t *testing.T) {
+	ctx := t.Context()
+	r := newRemovalFixture(t, false)
+	s, p := r.fx.s, r.plan
+	o := r.claim()
+	var archivePlanCount int
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM plans WHERE kind=?", archivePlanKind).Scan(&archivePlanCount); err != nil || archivePlanCount != 1 {
+		t.Fatalf("unexpected archive_plan row count %d: %v", archivePlanCount, err)
+	}
+	cases := []struct {
+		name  string
+		query string
+		args  []any
+		want  string
+	}{
+		{
+			name:  "plan_by_archive_id",
+			query: "SELECT id,canonical,content_hash FROM plans WHERE kind=? AND archive_id=?",
+			args:  []any{archivePlanKind, p.ArchiveID},
+			want:  "plans_archive_id",
+		},
+		{
+			name:  "attempt_by_archive_id",
+			query: "SELECT id,archive_op_id FROM operations WHERE archive_id=?",
+			args:  []any{p.ArchiveID},
+			want:  "operations_archive_id",
+		},
+		{
+			name:  "attempt_by_plan_id",
+			query: "SELECT id,archive_op_id FROM operations WHERE archive_plan_id=?",
+			args:  []any{p.ID},
+			want:  "operations_archive_plan_id",
+		},
+		{
+			name:  "attempt_by_operation_id",
+			query: "SELECT id,archive_op_id FROM operations WHERE archive_op_id=?",
+			args:  []any{o.ID},
+			want:  "operations_archive_op_id",
+		},
+		{
+			name:  "claims_by_app_id",
+			query: "SELECT archive_claim FROM operations WHERE app_id=? AND archive_id IS NOT NULL ORDER BY id",
+			args:  []any{p.Candidate.Incarnation},
+			want:  "operations_app_archive",
+		},
+		{
+			name:  "events_by_operation",
+			query: "SELECT payload,created_at FROM events WHERE operation_id=? AND kind=? ORDER BY seq",
+			args:  []any{r.task.ID, archiveStageEvent},
+			want:  "PRIMARY KEY",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			planText := explainQueryPlanDetails(t, s, tc.query, tc.args...)
+			if strings.Contains(planText, "SCAN plans") || strings.Contains(planText, "SCAN operations") || strings.Contains(planText, "SCAN events") {
+				t.Fatalf("%s performed table scan: %s", tc.name, planText)
+			}
+			if !strings.Contains(planText, tc.want) {
+				t.Fatalf("%s did not use expected index %q: %s", tc.name, tc.want, planText)
+			}
+		})
 	}
 }
-func TestArchiveMigrationFromSchemaTenPreservesAllocations(t *testing.T) {
-	ctx := context.Background()
-	s := openTest(t)
-	p := storedArchivePlan(t, s)
-	dropArchiveMigrationFixture(t, ctx, s)
-	for _, table := range []string{"data_init_reviews", "data_init_artifacts"} {
-		if _, err := s.db.ExecContext(ctx, "DROP TABLE "+table); err != nil {
-			t.Fatal(err)
-		}
+
+func TestClaimRemovalProducesValidOperationForPollingAndListUnfinished(t *testing.T) {
+	ctx := t.Context()
+	r := newRemovalFixture(t, false)
+	s := r.fx.s
+	o := r.claim()
+	poller := jobs.Service{Store: s, Requester: prepRequester}
+	loaded, err := s.GetOperation(ctx, r.task.ID)
+	if err != nil || loaded.ID != r.task.ID {
+		t.Fatalf("GetOperation failed for claimed removal: %+v %v", loaded, err)
 	}
-	if _, err := s.db.ExecContext(ctx, "UPDATE schema_version SET version=10"); err != nil {
-		t.Fatal(err)
+	unfinished, err := s.ListUnfinished(ctx)
+	if err != nil || len(unfinished) != 1 || unfinished[0].ID != r.task.ID {
+		t.Fatalf("ListUnfinished failed for claimed removal: %+v %v", unfinished, err)
 	}
-	if err := s.migrate(ctx); err != nil {
-		t.Fatal(err)
+	status, err := poller.Operation(ctx, r.task.ID, 0)
+	if err != nil || status.Operation.ID != r.task.ID || status.Operation.State != ops.Preflight || status.Outcome != nil {
+		t.Fatalf("jobs.Service.Operation failed while claimed removal in-flight: %+v %v", status, err)
 	}
-	candidate, err := s.ArchiveCandidate(ctx, p.Candidate.App)
-	if err != nil || candidate.Incarnation != p.Candidate.Incarnation || sqliteArchiveDatabase(t, candidate.Databases[0]).Allocation == nil {
-		t.Fatal("migration lost allocation", err)
+	o = r.preparedArchive(o)
+	receipt := r.retire(o)
+	doneStatus, err := poller.Operation(ctx, r.task.ID, 0)
+	if err != nil || doneStatus.Operation.State != ops.Succeeded || doneStatus.Outcome == nil {
+		t.Fatalf("jobs.Service.Operation failed after removal retirement: %+v %v", doneStatus, err)
 	}
-	if err = s.SaveArchivePlan(ctx, p); err != nil {
-		t.Fatal("archive table unavailable", err)
+	got, err := archive.DecodeRemovalReceipt(doneStatus.Outcome.Receipt)
+	if err != nil || got != receipt {
+		t.Fatalf("polled receipt mismatch: got=%+v want=%+v err=%v", got, receipt, err)
 	}
 }

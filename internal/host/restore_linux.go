@@ -5,7 +5,6 @@ package host
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -40,19 +39,22 @@ func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, ope
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	state, err := openState(ctx, o.stateDir, stateReadOnly, nil)
+	state, err := openState(ctx, o.stateDir, stateReadOnly)
 	if err != nil {
 		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
 	}
 	defer func() { _ = state.Close() }()
-	// A point naming a SQLite preparation is admitted only by its retained
-	// source, before the ordinary committed and writer-schema gates.
 	if a.Point != "" {
-		prepared, err := state.ReadSQLitePreparedSource(ctx, a.App, a.Database, a.Point)
-		if err == nil {
-			return o.checkPrepared(ctx, prepared, operationID)
+		selection, err := state.ReadSQLiteRestoreSelection(ctx, a.App, a.Database, a.Point)
+		if err != nil {
+			return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
 		}
-		if !errors.Is(err, store.ErrNotFound) {
+		switch source := selection.(type) {
+		case store.SQLitePreparedSource:
+			return o.checkPrepared(ctx, source, operationID)
+		case store.SQLiteRestoreSource:
+			return o.checkOrdinary(ctx, state.Store, source.Scope, source.Writer, a, operationID, &source.Point)
+		default:
 			return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
 		}
 	}
@@ -68,16 +70,16 @@ func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, ope
 	if err != nil {
 		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
 	}
+	return o.checkOrdinary(ctx, state.Store, scope, declarations, a, operationID, nil)
+}
+
+func (o restoreTests) checkOrdinary(ctx context.Context, state *store.Store, scope store.CredentialScope, declarations store.WriterSchema, a dispatch.RestoreTestArgs, operationID string, point *data.SQLiteRestorePoint) (restore.SQLiteReceipt, error) {
 	request, err := restoreRequest(scope, declarations, a)
 	if err != nil {
 		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
 	}
-	if a.Point != "" {
-		point, err := state.ReadRestorePoint(ctx, a.Point, scope.Replica.BindingID, scope.Replica.EpochID)
-		if err != nil {
-			return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
-		}
-		request = requestAtPoint(request, point)
+	if point != nil {
+		request = requestAtPoint(request, *point)
 	}
 	request.OperationID = operationID
 	request.Budget = 9 * time.Minute

@@ -22,6 +22,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/inventory"
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/runnerstorage"
+	"github.com/ShaulLavo/brine/internal/store"
 )
 
 const recordDir = "/var/lib/brine-enrollment"
@@ -55,38 +56,39 @@ type ownedDir struct {
 	GID     int    `json:"gid"`
 }
 type hostRecord struct {
-	Update               *updateRecord          `json:"update,omitempty"`
-	AbortedUpdate        string                 `json:"aborted_update,omitempty"`
-	LastUpdate           string                 `json:"last_update,omitempty"`
-	UndoUpdate           *updateRetiredStage    `json:"undo_update,omitempty"`
-	AdmissionAbandonment *admissionAbandonment  `json:"admission_abandonment,omitempty"`
-	Admission            *admissionIdentity     `json:"admission,omitempty"`
-	RetainedPolicy       bool                   `json:"retained_policy,omitempty"`
-	SSHReloadPending     bool                   `json:"ssh_reload_pending,omitempty"`
-	Runtime              map[string]runtimeFile `json:"runtime"`
-	Journal              Journal                `json:"journal"`
-	ID                   string                 `json:"id"`
-	Key                  string                 `json:"key"`
-	BinaryHash           string                 `json:"binary_hash"`
-	GID                  int                    `json:"gid"`
-	UID                  int                    `json:"uid"`
-	Files                map[string]ownedFile   `json:"files"`
-	Dirs                 map[string]ownedDir    `json:"dirs"`
-	Packages             []Package              `json:"packages"`
-	CaddyActive          bool                   `json:"caddy_active"`
-	CaddyEnabled         bool                   `json:"caddy_enabled"`
+	Admission        *admissionIdentity     `json:"admission,omitempty"`
+	ControlStore     *store.BootstrapProof  `json:"control_store,omitempty"`
+	RetainedPolicy   bool                   `json:"retained_policy,omitempty"`
+	SSHReloadPending bool                   `json:"ssh_reload_pending,omitempty"`
+	Runtime          map[string]runtimeFile `json:"runtime"`
+	Journal          Journal                `json:"journal"`
+	ID               string                 `json:"id"`
+	Key              string                 `json:"key"`
+	BinaryHash       string                 `json:"binary_hash"`
+	GID              int                    `json:"gid"`
+	UID              int                    `json:"uid"`
+	Files            map[string]ownedFile   `json:"files"`
+	Dirs             map[string]ownedDir    `json:"dirs"`
+	Packages         []Package              `json:"packages"`
+	CaddyActive      bool                   `json:"caddy_active"`
+	CaddyEnabled     bool                   `json:"caddy_enabled"`
 }
 type host struct {
-	r           hostRecord
-	exec        localexec.Executor
-	source      []byte
-	identityKey []byte
-	updateEnv   *updateEnvironment
+	r                hostRecord
+	exec             localexec.Executor
+	source           []byte
+	identityKey      []byte
+	save             func(Journal) error
+	undoLease        io.Closer
+	acquireAdmission func(context.Context) (io.Closer, error)
 }
 
 func hash(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 func (h *host) Save(j Journal) error {
 	h.r.Journal = j
+	if h.save != nil {
+		return h.save(j)
+	}
 	data, err := json.Marshal(h.r)
 	if err != nil {
 		return err
@@ -187,7 +189,6 @@ func (h *host) facts(ctx context.Context, key []byte) (Facts, error) {
 		return Facts{}, err
 	}
 	facts, err := (Prober{FS: inventory.HostFS{}, Runner: probeRunner{h.exec}, IdentityKey: key, OwnedRunner: h.owned, CheckAuthorization: h.checkAuthorizedKeyPaths}).Collect(ctx)
-	facts.Pending = h.pendingSummary()
 	return facts, err
 }
 func readRecord() (hostRecord, error) {
@@ -235,9 +236,6 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 		return nil, err
 	}
 	h := &host{r: r, exec: localexec.ExecRunner{}, identityKey: req.IdentityKey}
-	if isUpdateAction(req.Action) && (r.ID == "" || r.Journal.Phase != Enrolled) {
-		return nil, errors.New("update requires completed enrollment")
-	}
 	if req.Action == "undo-probe" {
 		// Undo uses authenticated operator SSH and journal provenance, not deploy
 		// environment prerequisites. Unsafe SSH policy must not prevent removal.
@@ -257,7 +255,7 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 		if err != nil {
 			return nil, err
 		}
-		return Facts{HostKey: hostKey, OwnedRunner: owned, Pending: h.pendingSummary()}, nil
+		return Facts{HostKey: hostKey, OwnedRunner: owned}, nil
 	}
 	if req.Action == "probe" {
 		if h.r.ID == "" {
@@ -267,7 +265,7 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 		}
 		return h.facts(ctx, req.IdentityKey)
 	}
-	if !isUpdateAction(req.Action) && req.Action != "apply" && req.Action != "undo" && req.Action != "verify" {
+	if req.Action != "apply" && req.Action != "undo" && req.Action != "verify" {
 		return nil, errors.New("unknown enrollment action")
 	}
 	if req.Action == "verify" {
@@ -297,10 +295,7 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || info.Sys().(*syscall.Stat_t).Uid != 0 {
 		return nil, errors.New("unprotected enrollment journal directory")
 	}
-	flags := os.O_RDWR | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
-	if !isUpdateAction(req.Action) {
-		flags |= os.O_CREATE
-	}
+	flags := os.O_RDWR | os.O_CREATE | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
 	lock, err := os.OpenFile(recordDir+"/lock", flags, 0600)
 	if err != nil {
 		return nil, err
@@ -321,9 +316,6 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if isUpdateAction(req.Action) {
-		return h.updateOperation(ctx, req)
-	}
 	if h.r.ID != "" {
 		if err := h.requireFreshAdmission(ctx, false); err != nil {
 			return nil, err
@@ -333,7 +325,11 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 		if h.r.ID == "" {
 			return nil, errors.New("no Brine enrollment record; nothing may be removed")
 		}
-		if err = h.undoPreflight(); err != nil {
+		if err = h.acquireUndoAdmission(ctx); err != nil {
+			return nil, err
+		}
+		defer func() { _ = h.releaseUndoAdmission() }()
+		if err = h.undoPreflight(ctx); err != nil {
 			return nil, err
 		}
 		if err = Undo(ctx, h, &h.r.Journal, h.steps()); err != nil {
@@ -342,7 +338,7 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 		if err = h.absence(ctx); err != nil {
 			return nil, err
 		}
-		if err = h.removeEnrollmentRecord(ctx); err != nil {
+		if err = removeEnrollmentRecord(); err != nil {
 			return nil, err
 		}
 		return UndoResult{Removed: true, RetainedPolicy: h.r.RetainedPolicy}, nil
@@ -499,6 +495,16 @@ func (h *host) restoreFile(path string) error {
 		}
 		return nil
 	}
+	if path == binaryPath && !old.Existed {
+		s, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if err := installedBinaryMetadata(s, os.FileMode(old.Mode)); err != nil {
+			return errors.Join(errors.New("undo refused: recorded binary ownership changed"), err)
+		}
+		return os.Remove(path)
+	}
 	if hash(data) != old.Hash {
 		return errors.New("undo refused: recorded file hash changed")
 	}
@@ -588,7 +594,6 @@ func (h *host) steps() []Step {
 		{Name: "packages", Check: h.packagesInstalled, Apply: h.installPackages, Undo: h.removePackages},
 		{Name: "litestream", Check: h.checkLitestream, Apply: h.installLitestream, Undo: h.undoLitestream},
 		{Name: "admission", Check: h.checkAdmissionInstall, Apply: h.installAdmission, Undo: h.undoAdmission},
-		{Name: "admission-settle", Check: h.checkAdmissionSettle, Apply: h.installAdmissionSettle, Undo: h.undoAdmissionSettle},
 		{Name: "user", Check: h.checkUser, Apply: h.createUser, Undo: h.removeUser},
 		{Name: "layout", Check: h.checkLayout, Apply: h.layout, Undo: noop},
 		{Name: "runner-storage", Check: h.checkRunnerStorage, Apply: h.installRunnerStorage, Undo: h.undoRunnerStorage},
@@ -597,6 +602,7 @@ func (h *host) steps() []Step {
 			return err == nil, nil
 		}, Apply: command("loginctl", "enable-linger", "brine"), Undo: command("loginctl", "disable-linger", "brine")},
 		{Name: "binary", Check: func(context.Context) (bool, error) { return h.fileMatches(binary.path, h.r.BinaryHash) }, Apply: func(ctx context.Context) error { return h.file(ctx, binary.path, binary.render(h), binary.mode, false) }, Undo: func(context.Context) error { return h.restoreFile(binary.path) }},
+		{Name: "control-store", Check: h.checkControlStore, Apply: h.initializeControlStore, Undo: h.undoControlStore},
 		artifacts[artifactPolkit].step(h, "polkit"),
 		{Name: "caddy-tree", Check: h.checkCaddyTree, Apply: h.caddyTree, Undo: h.removeCaddyTree},
 		{Name: "caddy-import", Check: func(context.Context) (bool, error) {
@@ -1065,7 +1071,7 @@ func (h *host) removeUser(ctx context.Context) error {
 	if err = protectedParents(home); err != nil {
 		return err
 	}
-	if err = h.checkUndoHome(); err != nil {
+	if err = h.checkUndoHome(ctx); err != nil {
 		return err
 	}
 	return os.RemoveAll(home)
@@ -1132,7 +1138,7 @@ func (p probeRunner) RunStdout(ctx context.Context, path string, args ...string)
 }
 
 func (h *host) preflight(ctx context.Context) error {
-	for _, p := range []string{home, binaryPath, "/etc/caddy/brine", rulePath, sshDir, sshPolicyPath, reconcileUnitPath, reconcileGeneratorPath, admissionDir, settleUnitPath, LitestreamPath, "/etc/brine", runnerstorage.Path} {
+	for _, p := range []string{home, binaryPath, "/etc/caddy/brine", rulePath, sshDir, sshPolicyPath, reconcileUnitPath, reconcileGeneratorPath, admissionDir, LitestreamPath, "/etc/brine", runnerstorage.Path} {
 		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
 			return errors.New("preexisting enrollment resource refused")
 		}
@@ -1288,4 +1294,39 @@ func (h *host) checkApplyIntent(key string) error {
 		return errors.New("enrollment options differ from durable intent")
 	}
 	return nil
+}
+
+func removeEnrollmentRecord() error {
+	if err := protectedParents(recordDir + "/record.json"); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(recordDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() != "record.json" && entry.Name() != "lock" {
+			return errors.New("enrollment record directory contains unowned data")
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if err := permissionRecordMetadata(info); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{"record.json", "lock"} {
+		if err := os.Remove(filepath.Join(recordDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := os.Remove(recordDir); err != nil {
+		return err
+	}
+	parent, err := os.Open(filepath.Dir(recordDir))
+	if err != nil {
+		return err
+	}
+	return errors.Join(parent.Sync(), parent.Close())
 }

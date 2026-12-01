@@ -26,11 +26,11 @@ func TestSQLiteRetireResolverRequestReplay(t *testing.T) {
 func newRemovalResolverReplayRig(t *testing.T, disposition string) (*connectedRemovalRig, apps.ConfigPlan, jobs.Accepted) {
 	t.Helper()
 	source := newUnclaimedRemovalHostRigSource(t, false, false)
-	stage := archive.Quiesced
 	if disposition == "continue" {
-		stage = archive.Prepared
+		source.service.Journal = removalDispositionInterrupt{Store: source.prep.state, stage: archive.Renamed}
+	} else {
+		source.service.Journal = removalInterrupt{Store: source.prep.state, stage: archive.Quiesced}
 	}
-	source.service.Journal = removalInterrupt{Store: source.prep.state, stage: stage}
 	r := connectRemovalRig(t, source)
 	p := r.plan(t)
 	original := r.apply(t, p)

@@ -2,9 +2,8 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"net/url"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -16,50 +15,66 @@ import (
 // SQLite may create or update WAL sidecars. Use OpenSnapshotReadOnly when the
 // live filesystem must remain unchanged.
 func OpenReadOnly(ctx context.Context, stateDir string) (*Store, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	dir, err := filepath.Abs(stateDir)
 	if err != nil {
 		return nil, err
 	}
-	for _, path := range []string{dir, filepath.Join(dir, "control.db")} {
-		if e := readOnlyOwner(path); e != nil {
-			return nil, e
-		}
-		info, e := os.Lstat(path)
-		if e != nil {
-			return nil, e
-		}
-		if info.Mode()&os.ModeSymlink != 0 || (path == dir && !info.IsDir()) || (path != dir && !info.Mode().IsRegular()) || info.Mode().Perm()&0077 != 0 {
-			return nil, ErrInvalid
+	if err := readOnlyDirectory(dir); err != nil {
+		return nil, err
+	}
+	if err := privateRegularFile(filepath.Join(dir, controlFilename)); err != nil {
+		return nil, err
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := privateRegularFile(filepath.Join(dir, controlFilename+suffix)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
 	}
-	u := url.URL{Scheme: "file", Path: filepath.Join(dir, "control.db")}
-	q := u.Query()
-	q.Set("mode", "ro")
-	q.Add("_pragma", "query_only(ON)")
-	q.Add("_pragma", "busy_timeout(100)")
-	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite", u.String())
+	if err := classifyLiveSchemaWithoutSidecars(ctx, dir); err != nil {
+		return nil, err
+	}
+	db, err := openControlDB(dir, false)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	var count, version int
-	err = db.QueryRowContext(ctx, "SELECT count(*), COALESCE(max(version),-1) FROM schema_version").Scan(&count, &version)
-	if err != nil || count != 1 || version != SchemaVersion {
-		db.Close()
-		if err != nil {
-			return nil, err
-		}
-		return nil, &SchemaError{version}
+	version, err := controlCatalogVersion(ctx, db)
+	if err == nil && version != SchemaVersion {
+		err = &SchemaError{Version: version}
+	}
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
 	}
 	return &Store{db: db, dir: dir, readOnly: true}, nil
+}
+
+func OpenReadWrite(ctx context.Context, stateDir string) (*Store, error) {
+	read, err := OpenReadOnly(ctx, stateDir)
+	if err != nil {
+		return nil, err
+	}
+	dir := read.dir
+	if err := read.Close(); err != nil {
+		return nil, err
+	}
+	for _, name := range bootstrapLocks {
+		if err := privateRegularFile(filepath.Join(dir, name)); err != nil {
+			return nil, err
+		}
+	}
+	db, err := openControlDB(dir, true)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{db: db, dir: dir}, nil
 }
 
 // AppNames includes committed apps and apps with pending or failed operations.
 // Fetching one extra name lets diagnose report truncation without an unbounded inventory.
 func (s *Store) AppNames(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT app FROM release_heads UNION SELECT json_extract(canonical,'$.app') FROM plans UNION SELECT app FROM operations WHERE app<>'' ORDER BY 1 LIMIT 17`)
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM apps WHERE retired_at IS NULL AND current_release_id IS NOT NULL UNION SELECT app FROM plans WHERE app<>'' UNION SELECT app FROM operations WHERE app<>'' ORDER BY 1 LIMIT 17`)
 	if err != nil {
 		return nil, err
 	}
@@ -78,8 +93,8 @@ func (s *Store) RecentOperations(ctx context.Context, app string, limit int) ([]
 	if limit < 1 || limit > 10 {
 		return nil, ErrInvalid
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT o.id,COALESCE(o.plan_id,''),o.requester,o.idempotency_key,o.state,o.created_at,o.updated_at,o.kind,o.app,o.secret_ref,
- COALESCE((SELECT json_object('kind',kind,'payload',json(payload)) FROM events e WHERE e.operation_id=o.id AND (e.kind='failure' OR (e.kind='step' AND json_extract(e.payload,'$.outcome') IN ('failed','unknown') AND json_extract(e.payload,'$.code') IS NOT NULL)) ORDER BY seq DESC LIMIT 1),'')
+	rows, err := s.db.QueryContext(ctx, `SELECT o.id,COALESCE(o.plan_id,''),o.requester,o.idempotency_key,o.state,o.created_at,o.updated_at,o.kind,o.app,o.secret_ref,COALESCE(o.recovery_of,''),
+ COALESCE((SELECT json_object('kind',kind,'payload',json(CAST(payload AS TEXT))) FROM events e WHERE e.operation_id=o.id AND (e.kind='failure' OR (e.kind='step' AND json_extract(CAST(e.payload AS TEXT),'$.outcome') IN ('failed','unknown') AND json_extract(CAST(e.payload AS TEXT),'$.code') IS NOT NULL)) ORDER BY seq DESC LIMIT 1),'')
  FROM operations o WHERE o.app=? ORDER BY julianday(o.updated_at) DESC,o.updated_at DESC,o.id DESC LIMIT ?`, app, limit)
 	if err != nil {
 		return nil, err
@@ -91,7 +106,7 @@ func (s *Store) RecentOperations(ctx context.Context, app string, limit int) ([]
 		var created, updated string
 		var payload []byte
 		o := &record.Operation
-		if err = rows.Scan(&o.ID, &o.PlanID, &o.Requester, &o.IdempotencyKey, &o.State, &created, &updated, &o.Kind, &o.App, &o.SecretRef, &payload); err != nil {
+		if err = rows.Scan(&o.ID, &o.PlanID, &o.Requester, &o.IdempotencyKey, &o.State, &created, &updated, &o.Kind, &o.App, &o.SecretRef, &o.RecoveryOf, &payload); err != nil {
 			return nil, err
 		}
 		// Match the journal reader's timestamp and state validation without exposing payload text.
@@ -136,7 +151,7 @@ func EmptyStateDirectory(ctx context.Context, stateDir string) (bool, error) {
 	if !os.IsNotExist(err) {
 		return false, err
 	}
-	if err = secureStateDir(dir); err != nil {
+	if err = readOnlyDirectory(dir); err != nil {
 		return false, err
 	}
 	entries, err := os.ReadDir(dir)

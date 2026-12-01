@@ -37,10 +37,7 @@ func TestSQLiteRetireApplyRefusesCorruptLookupWithoutDeployFallback(t *testing.T
 	p := r.plan(t)
 	db := removalControlDB(t, r.source.prep.root)
 	before := removalRowCount(t, db, "SELECT count(*) FROM operations")
-	if _, err := db.ExecContext(t.Context(), "DROP TRIGGER data_archive_plans_no_UPDATE"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(t.Context(), "UPDATE data_archive_plans SET canonical=? WHERE id=?", []byte(`{}`), p.PlanID); err != nil {
+	if _, err := db.ExecContext(t.Context(), "UPDATE plans SET canonical=? WHERE id=? AND kind='archive_plan'", []byte(`{}`), p.PlanID); err != nil {
 		t.Fatal(err)
 	}
 	response, err := r.response(t, "apply", dispatch.ApplyArgs{PlanID: p.PlanID, IdempotencyKey: "corrupt-lookup"})
@@ -95,12 +92,12 @@ func TestSQLiteRetireMissingPreparationSavesNothing(t *testing.T) {
 	u.initialize(t)
 	r := connectUnreleasedRemoval(t, u)
 	db := removalControlDB(t, u.physical.root)
-	before := removalRowCount(t, db, "SELECT count(*) FROM data_archive_plans")
+	before := removalRowCount(t, db, "SELECT count(*) FROM plans WHERE kind='archive_plan'")
 	response, err := r.response(t, "lifecycle", dispatch.LifecycleArgs{App: "hello", Action: plan.RemoveApp})
 	if err == nil || response.OK || result.Classify(err).Code() != result.RemovalPreparationRequired {
 		t.Fatal(response, err)
 	}
-	if removalRowCount(t, db, "SELECT count(*) FROM data_archive_plans") != before || removalRowCount(t, db, "SELECT count(*) FROM data_archive_operations") != 0 {
+	if removalRowCount(t, db, "SELECT count(*) FROM plans WHERE kind='archive_plan'") != before || removalRowCount(t, db, "SELECT count(*) FROM operations WHERE archive_id IS NOT NULL") != 0 {
 		t.Fatal("refusal saved removal work")
 	}
 }
@@ -115,10 +112,7 @@ func TestSQLiteRetireStatusRefusesCorruptTerminalJoin(t *testing.T) {
 		t.Fatal("no original success")
 	}
 	db := removalControlDB(t, r.source.prep.root)
-	if _, err := db.ExecContext(t.Context(), "DROP TRIGGER data_sqlite_archive_completions_no_UPDATE"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(t.Context(), "UPDATE data_sqlite_archive_completions SET outcome='abandoned' WHERE archive_id=?", p.Archive.ArchiveID); err != nil {
+	if _, err := db.ExecContext(t.Context(), "UPDATE events SET payload=CAST(replace(CAST(payload AS TEXT), '\"outcome\":\"retired\"', '\"outcome\":\"abandoned\"') AS BLOB) WHERE operation_id=? AND kind='archive_completion'", accepted.OperationID); err != nil {
 		t.Fatal(err)
 	}
 	response, err := r.response(t, "operation", dispatch.OperationArgs{OperationID: accepted.OperationID})

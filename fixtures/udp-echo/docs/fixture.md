@@ -91,8 +91,8 @@ for its caller to retain or remove. It removes failed output it created.
 
 Both programs use only the standard library. Root `go.mod` and `go.sum` remain
 unchanged. [pins.json](../pins.json) records the exact official Go image index,
-its amd64 and arm64 manifests and source revision, resolved through the primary
-Docker registry on November 1, 2026. `scratch` has no registry digest.
+its amd64 and arm64 manifests, source revision and the date they were verified
+against the primary Docker registry. `scratch` has no registry digest.
 
 For an OCI archive with no push or registry write, use the pinned builder:
 

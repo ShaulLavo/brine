@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/target"
@@ -64,7 +65,7 @@ func readRelease(ctx context.Context, q interface {
 	var r Release
 	var raw []byte
 	var sum, planID string
-	err := q.QueryRowContext(ctx, "SELECT content,content_hash,plan_id FROM releases WHERE app=? AND id=?", app, id).Scan(&raw, &sum, &planID)
+	err := q.QueryRowContext(ctx, "SELECT r.content,r.content_hash,r.plan_id FROM releases r JOIN apps a ON a.id=r.app_id WHERE a.name=? AND r.id=?", app, id).Scan(&raw, &sum, &planID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -94,7 +95,7 @@ func (s *Store) CurrentRelease(ctx context.Context, app string) (Release, error)
 	}
 	defer tx.Rollback()
 	var id string
-	err = tx.QueryRowContext(ctx, "SELECT current_id FROM release_heads WHERE app=?", app).Scan(&id)
+	err = tx.QueryRowContext(ctx, "SELECT current_release_id FROM apps WHERE name=? AND retired_at IS NULL AND current_release_id IS NOT NULL", app).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Release{}, ErrNotFound
 	}
@@ -114,7 +115,7 @@ func (s *Store) PreviousRelease(ctx context.Context, app string) (Release, error
 	}
 	defer tx.Rollback()
 	var id sql.NullString
-	err = tx.QueryRowContext(ctx, "SELECT previous_id FROM release_heads WHERE app=?", app).Scan(&id)
+	err = tx.QueryRowContext(ctx, "SELECT r.previous_id FROM apps a JOIN releases r ON r.id=a.current_release_id WHERE a.name=? AND a.retired_at IS NULL", app).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !id.Valid {
 		return Release{}, ErrNotFound
 	}
@@ -136,55 +137,89 @@ func (s *Store) CommitRelease(ctx context.Context, app string, r Release) error 
 	if err != nil {
 		return err
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	p, d, err := loadPlan(ctx, tx, r.PlanID)
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		return commitReleaseTx(ctx, tx, app, r, raw)
+	})
+}
+
+func commitReleaseTx(ctx context.Context, tx *sql.Tx, app string, release Release, raw []byte) error {
+	p, d, err := loadPlan(ctx, tx, release.PlanID)
 	if err != nil {
 		return err
 	}
 	if err := plan.ValidateUDPExecution(p, d); err != nil {
 		return err
 	}
-	if err = verifyRelease(app, r, p, d); err != nil {
+	if err := verifyRelease(app, release, p, d); err != nil {
 		return err
 	}
-	var old []byte
-	err = tx.QueryRowContext(ctx, "SELECT content FROM releases WHERE app=? AND id=?", app, r.ID).Scan(&old)
+	var previous []byte
+	err = tx.QueryRowContext(ctx, `SELECT r.content FROM releases r JOIN apps a ON a.id=r.app_id
+        WHERE r.id=? AND a.name=?`, release.ID, app).Scan(&previous)
 	if err == nil {
-		if !bytes.Equal(raw, old) {
+		if !bytes.Equal(previous, raw) {
 			return ErrConflict
 		}
-		if err := verifyUDPCommit(ctx, tx, r.ID, p, true); err != nil {
-			return err
-		}
-		return tx.Commit()
+		return verifyUDPCommit(ctx, tx, release.ID, p, true)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err := verifyUDPCommit(ctx, tx, r.ID, p, false); err != nil {
+	incarnation, err := releaseOperationScope(ctx, tx, release, p)
+	if err != nil {
+		return err
+	}
+	if err := verifyUDPCommit(ctx, tx, release.ID, p, false); err != nil {
 		return err
 	}
 	if p.UDP != nil {
-		if err := settleUDP(ctx, tx, r.ID, p); err != nil {
+		if err := settleUDP(ctx, tx, release.ID, p); err != nil {
 			return err
 		}
 	}
-	return persistRelease(ctx, tx, app, r, raw)
+	return persistRelease(ctx, tx, incarnation, release, raw)
 }
-func persistRelease(ctx context.Context, tx *sql.Tx, app string, r Release, raw []byte) error {
-	if _, err := tx.ExecContext(ctx, "INSERT INTO releases VALUES(?,?,?,?,?,?)", app, r.ID, r.PlanID, raw, digest(raw), timestamp()); err != nil {
+
+func releaseOperationScope(ctx context.Context, tx *sql.Tx, release Release, p plan.Plan) (data.AppIncarnationID, error) {
+	op, err := scanOperation(tx.QueryRowContext(ctx, `SELECT id,COALESCE(plan_id,''),requester,idempotency_key,state,created_at,updated_at,kind,app,secret_ref,recovery_of FROM operations WHERE id=?`, release.ID))
+	if err != nil {
+		return "", err
+	}
+	if op.Kind != ops.Deploy && op.Kind != ops.Resolve || op.State != ops.Committing || op.App != p.App || op.PlanID != p.Hash {
+		return "", ErrConflict
+	}
+	id, err := ensureActiveApp(ctx, tx, p.App, data.AppIncarnationID(p.ResolvedIncarnation()))
+	if err != nil {
+		return "", err
+	}
+	bound, err := tx.ExecContext(ctx, "UPDATE operations SET app_id=? WHERE id=? AND (app_id IS NULL OR app_id=?)", id, op.ID, id)
+	if err != nil {
+		return "", err
+	}
+	n, err := bound.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	if n != 1 {
+		return "", ErrConflict
+	}
+	return id, nil
+}
+
+func persistRelease(ctx context.Context, tx *sql.Tx, incarnation data.AppIncarnationID, r Release, raw []byte) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO releases(id,app_id,plan_id,operation_id,previous_id,content,content_hash,committed_at)
+        VALUES(?,?,?,?,(SELECT current_release_id FROM apps WHERE id=?),?,?,?)`,
+		r.ID, incarnation, r.PlanID, r.ID, incarnation, raw, digest(raw), timestamp()); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO release_heads(app,current_id,previous_id,incarnation_id) VALUES(?,?,NULL,?) ON CONFLICT(app) DO UPDATE SET previous_id=current_id,current_id=excluded.current_id`, app, r.ID, r.PlanID); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE apps SET current_release_id=?,writer_start_operation_id=NULL WHERE id=?",
+		r.ID, incarnation); err != nil {
 		return err
 	}
-	return tx.Commit()
+	_, err := tx.ExecContext(ctx, "UPDATE target SET generation=generation+1 WHERE singleton=1")
+	return err
 }
+
 func (s *Store) LoadBrineState(ctx context.Context, identity target.Identity, generation uint64) (plan.BrineState, error) {
 	result := plan.BrineState{Target: identity, Generation: generation, Releases: []plan.CurrentRelease{}}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -192,7 +227,7 @@ func (s *Store) LoadBrineState(ctx context.Context, identity target.Identity, ge
 		return result, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, "SELECT app,current_id FROM release_heads ORDER BY app")
+	rows, err := tx.QueryContext(ctx, "SELECT name,current_release_id FROM apps WHERE retired_at IS NULL AND current_release_id IS NOT NULL ORDER BY name")
 	if err != nil {
 		return result, err
 	}
@@ -211,7 +246,7 @@ func (s *Store) LoadBrineState(ctx context.Context, identity target.Identity, ge
 	if err != nil {
 		return result, err
 	}
-	rows, err = tx.QueryContext(ctx, "SELECT app,incarnation_id FROM data_active_incarnations ORDER BY app")
+	rows, err = tx.QueryContext(ctx, "SELECT a.name,a.id FROM apps a WHERE a.retired_at IS NULL AND EXISTS (SELECT 1 FROM databases WHERE app_id=a.id) ORDER BY a.name")
 	if err != nil {
 		return result, err
 	}
@@ -259,7 +294,7 @@ func (s *Store) ReleaseByID(ctx context.Context, app, id string) (Release, error
 // Replaying a commit does not advance it; plans and queued jobs do not affect it.
 func (s *Store) Generation(ctx context.Context) (uint64, error) {
 	var n uint64
-	err := s.db.QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM releases)+(SELECT COUNT(*) FROM app_removals)+(SELECT COUNT(*) FROM data_archive_retirements)").Scan(&n)
+	err := s.db.QueryRowContext(ctx, "SELECT generation FROM target WHERE singleton=1").Scan(&n)
 	return n, err
 }
 

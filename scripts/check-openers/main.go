@@ -107,7 +107,7 @@ func collectFunctions(file *ast.File, functions map[string]*ast.FuncDecl) {
 }
 
 func openingFunctions(functions map[string]*ast.FuncDecl) map[string]bool {
-	opening := map[string]bool{"Open": true, "OpenContext": true, "OpenReadOnly": true, "OpenSnapshotReadOnly": true, "OpenPreviewReadOnly": true}
+	opening := map[string]bool{"Open": true, "Initialize": true, "InspectInitializedStore": true, "RemoveInitializedStore": true, "OpenReadWrite": true, "OpenReadOnly": true, "OpenSnapshotReadOnly": true, "OpenPreviewReadOnly": true}
 	for markOpening(functions, opening) {
 	}
 

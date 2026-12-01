@@ -11,12 +11,24 @@ import (
 	"github.com/ShaulLavo/brine/internal/data"
 )
 
+const replicaRevisionPlanKind = "replica_revision"
+
+func replicaRevisionKey(id string) string { return replicaRevisionPlanKind + ":" + id }
+
+func revisionSlotTerminal(stage data.RotationStage) bool {
+	return stage == data.RotationActive || stage == data.RevisionCancelled
+}
+
 func (s *Store) ReadReplicaRevision(ctx context.Context, id string) (data.ReplicaRevision, error) {
-	return readReplicaCursor(s.db.QueryRowContext(ctx, "SELECT canonical FROM data_replica_revisions WHERE id=?", id), 256<<10, func(record data.ReplicaRevision) bool { return record.Validate() == nil && record.ID == id })
+	return readReplicaCursor(
+		s.db.QueryRowContext(ctx, "SELECT canonical FROM plans WHERE id=? AND kind=?", replicaRevisionKey(id), replicaRevisionPlanKind),
+		256<<10,
+		func(record data.ReplicaRevision) bool { return record.Validate() == nil && record.ID == id },
+	)
 }
 
 // WriteReplicaRevision permits storage under a held fence, never activation.
-func (s *Store) WriteReplicaRevision(ctx context.Context, previous data.RotationStage, record data.ReplicaRevision) (resultErr error) {
+func (s *Store) WriteReplicaRevision(ctx context.Context, previous data.RotationStage, record data.ReplicaRevision) error {
 	if s.readOnly || record.Validate() != nil || !record.Follows(previous) {
 		return ErrInvalid
 	}
@@ -24,101 +36,133 @@ func (s *Store) WriteReplicaRevision(ctx context.Context, previous data.Rotation
 	if err != nil || len(raw) > 256<<10 {
 		return ErrInvalid
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return err
-	}
-	defer rollbackOnExit(tx, &resultErr)
-	permit, err := readReplicaPermit(ctx, tx, record.Before.DatabaseID)
-	if err != nil || permit.Replica != record.Before && permit.Replica != record.After {
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		return s.writeReplicaRevisionTx(ctx, tx, previous, record, raw)
+	})
+}
+
+func (s *Store) writeReplicaRevisionTx(ctx context.Context, tx *sql.Tx, previous data.RotationStage, record data.ReplicaRevision, raw []byte) error {
+	dbRecord, err := readSQLiteDatabase(ctx, tx, record.Before.DatabaseID)
+	if err != nil || dbRecord.retired || dbRecord.app != record.App {
 		return ErrConflict
 	}
-	candidate := permit
+	if dbRecord.replica != record.Before && dbRecord.replica != record.After {
+		return ErrConflict
+	}
+	candidate := dbRecord.permit()
 	candidate.Replica = record.After
-	if err = s.validateReplicaPermit(ctx, tx, candidate); err != nil {
+	if err := s.validateReplicaPermit(ctx, tx, candidate); err != nil {
 		return err
 	}
-	var app string
-	if err = tx.QueryRowContext(ctx, "SELECT app FROM data_incarnations WHERE id=?", permit.Database.IncarnationID).Scan(&app); err != nil || app != record.App {
+	if revisionRequiresCommitted(record.Stage) && dbRecord.replica != record.After {
 		return ErrConflict
 	}
-	if record.Stage == data.RotationCommitted || record.Stage == data.RotationStartIssued || record.Stage == data.RotationActive {
-		if permit.Replica != record.After {
-			return ErrConflict
-		}
-	}
-	if record.Stage != data.RevisionStored && permit.FenceState == "held" {
+	if record.Stage != data.RevisionStored && dbRecord.fence != nil {
 		return ErrConflict
 	}
-	var pending int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_credential_rotations WHERE binding_id=? AND stage NOT IN ('active','verified','superseded')", record.Before.BindingID).Scan(&pending); err != nil || pending != 0 {
-		return ErrConflict
-	}
+	key := replicaRevisionKey(record.ID)
 	var prior []byte
-	err = tx.QueryRowContext(ctx, "SELECT canonical FROM data_replica_revisions WHERE id=?", record.ID).Scan(&prior)
+	err = tx.QueryRowContext(ctx, "SELECT canonical FROM plans WHERE id=? AND kind=?", key, replicaRevisionPlanKind).Scan(&prior)
 	if err == nil {
-		if bytes.Equal(prior, raw) {
-			return tx.Commit()
-		}
-		var old data.ReplicaRevision
-		if json.Unmarshal(prior, &old) != nil || old.Validate() != nil || old.Stage != previous {
-			return ErrConflict
-		}
-		old.Stage = record.Stage
-		expected, _ := json.Marshal(old)
-		if !bytes.Equal(expected, raw) {
-			return ErrConflict
-		}
-		_, err = tx.ExecContext(ctx, "UPDATE data_replica_revisions SET stage=?,canonical=? WHERE id=? AND stage=?", record.Stage, raw, record.ID, previous)
-	} else if errors.Is(err, sql.ErrNoRows) && previous == "" && permit.Replica == record.Before {
-		_, err = tx.ExecContext(ctx, "INSERT INTO data_replica_revisions(id,binding_id,stage,canonical) VALUES(?,?,?,?)", record.ID, record.Before.BindingID, record.Stage, raw)
-	} else {
+		return advanceReplicaRevisionTx(ctx, tx, key, dbRecord.database.DatabaseID, previous, record, prior, raw)
+	}
+	if !errors.Is(err, sql.ErrNoRows) || previous != "" || dbRecord.replica != record.Before {
 		return ErrConflict
 	}
+	return startReplicaRevisionTx(ctx, tx, key, dbRecord, record, raw)
+}
+
+func revisionRequiresCommitted(stage data.RotationStage) bool {
+	return stage == data.RotationCommitted || stage == data.RotationStartIssued || stage == data.RotationActive
+}
+
+func startReplicaRevisionTx(ctx context.Context, tx *sql.Tx, key string, dbRecord sqliteDatabaseRecord, record data.ReplicaRevision, raw []byte) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plans(id,app,app_id,database_id,kind,canonical,content_hash)
+		VALUES(?,?,?,?,?,?,?)`, key, record.App, dbRecord.database.IncarnationID, dbRecord.database.DatabaseID, replicaRevisionPlanKind, raw, digest(raw)); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, "UPDATE databases SET pending_replica_change=? WHERE id=? AND pending_replica_change IS NULL", key, dbRecord.database.DatabaseID)
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
+func advanceReplicaRevisionTx(ctx context.Context, tx *sql.Tx, key string, databaseID data.DatabaseID, previous data.RotationStage, record data.ReplicaRevision, prior, raw []byte) error {
+	if bytes.Equal(prior, raw) {
+		return nil
+	}
+	var old data.ReplicaRevision
+	if json.Unmarshal(prior, &old) != nil || old.Validate() != nil || old.Stage != previous {
+		return ErrConflict
+	}
+	old.Stage = record.Stage
+	expected, err := json.Marshal(old)
+	if err != nil || !bytes.Equal(expected, raw) {
+		return ErrConflict
+	}
+	var pending sql.NullString
+	if err := tx.QueryRowContext(ctx, "SELECT pending_replica_change FROM databases WHERE id=?", databaseID).Scan(&pending); err != nil || !pending.Valid || pending.String != key {
+		return ErrConflict
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE plans SET canonical=?,content_hash=? WHERE id=? AND kind=?", raw, digest(raw), key, replicaRevisionPlanKind); err != nil {
+		return err
+	}
+	if revisionSlotTerminal(record.Stage) {
+		res, err := tx.ExecContext(ctx, "UPDATE databases SET pending_replica_change=NULL WHERE id=? AND pending_replica_change=?", databaseID, key)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return ErrConflict
+		}
+	}
+	return nil
 }
 
 // PendingReplicaRevision is read-only; terminal revisions cannot block renewal.
 func (s *Store) PendingReplicaRevision(ctx context.Context, binding data.ReplicaBindingID) (data.ReplicaRevision, error) {
-	var id string
-	if err := s.db.QueryRowContext(ctx, "SELECT id FROM data_replica_revisions WHERE binding_id=? AND stage NOT IN ('active','cancelled')", binding).Scan(&id); errors.Is(err, sql.ErrNoRows) {
-		return data.ReplicaRevision{}, ErrNotFound
-	} else if err != nil {
-		return data.ReplicaRevision{}, err
-	}
-	return s.ReadReplicaRevision(ctx, id)
+	return readReplicaCursor(
+		s.db.QueryRowContext(ctx, `SELECT p.canonical FROM databases d
+			JOIN plans p ON p.id=d.pending_replica_change
+			WHERE d.binding_id=? AND p.kind=?`, binding, replicaRevisionPlanKind),
+		256<<10,
+		func(record data.ReplicaRevision) bool {
+			return record.Validate() == nil && record.Before.BindingID == binding && !revisionSlotTerminal(record.Stage)
+		},
+	)
 }
 
 // CancelReplicaRevision records host-proven settlement under the mutation lock.
 // It grants no stop/start authority. The replacement receipt must already exist.
-func (s *Store) CancelReplicaRevision(ctx context.Context, record data.ReplicaRevision, version uint64) (resultErr error) {
-	if s.readOnly || record.Validate() != nil || record.Stage == data.RotationActive || record.Stage == data.RevisionCancelled || version <= record.Before.CredentialVersion {
+func (s *Store) CancelReplicaRevision(ctx context.Context, record data.ReplicaRevision, version uint64) error {
+	if s.readOnly || record.Validate() != nil || revisionSlotTerminal(record.Stage) || version <= record.Before.CredentialVersion {
 		return ErrInvalid
 	}
-	fresh, err := s.CredentialReceipt(ctx, record.Before.BindingID, version)
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		return cancelReplicaRevisionTx(ctx, tx, record, version)
+	})
+}
+
+func cancelReplicaRevisionTx(ctx context.Context, tx *sql.Tx, record data.ReplicaRevision, version uint64) error {
+	fresh, err := readCredentialReceipt(ctx, tx, record.Before.BindingID, version)
 	if err != nil || fresh.EpochID != record.Before.EpochID || fresh.Destination != record.Before.Destination.Reference || fresh.CredentialRef != record.Before.Destination.CredentialRef || fresh.ExpiresAt != nil && !time.Now().UTC().Add(time.Minute).Before(*fresh.ExpiresAt) {
 		return ErrConflict
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return err
-	}
-	defer rollbackOnExit(tx, &resultErr)
-	permit, err := readReplicaPermit(ctx, tx, record.Before.DatabaseID)
-	if err != nil || permit.FenceState == "held" || permit.Replica != record.Before && permit.Replica != record.After {
+	dbRecord, err := readSQLiteDatabase(ctx, tx, record.Before.DatabaseID)
+	if err != nil || dbRecord.retired || dbRecord.fence != nil || dbRecord.replica != record.Before && dbRecord.replica != record.After {
 		return ErrConflict
 	}
+	key := replicaRevisionKey(record.ID)
 	var prior []byte
-	if err = tx.QueryRowContext(ctx, "SELECT canonical FROM data_replica_revisions WHERE id=?", record.ID).Scan(&prior); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT canonical FROM plans WHERE id=? AND kind=?", key, replicaRevisionPlanKind).Scan(&prior); err != nil {
 		return err
 	}
-	expected, _ := json.Marshal(record)
-	if !bytes.Equal(prior, expected) {
+	expected, err := json.Marshal(record)
+	if err != nil || !bytes.Equal(prior, expected) {
 		return ErrConflict
 	}
 	record.Stage, record.ReplacementCredential = data.RevisionCancelled, version
@@ -129,8 +173,15 @@ func (s *Store) CancelReplicaRevision(ctx context.Context, record data.ReplicaRe
 	if err != nil || len(raw) > 256<<10 {
 		return ErrInvalid
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE data_replica_revisions SET stage=?,canonical=? WHERE id=?", record.Stage, raw, record.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE plans SET canonical=?,content_hash=? WHERE id=? AND kind=?", raw, digest(raw), key, replicaRevisionPlanKind); err != nil {
 		return err
 	}
-	return tx.Commit()
+	res, err := tx.ExecContext(ctx, "UPDATE databases SET pending_replica_change=NULL WHERE id=? AND pending_replica_change=?", dbRecord.database.DatabaseID, key)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return ErrConflict
+	}
+	return nil
 }

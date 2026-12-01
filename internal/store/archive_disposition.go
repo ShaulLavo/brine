@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -12,58 +13,30 @@ import (
 	"github.com/ShaulLavo/brine/internal/data"
 )
 
-func migrateArchiveDispositions(ctx context.Context, tx *sql.Tx) error {
-	// Rebuild only the archive operation family to replace lifetime-exclusive
-	// incarnation ownership with held-fence exclusivity. Abandonment permits a
-	// later independent archive attempt without rewriting any retained evidence.
-	_, err := tx.ExecContext(ctx, `
- CREATE TABLE data_archive_operations_v13(id TEXT PRIMARY KEY,plan_id TEXT NOT NULL UNIQUE REFERENCES data_archive_plans(id),incarnation_id TEXT NOT NULL REFERENCES data_incarnations(id));
- CREATE TABLE data_archive_fences_v13(operation_id TEXT NOT NULL REFERENCES data_archive_operations_v13(id),database_id TEXT NOT NULL REFERENCES data_databases(id),fence_id TEXT NOT NULL UNIQUE REFERENCES data_fences(id),PRIMARY KEY(operation_id,database_id));
- CREATE TABLE data_archive_events_v13(operation_id TEXT NOT NULL REFERENCES data_archive_operations_v13(id),sequence INTEGER NOT NULL CHECK(sequence>0),stage TEXT NOT NULL,created_at TEXT NOT NULL,coverage BLOB CHECK(coverage IS NULL OR length(coverage)<=1048576),PRIMARY KEY(operation_id,sequence));
- CREATE TABLE data_archive_manifests_v13(archive_id TEXT PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE REFERENCES data_archive_operations_v13(id),canonical BLOB NOT NULL CHECK(length(canonical)<=1048576));
- INSERT INTO data_archive_operations_v13 SELECT * FROM data_archive_operations;
- INSERT INTO data_archive_fences_v13 SELECT * FROM data_archive_fences;
- INSERT INTO data_archive_events_v13 SELECT * FROM data_archive_events;
- INSERT INTO data_archive_manifests_v13 SELECT * FROM data_archive_manifests;
- DROP TABLE data_archive_manifests; DROP TABLE data_archive_events; DROP TABLE data_archive_fences; DROP TABLE data_archive_operations;
- ALTER TABLE data_archive_operations_v13 RENAME TO data_archive_operations;
- ALTER TABLE data_archive_fences_v13 RENAME TO data_archive_fences;
- ALTER TABLE data_archive_events_v13 RENAME TO data_archive_events;
- ALTER TABLE data_archive_manifests_v13 RENAME TO data_archive_manifests;
- CREATE TABLE data_archive_dispositions(archive_id TEXT NOT NULL REFERENCES data_archive_plans(archive_id),sequence INTEGER NOT NULL CHECK(sequence>0),canonical BLOB NOT NULL CHECK(length(canonical)<=4096),PRIMARY KEY(archive_id,sequence));
- CREATE TABLE data_archive_retirements(archive_id TEXT PRIMARY KEY REFERENCES data_archive_plans(archive_id),incarnation_id TEXT NOT NULL UNIQUE REFERENCES data_incarnations(id),app TEXT NOT NULL,release_id TEXT NOT NULL,canonical BLOB NOT NULL CHECK(length(canonical)<=4096));
- UPDATE schema_version SET version=13;
- `)
-	if err != nil {
-		return err
-	}
-	for _, table := range []string{"data_archive_operations", "data_archive_fences", "data_archive_events", "data_archive_manifests", "data_archive_dispositions", "data_archive_retirements"} {
-		for _, action := range []string{"UPDATE", "DELETE"} {
-			if _, err = tx.ExecContext(ctx, "CREATE TRIGGER "+table+"_no_"+action+" BEFORE "+action+" ON "+table+" BEGIN SELECT RAISE(ABORT,'immutable archive history'); END;"); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
 func readArchiveDisposition(ctx context.Context, q dataQuerier, id data.ArchiveID) (out archive.Disposition, exists bool, err error) {
 	p, err := loadArchivePlanByArchive(ctx, q, id)
 	if err != nil {
 		return out, false, err
 	}
-	rows, err := q.QueryContext(ctx, "SELECT sequence,canonical FROM data_archive_dispositions WHERE archive_id=? ORDER BY sequence", id)
+	attempt, err := readArchiveAttemptByArchive(ctx, q, id)
+	if errors.Is(err, ErrNotFound) {
+		return out, false, nil
+	}
 	if err != nil {
 		return out, false, err
 	}
-	defer func() { err = errors.Join(err, rows.Close()) }()
+	rows, err := q.QueryContext(ctx, "SELECT payload FROM events WHERE operation_id=? AND kind=? ORDER BY seq", attempt.TaskOperationID, archiveDispositionEvent)
+	if err != nil {
+		return out, false, err
+	}
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var n uint64
 		var raw []byte
-		var next archive.Disposition
-		if err = rows.Scan(&n, &raw); err != nil {
+		if err = rows.Scan(&raw); err != nil {
 			return out, false, err
 		}
-		if len(raw) > 4096 || json.Unmarshal(raw, &next) != nil || n != next.Sequence || next.ArchiveID != id || !archive.DispositionNext(out, next, len(p.Trees)) {
+		var next archive.Disposition
+		if json.Unmarshal(raw, &next) != nil || next.ArchiveID != id || !archive.DispositionNext(out, next, len(p.Trees)) {
 			return out, false, &IntegrityError{}
 		}
 		out = next
@@ -71,21 +44,32 @@ func readArchiveDisposition(ctx context.Context, q dataQuerier, id data.ArchiveI
 	}
 	return out, exists, rows.Err()
 }
+
 func loadArchivePlanByArchive(ctx context.Context, q dataQuerier, id data.ArchiveID) (archive.Plan, error) {
-	var planID string
 	if !data.ValidID(string(id)) {
 		return archive.Plan{}, ErrInvalid
 	}
-	if err := q.QueryRowContext(ctx, "SELECT id FROM data_archive_plans WHERE archive_id=?", id).Scan(&planID); err != nil {
+	var planID, hash string
+	var raw []byte
+	if err := q.QueryRowContext(ctx, "SELECT id,canonical,content_hash FROM plans WHERE kind=? AND archive_id=?", archivePlanKind, id).Scan(&planID, &raw, &hash); err != nil {
 		return archive.Plan{}, err
 	}
-	return loadArchivePlan(ctx, q, planID)
+	var p archive.Plan
+	if len(raw) > archive.MaxManifestBytes || digest(raw) != hash || json.Unmarshal(raw, &p) != nil || !p.Valid() || p.ID != planID || p.ArchiveID != id {
+		return archive.Plan{}, &IntegrityError{}
+	}
+	encoded, err := json.Marshal(p)
+	if err != nil || !bytes.Equal(raw, encoded) {
+		return archive.Plan{}, &IntegrityError{}
+	}
+	return p, nil
 }
 
 // LoadArchivePlanByArchive resolves the immutable identity even before a manifest exists.
 func (s *Store) LoadArchivePlanByArchive(ctx context.Context, id data.ArchiveID) (archive.Plan, error) {
 	return loadArchivePlanByArchive(ctx, s.db, id)
 }
+
 func (s *Store) ReadArchiveDisposition(ctx context.Context, id data.ArchiveID) (archive.Disposition, bool, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -98,6 +82,7 @@ func (s *Store) ReadArchiveDisposition(ctx context.Context, id data.ArchiveID) (
 	}
 	return d, exists, tx.Commit()
 }
+
 func validateDispositionOperation(ctx context.Context, tx *sql.Tx, o archive.Operation, old, next archive.Disposition) (archive.Plan, error) {
 	p, err := loadArchivePlan(ctx, tx, o.PlanID)
 	if err != nil {
@@ -112,27 +97,18 @@ func validateDispositionOperation(ctx context.Context, tx *sql.Tx, o archive.Ope
 		return p, ErrConflict
 	}
 	if next.Stage != archive.AbandonIntent && next.Stage != archive.Abandoned {
-		var manifested string
 		if current.Stage != archive.Prepared {
 			return p, ErrConflict
 		}
-		if err = tx.QueryRowContext(ctx, "SELECT operation_id FROM data_archive_manifests WHERE archive_id=?", p.ArchiveID).Scan(&manifested); err != nil || manifested != o.ID {
+		m, err := readArchiveManifest(ctx, tx, p.ArchiveID)
+		if err != nil || m.OperationID != o.ID {
 			return p, ErrConflict
 		}
 	}
 	// Active identity must still be this incarnation, even while its source paths
 	// have moved. Never let a delayed receipt retire a recreated app.
-	var active string
-	if err = tx.QueryRowContext(ctx, "SELECT incarnation_id FROM data_active_incarnations WHERE app=?", p.Candidate.App).Scan(&active); err != nil || active != string(p.Candidate.Incarnation) {
-		return p, ErrConflict
-	}
-	var release string
-	err = tx.QueryRowContext(ctx, "SELECT current_id FROM release_heads WHERE app=?", p.Candidate.App).Scan(&release)
-	if p.Candidate.ReleaseID == "" {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return p, ErrConflict
-		}
-	} else if err != nil || release != p.Candidate.ReleaseID {
+	var active, release string
+	if err = tx.QueryRowContext(ctx, "SELECT id,COALESCE(current_release_id,'') FROM apps WHERE name=? AND retired_at IS NULL", p.Candidate.App).Scan(&active, &release); err != nil || active != string(p.Candidate.Incarnation) || release != p.Candidate.ReleaseID {
 		return p, ErrConflict
 	}
 	if next.Stage != archive.AbandonIntent && next.Stage != archive.Abandoned {
@@ -142,70 +118,33 @@ func validateDispositionOperation(ctx context.Context, tx *sql.Tx, o archive.Ope
 	}
 	return p, nil
 }
-func insertDisposition(ctx context.Context, tx *sql.Tx, next archive.Disposition) error {
+
+func appendDispositionTx(ctx context.Context, tx *sql.Tx, next archive.Disposition) error {
 	raw, err := json.Marshal(next)
-	if err != nil || len(raw) > 4096 {
+	if err != nil || len(raw) > MaxEventBytes {
 		return ErrInvalid
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO data_archive_dispositions VALUES(?,?,?)", next.ArchiveID, next.Sequence, raw)
-	return err
+	attempt, err := readArchiveAttemptByArchive(ctx, tx, next.ArchiveID)
+	if err != nil {
+		return err
+	}
+	return appendArchiveJournalEvent(ctx, tx, attempt.TaskOperationID, archiveDispositionEvent, raw, timestamp())
 }
+
 func (s *Store) AdvanceArchiveDisposition(ctx context.Context, o archive.Operation, old, next archive.Disposition) (archive.Disposition, error) {
 	if next.Stage == archive.Retired || next.Stage == archive.Abandoned {
 		return old, ErrInvalid
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return old, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err = validateDispositionOperation(ctx, tx, o, old, next); err != nil {
-		return old, err
-	}
-	if err = insertDisposition(ctx, tx, next); err != nil {
-		return old, err
-	}
-	return next, tx.Commit()
-}
-func (s *Store) FinishArchiveDisposition(ctx context.Context, o archive.Operation, old, next archive.Disposition) (archive.Disposition, error) {
-	if next.Stage != archive.Retired && next.Stage != archive.Abandoned || next.CommittedAt.After(time.Now().UTC()) || time.Since(next.CommittedAt) > archive.MaxEvidenceAge {
-		return old, ErrInvalid
-	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return old, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	p, err := validateDispositionOperation(ctx, tx, o, old, next)
-	if p.Removal != nil {
-		return old, ErrConflict
-	}
-	if err != nil {
-		return old, err
-	}
-	candidate, err := readArchiveCandidateOwned(ctx, tx, p.Candidate.App, o.ID)
-	if err != nil {
-		return old, err
-	}
-	if !archiveCandidatesMatch(candidate, p.Candidate) {
-		return old, ErrConflict
-	}
-
-	if next.Stage == archive.Abandoned {
-		if err = releaseArchiveFencesTx(ctx, tx, o.Fences); err != nil {
-			return old, err
+	err := s.withWrite(ctx, func(tx *sql.Tx) error {
+		if _, err := validateDispositionOperation(ctx, tx, o, old, next); err != nil {
+			return err
 		}
-	} else {
-		if err = retireArchiveIdentityTx(ctx, tx, p, next); err != nil {
-			return old, err
-		}
-	}
-	if err = insertDisposition(ctx, tx, next); err != nil {
+		return appendDispositionTx(ctx, tx, next)
+	})
+	if err != nil {
 		return old, err
 	}
-	return next, tx.Commit()
+	return next, nil
 }
 
 // ArchiveOwnedCandidate admits only held fences belonging to this exact archive
@@ -226,8 +165,28 @@ func (s *Store) ArchiveOwnedCandidate(ctx context.Context, app, operation string
 	return c, tx.Commit()
 }
 
-func retireArchiveIdentityTx(ctx context.Context, tx *sql.Tx, p archive.Plan, next archive.Disposition) error {
-	result, err := tx.ExecContext(ctx, "DELETE FROM data_active_incarnations WHERE app=? AND incarnation_id=?", p.Candidate.App, p.Candidate.Incarnation)
+func retireArchiveIdentityTx(ctx context.Context, tx *sql.Tx, p archive.Plan, retiringOpID string, next archive.Disposition) error {
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE apps
+		SET writer_start_operation_id=NULL,
+			retired_at=?,
+			retiring_operation_id=?,
+			archive_id=?,
+			archive_expires_at=?,
+			archive_receipt=?
+		WHERE id=? AND name=? AND retired_at IS NULL AND COALESCE(current_release_id,'')=?`,
+		next.CommittedAt.UTC().Format(time.RFC3339Nano),
+		retiringOpID,
+		p.ArchiveID,
+		next.RetainUntil.UTC().Format(time.RFC3339Nano),
+		raw,
+		p.Candidate.Incarnation,
+		p.Candidate.App,
+		p.Candidate.ReleaseID,
+	)
 	if err != nil {
 		return err
 	}
@@ -235,36 +194,6 @@ func retireArchiveIdentityTx(ctx context.Context, tx *sql.Tx, p archive.Plan, ne
 	if err != nil || n != 1 {
 		return ErrConflict
 	}
-	if p.Candidate.ReleaseID != "" {
-		result, err = tx.ExecContext(ctx, "DELETE FROM release_heads WHERE app=? AND current_id=?", p.Candidate.App, p.Candidate.ReleaseID)
-		if err != nil {
-			return err
-		}
-		n, err = result.RowsAffected()
-		if err != nil || n != 1 {
-			return ErrConflict
-		}
-	}
-	raw, err := json.Marshal(next)
-	if err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_archive_retirements VALUES(?,?,?,?,?)", p.ArchiveID, p.Candidate.Incarnation, p.Candidate.App, p.Candidate.ReleaseID, raw); err != nil {
-		return err
-	}
-	return nil
-}
-
-func releaseArchiveFencesTx(ctx context.Context, tx *sql.Tx, fences []data.QuiescenceFence) error {
-	for _, f := range fences {
-		result, err := tx.ExecContext(ctx, "UPDATE data_fences SET state='released' WHERE id=? AND state='held' AND operation_id=?", f.ID, f.OperationID)
-		if err != nil {
-			return err
-		}
-		n, err := result.RowsAffected()
-		if err != nil || n != 1 {
-			return ErrConflict
-		}
-	}
-	return nil
+	_, err = tx.ExecContext(ctx, "UPDATE target SET generation=generation+1 WHERE singleton=1")
+	return err
 }

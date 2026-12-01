@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -47,7 +46,7 @@ func sqliteHash(raw []byte) string {
 func sqliteRefuse(code sqliteprep.Code) error { return &sqliteprep.Refusal{Code: code} }
 
 func readSQLiteCurrent(ctx context.Context, tx *sql.Tx, in sqliteprep.Input, now time.Time) (sqliteCurrent, error) {
-	if err := checkSQLiteTaskDatabase(ctx, tx, in.App, in.DatabaseID); err != nil {
+	if _, err := checkSQLiteTaskDatabase(ctx, tx, in.App, in.DatabaseID); err != nil {
 		return sqliteCurrent{}, err
 	}
 	permit, err := readReplicaPermit(ctx, tx, in.DatabaseID)
@@ -94,7 +93,7 @@ func (c *sqliteCurrent) readPolicy(ctx context.Context, tx *sql.Tx) error {
 // readSQLitePolicy reads the latest admitted operator policy for a database.
 func readSQLitePolicy(ctx context.Context, q dataQuerier, database data.DatabaseID) (string, error) {
 	var hash string
-	if err := q.QueryRowContext(ctx, "SELECT policy_hash FROM data_admissions WHERE database_id=? ORDER BY version DESC LIMIT 1", database).Scan(&hash); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT policy_hash FROM databases WHERE id=?", database).Scan(&hash); err != nil {
 		return "", err
 	}
 	hash = strings.TrimPrefix(hash, "sha256:")
@@ -109,7 +108,7 @@ func readSQLitePolicy(ctx context.Context, q dataQuerier, database data.Database
 // lifecycle retention evidence. The release must belong to the current policy.
 func (c *sqliteCurrent) readDeclarations(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	var releaseID string
-	err := tx.QueryRowContext(ctx, "SELECT h.current_id FROM release_heads h JOIN data_active_incarnations a ON a.app=h.app WHERE h.app=? AND a.incarnation_id=?", c.scope.App, c.scope.IncarnationID).Scan(&releaseID)
+	err := tx.QueryRowContext(ctx, "SELECT current_release_id FROM apps WHERE id=? AND name=? AND retired_at IS NULL AND current_release_id IS NOT NULL", c.scope.IncarnationID, c.scope.App).Scan(&releaseID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sqliteRefuse(sqliteprep.InvalidEvidence)
 	}
@@ -172,11 +171,19 @@ func (c *sqliteCurrent) declaration(ctx context.Context, tx dataQuerier, desired
 	if found != 1 || compatible != 1 || len(out.Compatibility.Accepts) == 0 || out.Database.BackupDestination != c.permit.Replica.Destination.Reference || out.Database.PersistentRoot != c.permit.Database.Root || out.Database.MountPath != c.permit.Database.MountPath || out.Database.Filename != c.permit.Database.Filename {
 		return out, sqliteRefuse(sqliteprep.InvalidEvidence)
 	}
+	var regRaw []byte
+	if err := tx.QueryRowContext(ctx, "SELECT definitions FROM databases WHERE id=?", c.scope.DatabaseID).Scan(&regRaw); err != nil {
+		return out, errors.Join(sqliteRefuse(sqliteprep.InvalidEvidence), err)
+	}
+	registry, err := decodeSchemaRegistry(regRaw)
+	if err != nil {
+		return out, errors.Join(sqliteRefuse(sqliteprep.InvalidEvidence), err)
+	}
 	c.accepted = map[string]string{}
 	for _, marker := range slices.Sorted(slices.Values(out.Compatibility.Accepts)) {
-		var catalog string
-		if err := tx.QueryRowContext(ctx, "SELECT catalog_sha256 FROM data_schema_definitions WHERE database_id=? AND marker=?", c.scope.DatabaseID, marker).Scan(&catalog); err != nil {
-			return out, errors.Join(sqliteRefuse(sqliteprep.InvalidEvidence), err)
+		catalog, ok := registry[marker]
+		if !ok {
+			return out, sqliteRefuse(sqliteprep.InvalidEvidence)
 		}
 		definition, err := declaredSQLiteSchema(desired.SchemaDefinitions, c.scope.DatabaseName, marker, catalog)
 		if err != nil {
@@ -240,25 +247,14 @@ func (c *sqliteCurrent) readCredential(ctx context.Context, tx *sql.Tx) error {
 // app, destination, binding, epoch and credential reference. It never selects
 // the newest delivery and never reads the credential packet itself.
 func readSQLiteCredential(ctx context.Context, q dataQuerier, app string, replica data.ReplicaBinding, version uint64) (CredentialRecord, error) {
-	var raw []byte
-	var count int
-	if err := q.QueryRowContext(ctx, "SELECT count(*) FROM data_credential_records WHERE binding_id=? AND kind='receipt' AND json_extract(canonical,'$.version')=?", replica.BindingID, version).Scan(&count); err != nil || count != 1 {
-		return CredentialRecord{}, errors.Join(ErrConflict, err)
+	if version == 0 {
+		return CredentialRecord{}, ErrInvalid
 	}
-	var id string
-	err := q.QueryRowContext(ctx, "SELECT id,canonical FROM data_credential_records WHERE binding_id=? AND kind='receipt' AND json_extract(canonical,'$.version')=?", replica.BindingID, version).Scan(&id, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CredentialRecord{}, sqliteRefuse(sqliteprep.InvalidEvidence)
-	}
+	record, err := readCredentialReceipt(ctx, q, replica.BindingID, version)
 	if err != nil {
-		return CredentialRecord{}, err
+		return record, err
 	}
-	var record CredentialRecord
-	if version == 0 || len(raw) > 8192 || json.Unmarshal(raw, &record) != nil || record.ID != id || !data.ValidID(id) || record.App != app || record.Destination != replica.Destination.Reference || record.Kind != "receipt" || record.BindingID != replica.BindingID || record.EpochID != replica.EpochID || record.Version != version || record.CredentialRef != replica.Destination.CredentialRef || record.ReceivedAt.IsZero() {
-		return CredentialRecord{}, &IntegrityError{}
-	}
-	canonical, err := json.Marshal(record)
-	if err != nil || !bytes.Equal(raw, canonical) {
+	if record.App != app || record.Destination != replica.Destination.Reference || record.EpochID != replica.EpochID || record.CredentialRef != replica.Destination.CredentialRef || record.Version != version {
 		return CredentialRecord{}, &IntegrityError{}
 	}
 	return record, nil

@@ -51,10 +51,7 @@ func TestReplicaCadenceFenceStoresOnlyAndResumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fence, err := f.preparation.State.HoldDataFence(ctx, f.fact.Database.DatabaseID, "fence-owner")
-	if err != nil {
-		t.Fatal(err)
-	}
+	fence := holdHostTestFence(t, f.preparation.State, f.fact.Database.DatabaseID, string(f.desired.Name), "fence-owner")
 	f.desired.Databases[0].SyncInterval = 2 * time.Minute
 	artifacts, after, err := f.preparation.expected(ctx, f.planned, f.desired)
 	if err != nil {
@@ -83,7 +80,7 @@ func TestReplicaCadenceFenceStoresOnlyAndResumes(t *testing.T) {
 	if ready, err := f.preparation.InspectReplicaRevision(ctx, "fenced-cadence", f.planned, f.desired); err != nil || ready {
 		t.Fatal("held fence authorized resume", err)
 	}
-	if err = f.preparation.State.ReleaseDataFence(ctx, fence.ID, "fence-owner"); err != nil {
+	if err = f.preparation.State.ReleaseDataFence(ctx, fence.ID, fence.OperationID); err != nil {
 		t.Fatal(err)
 	}
 	if ready, err := f.preparation.InspectReplicaRevision(ctx, "fenced-cadence", f.planned, f.desired); err != nil || !ready {
@@ -197,7 +194,7 @@ func testReplicaInterruptions(t *testing.T, mixed bool) {
 						t.Error(err)
 					}
 				})
-				if _, err = db.Exec(`CREATE TRIGGER fixture_commit_failure BEFORE INSERT ON data_replica_commits BEGIN SELECT RAISE(ABORT,'fixture interruption'); END`); err != nil {
+				if _, err = db.Exec(`CREATE TRIGGER fixture_commit_failure BEFORE UPDATE OF replica ON databases BEGIN SELECT RAISE(ABORT,'fixture interruption'); END`); err != nil {
 					t.Fatal(err)
 				}
 				release = func() error { _, err := db.Exec(`DROP TRIGGER fixture_commit_failure`); return err }

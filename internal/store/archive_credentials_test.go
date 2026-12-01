@@ -11,13 +11,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
 )
 
-func TestArchiveCredentialsPersistExactOriginalScopeWithoutActivation(t *testing.T) {
-	s := openTest(t)
+func retiredStoredArchive(t *testing.T) (*Store, archive.Plan, archive.Disposition) {
+	t.Helper()
 	ctx := context.Background()
-	_, p, d := storedMaintenancePlan(t, s)
+	r := newRemovalFixture(t, false)
+	o := r.preparedArchive(r.claim())
+	r.retire(o)
+	done, exists, err := r.fx.s.ReadArchiveDisposition(ctx, r.plan.ArchiveID)
+	if err != nil || !exists || done.Stage != archive.Retired {
+		t.Fatalf("missing retired disposition: %+v exists=%v err=%v", done, exists, err)
+	}
+	return r.fx.s, r.plan, done
+}
+
+func TestArchiveCredentialsPersistExactOriginalScopeWithoutActivation(t *testing.T) {
+	ctx := context.Background()
+	s, p, d := retiredStoredArchive(t)
 	binding := sqliteArchiveDatabase(t, p.Candidate.Databases[0]).Epochs[0]
 	scope := backupcredentials.ArchiveScope{ArchiveID: string(p.ArchiveID), Binding: string(binding.BindingID), Epoch: string(binding.EpochID), CredentialRef: binding.Destination.CredentialRef, Destination: string(binding.Destination.Reference), TargetHash: p.TargetHash, PolicyHash: p.PolicyHash, RetainUntil: d.RetainUntil}
 	root := t.TempDir()
@@ -52,7 +65,7 @@ func TestArchiveCredentialsPersistExactOriginalScopeWithoutActivation(t *testing
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := OpenContext(t.Context(), s.dir)
+	reopened, err := OpenReadWrite(t.Context(), s.dir)
 	if err != nil {
 		t.Fatal(err)
 	}

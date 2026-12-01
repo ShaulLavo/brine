@@ -46,8 +46,16 @@ func (s *Store) readWriterSchema(ctx context.Context, id data.AppIncarnationID, 
 		return WriterSchema{}, err
 	}
 	defer tx.Rollback()
+	out, err := s.readWriterSchemaTx(ctx, tx, id, owner)
+	if err != nil {
+		return out, err
+	}
+	return out, tx.Commit()
+}
+
+func (s *Store) readWriterSchemaTx(ctx context.Context, tx *sql.Tx, id data.AppIncarnationID, owner string) (WriterSchema, error) {
 	var app, releaseID string
-	err = tx.QueryRowContext(ctx, "SELECT a.app,h.current_id FROM data_active_incarnations a JOIN release_heads h ON h.app=a.app WHERE a.incarnation_id=?", id).Scan(&app, &releaseID)
+	err := tx.QueryRowContext(ctx, "SELECT name,current_release_id FROM apps WHERE id=? AND retired_at IS NULL AND current_release_id IS NOT NULL", id).Scan(&app, &releaseID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WriterSchema{}, ErrNotFound
 	}
@@ -73,5 +81,5 @@ func (s *Store) readWriterSchema(ctx context.Context, id data.AppIncarnationID, 
 	}
 	out.ReleaseID = releaseID
 	out.Units = release.Units
-	return out, tx.Commit()
+	return out, nil
 }

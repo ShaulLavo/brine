@@ -52,40 +52,13 @@ func (s Service) PlanDataPreparation(ctx context.Context, app spec.App) (_ dispa
 		return dispatch.Planned{}, err
 	}
 	d := facts.Input.Desired
-	incarnation, err := s.Store.ActiveDataIncarnation(ctx, string(d.Name))
-	freshIncarnation := errors.Is(err, store.ErrNotFound)
-	if errors.Is(err, store.ErrNotFound) {
-		id, e := data.NewID()
-		if e != nil {
-			return dispatch.Planned{}, e
-		}
-		incarnation = data.AppIncarnationID(id)
-	} else if err != nil {
+	incarnation, allowNewAllocation, err := s.resolvePreparationIncarnation(ctx, d)
+	if err != nil {
 		return dispatch.Planned{}, err
-	} else {
-		scopes, e := s.Store.ReadCredentialScopes(ctx, string(d.Name))
-		if e != nil || len(scopes) != len(d.Databases) {
-			return dispatch.Planned{}, result.New(result.Conflict, e)
-		}
 	}
 	proposals := make([]data.AllocationProposal, 0, len(d.Databases))
 	for _, declaration := range d.Databases {
-		var destination data.Destination
-		for _, candidate := range d.BackupDestinations {
-			if candidate.Reference == declaration.BackupDestination {
-				destination = candidate
-			}
-		}
-		existing, e := s.Store.ExistingDatabase(ctx, store.DataReservation{App: string(d.Name), Database: declaration, Destination: destination})
-		var proposal data.AllocationProposal
-		if errors.Is(e, store.ErrNotFound) {
-			if !freshIncarnation {
-				return dispatch.Planned{}, result.New(result.Conflict, e)
-			}
-			proposal, e = data.NewAllocationProposal(declaration, destination, incarnation)
-		} else if e == nil {
-			proposal = data.AllocationProposal{Database: existing.Database, Replica: existing.Replica}
-		}
+		proposal, e := s.buildAllocationProposal(ctx, d, declaration, incarnation, allowNewAllocation)
 		if e != nil {
 			return dispatch.Planned{}, e
 		}
@@ -97,6 +70,75 @@ func (s Service) PlanDataPreparation(ctx context.Context, app spec.App) (_ dispa
 	}
 	id, err := s.Store.SavePlan(ctx, p, d)
 	return dispatch.Planned{PlanID: id, Kind: p.Kind, Diff: p.Diff, Conflicts: p.Conflicts, SchemaArtifacts: p.SchemaArtifacts}, err
+}
+
+func (s Service) resolvePreparationIncarnation(ctx context.Context, d policy.Desired) (data.AppIncarnationID, bool, error) {
+	incarnation, err := s.Store.ActiveDataIncarnation(ctx, string(d.Name))
+	if errors.Is(err, store.ErrNotFound) {
+		id, newErr := data.NewID()
+		if newErr != nil {
+			return "", false, newErr
+		}
+		return data.AppIncarnationID(id), true, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	scopes, err := s.Store.ReadCredentialScopes(ctx, string(d.Name))
+	if errors.Is(err, store.ErrNotFound) {
+		return incarnation, true, nil
+	}
+	if err != nil {
+		return "", false, result.New(result.Conflict, err)
+	}
+	if len(scopes) == 0 {
+		return incarnation, true, nil
+	}
+	if len(scopes) != len(d.Databases) {
+		return "", false, result.New(result.Conflict, nil)
+	}
+	return incarnation, false, nil
+}
+
+func (s Service) buildAllocationProposal(ctx context.Context, d policy.Desired, declaration data.SQLiteDatabase, incarnation data.AppIncarnationID, allowNew bool) (data.AllocationProposal, error) {
+	destination := backupDestinationFor(d.BackupDestinations, declaration.BackupDestination)
+	existing, err := s.Store.ExistingDatabase(ctx, store.DataReservation{App: string(d.Name), Database: declaration, Destination: destination})
+	if err == nil {
+		return data.AllocationProposal{Database: existing.Database, Replica: existing.Replica}, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return data.AllocationProposal{}, err
+	}
+	if !allowNew {
+		return data.AllocationProposal{}, result.New(result.Conflict, err)
+	}
+	return data.NewAllocationProposal(declaration, destination, incarnation)
+}
+
+func backupDestinationFor(destinations []data.Destination, reference data.BackupDestinationRef) data.Destination {
+	for _, candidate := range destinations {
+		if candidate.Reference == reference {
+			return candidate
+		}
+	}
+	return data.Destination{}
+}
+
+func checkPreparationIncarnation(ctx context.Context, state *store.Store, p plan.Plan) error {
+	if len(p.DataAllocations) == 0 {
+		return result.New(result.Conflict, nil)
+	}
+	incarnation, err := state.ActiveDataIncarnation(ctx, p.App)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if incarnation != p.DataAllocations[0].Database.IncarnationID {
+		return result.New(result.Conflict, nil)
+	}
+	return nil
 }
 
 // runDataPreparation executes only the approved allocation effect. It has no
@@ -134,6 +176,9 @@ func (e Executor) runDataPreparation(ctx context.Context, id string, p plan.Plan
 	rebuilt, err := fresh.CanonicalBytes()
 	if err != nil || !bytes.Equal(approved, rebuilt) {
 		return fail(result.New(result.Conflict, errors.Join(err, ops.RecordPlanDrift(ctx, state, id, p, fresh))))
+	}
+	if err = checkPreparationIncarnation(ctx, state, p); err != nil {
+		return fail(err)
 	}
 	if e.Engine.PersistentData == nil {
 		return fail(result.New(result.DependencyMissing, nil))

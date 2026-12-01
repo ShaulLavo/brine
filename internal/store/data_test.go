@@ -56,10 +56,7 @@ func TestDataReservationAndPermit(t *testing.T) {
 	if state.AllowsReplica(binding.BindingID, binding.EpochID, strings.Repeat("d", 64)) {
 		t.Fatal("wrong config allowed")
 	}
-	fence, err := s.HoldDataFence(ctx, first.Database.DatabaseID, "operation-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	fence := holdTestFence(t, s, first.Database.DatabaseID, "example", "operation-1")
 	state, err = s.ReadReplicaPermit(ctx, first.Database.DatabaseID)
 	if err != nil || state.AllowsReplica(binding.BindingID, binding.EpochID, binding.ConfigSHA256) {
 		t.Fatalf("fenced permit allowed: %v", err)
@@ -67,7 +64,7 @@ func TestDataReservationAndPermit(t *testing.T) {
 	if err = s.ReleaseDataFence(ctx, fence.ID, "wrong-operation"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("wrong owner release: %v", err)
 	}
-	if err = s.ReleaseDataFence(ctx, fence.ID, "operation-1"); err != nil {
+	if err = s.ReleaseDataFence(ctx, fence.ID, fence.OperationID); err != nil {
 		t.Fatal(err)
 	}
 	scopes, err := s.ReadCredentialScopes(ctx, "example")
@@ -186,14 +183,18 @@ func TestOneActiveIncarnationPerApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.db.ExecContext(ctx, "INSERT INTO data_incarnations VALUES(?,?)", second, "example"); err != nil {
+	if _, err = s.db.ExecContext(ctx, "INSERT INTO apps(id,name,retired_at) VALUES(?,?,?)", second, "example", timestamp()); err != nil {
 		t.Fatalf("schema cannot retain independent incarnations: %v", err)
 	}
-	if _, err = s.db.ExecContext(ctx, "INSERT INTO data_active_incarnations VALUES(?,?)", "example", second); err == nil {
+	third, err := data.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.ExecContext(ctx, "INSERT INTO apps(id,name) VALUES(?,?)", third, "example"); err == nil {
 		t.Fatal("two active incarnations accepted")
 	}
 	var active string
-	if err = s.db.QueryRowContext(ctx, "SELECT incarnation_id FROM data_active_incarnations WHERE app=?", "example").Scan(&active); err != nil || active != string(reserved.Database.IncarnationID) {
+	if err = s.db.QueryRowContext(ctx, "SELECT id FROM apps WHERE name=? AND retired_at IS NULL", "example").Scan(&active); err != nil || active != string(reserved.Database.IncarnationID) {
 		t.Fatalf("active identity changed: %v", err)
 	}
 }

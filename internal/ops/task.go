@@ -40,18 +40,12 @@ func DecodeTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
 			return nil, strictjson.ErrObject
 		}
 		return receipt, nil
-	case ArchiveMaintenanceApply, ArchiveMaintenanceResolve:
-		receipt, err := archive.DecodeMaintenanceReceipt(raw)
-		if err != nil || receipt.Kind != string(op.Kind) || receipt.OperationID != op.ID || receipt.PlanID != op.SecretRef || receipt.OriginalOperationID != op.RecoveryOf {
-			return nil, strictjson.ErrObject
-		}
-		return receipt, nil
 	case DataInitApply:
 		if _, err := strictjson.Object(raw, "id", "plan_id", "state", "fence_id"); err != nil {
 			return nil, strictjson.ErrObject
 		}
 		var receipt datainit.Operation
-		if json.Unmarshal(raw, &receipt) != nil || !initializationReceiptID.MatchString(receipt.ID) || !initializationReceiptID.MatchString(string(receipt.Fence)) || receipt.PlanID != op.SecretRef || !initializationPlanID.MatchString(receipt.PlanID) || receipt.State != "succeeded" {
+		if json.Unmarshal(raw, &receipt) != nil || receipt.ID != op.ID || !initializationReceiptID.MatchString(string(receipt.Fence)) || receipt.PlanID != op.SecretRef || !initializationPlanID.MatchString(receipt.PlanID) || receipt.State != "succeeded" {
 			return nil, strictjson.ErrObject
 		}
 		return receipt, nil

@@ -22,7 +22,7 @@ func TestOpenerReferences(t *testing.T) {
 	}
 	collectFunctions(file, functions)
 	opening := openingFunctions(functions)
-	for _, selector := range []string{"Open", "OpenContext", "OpenReadOnly", "OpenSnapshotReadOnly", "OpenPreviewReadOnly", "ReadInventoryState", "ReadGeneration", "ReadUDPGrantHeld", "NewExportedBypass"} {
+	for _, selector := range []string{"Open", "Initialize", "InspectInitializedStore", "RemoveInitializedStore", "OpenReadWrite", "OpenReadOnly", "OpenSnapshotReadOnly", "OpenPreviewReadOnly", "ReadInventoryState", "ReadGeneration", "ReadUDPGrantHeld", "NewExportedBypass"} {
 		assertRejectedReference(t, selector, opening)
 	}
 	assertAllowedReference(t, opening)

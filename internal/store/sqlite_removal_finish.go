@@ -1,15 +1,15 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/archive"
-	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/ops"
-	"github.com/ShaulLavo/brine/internal/sqliteprep"
 )
 
 func (s *Store) FinishRemoval(ctx context.Context, task string, o archive.Operation, old, next archive.Disposition, hold archive.SourceHold) (archive.Disposition, archive.RemovalReceipt, error) {
@@ -56,18 +56,31 @@ func (s *Store) FinishRemoval(ctx context.Context, task string, o archive.Operat
 	if !receipt.Valid() {
 		return old, receipt, ErrInvalid
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_archive_completions VALUES(?,?,?,?)", p.ArchiveID, attempt.ID, executing.ID, receipt.Outcome); err != nil {
-		return old, receipt, err
+	attemptRow, err := readArchiveAttemptByArchive(ctx, tx, p.ArchiveID)
+	if err != nil {
+		return old, receipt, errors.Join(ErrConflict, err)
 	}
+	existingComp, err := readArchiveCompletion(ctx, tx, attemptRow.TaskOperationID)
+	if err != nil || existingComp != nil {
+		return old, receipt, errors.Join(ErrConflict, err)
+	}
+	comp := archiveCompletionRecord{AttemptOperationID: attempt.ID, CompletingOperationID: executing.ID, Outcome: receipt.Outcome}
 	if next.Stage == archive.Retired {
-		err = retireArchiveIdentityTx(ctx, tx, p, next)
+		err = retireArchiveIdentityTx(ctx, tx, p, executing.ID, next)
 	} else {
-		err = releaseRemovalFences(ctx, tx, p, o, executing.ID)
+		err = releaseRemovalFences(ctx, tx, p, o, &comp, executing.ID)
 	}
 	if err != nil {
 		return old, receipt, err
 	}
-	if err = insertDisposition(ctx, tx, next); err != nil {
+	if err = appendDispositionTx(ctx, tx, next); err != nil {
+		return old, receipt, err
+	}
+	compRaw, err := json.Marshal(comp)
+	if err != nil {
+		return old, receipt, err
+	}
+	if err = appendArchiveJournalEvent(ctx, tx, attemptRow.TaskOperationID, archiveCompletionEvent, compRaw, now.Format(time.RFC3339Nano)); err != nil {
 		return old, receipt, err
 	}
 	raw, err := archive.EncodeRemovalReceipt(receipt)
@@ -82,7 +95,7 @@ func (s *Store) FinishRemoval(ctx context.Context, task string, o archive.Operat
 			return old, receipt, err
 		}
 	}
-	return next, receipt, guard.commit(tx)
+	return next, receipt, guard.commitWrite(ctx, tx)
 }
 
 func admitRemovalCompletion(ctx context.Context, tx *sql.Tx, p archive.Plan, o archive.Operation, id string, stage archive.DispositionStage) (ops.Operation, ops.Operation, error) {
@@ -90,11 +103,11 @@ func admitRemovalCompletion(ctx context.Context, tx *sql.Tx, p archive.Plan, o a
 	if err != nil || executing.State != ops.Preflight || in.PlanID != p.ID {
 		return executing, ops.Operation{}, errors.Join(ErrConflict, err)
 	}
-	var original string
-	if err = tx.QueryRowContext(ctx, "SELECT task_operation_id FROM data_sqlite_archive_attempts WHERE archive_operation_id=?", o.ID).Scan(&original); err != nil {
-		return executing, ops.Operation{}, err
+	attemptRow, err := readArchiveAttemptByOperation(ctx, tx, o.ID)
+	if err != nil || attemptRow.TaskOperationID == "" {
+		return executing, ops.Operation{}, errors.Join(ErrConflict, err)
 	}
-	attempt, _, err := readSQLiteRetireOperation(ctx, tx, original)
+	attempt, _, err := readSQLiteRetireOperation(ctx, tx, attemptRow.TaskOperationID)
 	if err != nil || attempt.Kind != ops.SQLiteRetire {
 		return executing, attempt, errors.Join(ErrConflict, err)
 	}
@@ -138,24 +151,23 @@ func checkRemovalTerminalSources(ctx context.Context, tx *sql.Tx, p archive.Plan
 		if err != nil || !prep.consumed || prep.point == nil {
 			return errors.Join(ErrConflict, err)
 		}
-		if err = checkRemovalRetention(ctx, tx, p, prep, next); err != nil {
+		if err = checkRemovalRetention(ctx, tx, prep, next); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkRemovalRetention(ctx context.Context, tx *sql.Tx, p archive.Plan, prep sqlitePreparation, next archive.Disposition) error {
+func checkRemovalRetention(ctx context.Context, tx *sql.Tx, prep sqlitePreparation, next archive.Disposition) error {
 	current, err := readSQLiteCurrent(ctx, tx, prep.intent.Input, next.CommittedAt)
 	if err != nil || current.authorization != nil || current.scope.PolicySHA256 != prep.intent.Scope.PolicySHA256 || !next.CommittedAt.Before(current.scope.Retention.FreshUntil) || current.scope.Retention.RetainUntil.Before(next.RetainUntil) {
 		return errors.Join(ErrConflict, err)
 	}
-	var raw []byte
-	if err = tx.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_point_consumers WHERE preparation_id=?", prep.intent.Input.PreparationID).Scan(&raw); err != nil {
-		return err
+	if prep.consumer == nil {
+		return ErrConflict
 	}
-	consumer, err := sqliteprep.DecodeConsumer(raw)
-	if err != nil || next.CommittedAt.Before(consumer.ClaimedAt) || next.CommittedAt.Sub(consumer.ClaimedAt) > archive.MaxEvidenceAge || next.CommittedAt.After(consumer.RecoverUntil) {
+	consumer := *prep.consumer
+	if next.CommittedAt.Before(consumer.ClaimedAt) || next.CommittedAt.Sub(consumer.ClaimedAt) > archive.MaxEvidenceAge || next.CommittedAt.After(consumer.RecoverUntil) {
 		return ErrConflict
 	}
 	return nil
@@ -177,12 +189,18 @@ func recheckRemovalOriginals(ctx context.Context, q dataQuerier, p archive.Plan,
 	return nil
 }
 
-func releaseRemovalFences(ctx context.Context, tx *sql.Tx, p archive.Plan, o archive.Operation, completing string) error {
+func releaseRemovalFences(ctx context.Context, tx *sql.Tx, p archive.Plan, o archive.Operation, comp *archiveCompletionRecord, completing string) error {
 	for _, f := range o.Fences {
-		if err := completeRemovalConsumer(ctx, tx, p, f, completing); err != nil {
-			return err
+		if ref, found := removalPlanRef(p, f.DatabaseID); found {
+			if comp.ConsumerCompletions == nil {
+				comp.ConsumerCompletions = map[string]sqliteConsumerCompletionEntry{}
+			}
+			if _, exists := comp.ConsumerCompletions[ref.PreparationID]; exists {
+				return ErrConflict
+			}
+			comp.ConsumerCompletions[ref.PreparationID] = sqliteConsumerCompletionEntry{OperationID: completing, FenceID: f.ID}
 		}
-		updated, err := tx.ExecContext(ctx, "UPDATE data_fences SET state='released' WHERE id=? AND operation_id=? AND database_id=? AND incarnation_id=? AND state='held'", f.ID, f.OperationID, f.DatabaseID, f.IncarnationID)
+		updated, err := tx.ExecContext(ctx, "UPDATE databases SET fence_id=NULL,fence_owner=NULL WHERE id=? AND app_id=? AND fence_id=? AND fence_owner=?", f.DatabaseID, f.IncarnationID, f.ID, f.OperationID)
 		if err != nil {
 			return err
 		}
@@ -200,31 +218,19 @@ func checkSQLiteRemovalCoverage(ctx context.Context, tx *sql.Tx, o archive.Opera
 		return ErrConflict
 	}
 	prep, err := readSQLitePreparation(ctx, tx, ref.PreparationID)
-	if err != nil || prep.point == nil || !prep.consumed {
+	if err != nil || prep.point == nil || !prep.consumed || prep.consumer == nil {
 		return errors.Join(ErrConflict, err)
 	}
 	if !sqliteSameJSON(prep.point.Source.Point, *c.Point) || !sqliteSameJSON(prep.point.Verification, *c.Receipt) {
 		return ErrConflict
 	}
-	var stored, consumerRaw []byte
-	if err = tx.QueryRowContext(ctx, "SELECT canonical FROM data_restore_points WHERE id=? AND binding_id=? AND epoch_id=?", ref.SourcePointID, c.Point.BindingID, c.Point.EpochID).Scan(&stored); err != nil || string(raw) != string(stored) {
+	var stored []byte
+	if err = tx.QueryRowContext(ctx, "SELECT source FROM backup_points WHERE id=? AND binding_id=? AND epoch_id=? AND origin_id IS NULL", ref.SourcePointID, c.Point.BindingID, c.Point.EpochID).Scan(&stored); err != nil || !bytes.Equal(raw, stored) {
 		return errors.Join(ErrConflict, err)
 	}
-	if err = tx.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_point_consumers WHERE preparation_id=?", ref.PreparationID).Scan(&consumerRaw); err != nil {
-		return err
-	}
-	consumer, err := sqliteprep.DecodeConsumer(consumerRaw)
-	if err != nil || !consumer.ClaimedAt.Equal(c.Prepared.ClaimedAt) || sqliteNow().After(consumer.RecoverUntil) {
+	consumer := *prep.consumer
+	if !consumer.ClaimedAt.Equal(c.Prepared.ClaimedAt) || sqliteNow().After(consumer.RecoverUntil) {
 		return ErrConflict
 	}
 	return checkSQLiteArchiveFenceOwner(ctx, tx, o.ID, ref.Fence)
-}
-
-func completeRemovalConsumer(ctx context.Context, tx *sql.Tx, p archive.Plan, f data.QuiescenceFence, completing string) error {
-	ref, found := removalPlanRef(p, f.DatabaseID)
-	if !found {
-		return nil
-	}
-	_, err := tx.ExecContext(ctx, "INSERT INTO data_sqlite_consumer_completions VALUES(?,?,?)", ref.PreparationID, completing, f.ID)
-	return err
 }

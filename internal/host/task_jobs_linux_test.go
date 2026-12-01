@@ -34,7 +34,7 @@ func TestRestoreTaskDisposesVerifiedWorkspaces(t *testing.T) {
 
 func testRestoreTaskDisposesWorkspaces(t *testing.T, kind restore.SourceKind) {
 	dir := t.TempDir()
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,13 +52,9 @@ func testRestoreTaskDisposesWorkspaces(t *testing.T, kind restore.SourceKind) {
 		return checkSQLiteRestore(ctx, engine, request)
 	})
 	runner := jobs.Runner{Store: state, TaskHandlers: map[ops.Kind]jobs.TaskHandler{ops.RestoreTest: handler}}
-	reference, err := state.SaveRestoreTaskInput(context.Background(), "operator", dispatch.RestoreTestArgs{App: "example", Database: "main", TXID: "0000000000000007"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	var ids []string
 	for _, key := range []string{"restore-first", "restore-second"} {
-		op, _, err := state.CreateOperation(context.Background(), ops.Intent{Kind: ops.RestoreTest, App: "example", SecretRef: reference}, "operator", key)
+		op, _, err := state.CreateRestoreTestOperation(context.Background(), "operator", key, dispatch.RestoreTestArgs{App: "example", Database: "main", TXID: "0000000000000007"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +168,7 @@ func restoreTaskFixture(t *testing.T, dir string) (*restore.SQLiteEngine, restor
 
 func TestRestoreTaskSerializationFailureDisposesOutput(t *testing.T) {
 	dir := t.TempDir()
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,11 +194,7 @@ func TestRestoreTaskSerializationFailureDisposesOutput(t *testing.T) {
 
 func createRestoreTask(t *testing.T, state *store.Store, key string) ops.Operation {
 	t.Helper()
-	reference, err := state.SaveRestoreTaskInput(context.Background(), "operator", dispatch.RestoreTestArgs{App: "example", Database: "main", TXID: "0000000000000007"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	op, _, err := state.CreateOperation(context.Background(), ops.Intent{Kind: ops.RestoreTest, App: "example", SecretRef: reference}, "operator", key)
+	op, _, err := state.CreateRestoreTestOperation(context.Background(), "operator", key, dispatch.RestoreTestArgs{App: "example", Database: "main", TXID: "0000000000000007"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +239,7 @@ func TestRestoreTaskInterruptedResultPersistence(t *testing.T) {
 
 func testRestoreTaskInterruptedPersistence(t *testing.T, persisted bool) {
 	dir := t.TempDir()
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +275,7 @@ func testRestoreTaskInterruptedPersistence(t *testing.T, persisted bool) {
 
 func TestRestoreTaskCancellationSettlesWithoutOutput(t *testing.T) {
 	dir := t.TempDir()
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

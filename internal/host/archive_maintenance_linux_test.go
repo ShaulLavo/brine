@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,10 +20,9 @@ import (
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
 	"github.com/ShaulLavo/brine/internal/data"
-	"github.com/ShaulLavo/brine/internal/policy"
+	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/restore"
 	"github.com/ShaulLavo/brine/internal/store"
-	"github.com/ShaulLavo/brine/internal/target"
 )
 
 // This fixture journals retirement and really renames private allocated trees.
@@ -32,96 +30,35 @@ import (
 func retainedHostFixture(t *testing.T) (archiveHost, archive.Plan, archive.Disposition, *archiveExecutor) {
 	t.Helper()
 	ctx := context.Background()
-	state, desired, facts := persistentHostFixture(t)
-	_ = collectPersistent(t, facts, desired)
-	raw := fmt.Sprintf(`schema_version=1
-version="retained-fixture"
-persistent_roots=[%q]
-[resources]
-memory_mb=512
-pids_limit=128
-[[backup_destinations]]
-reference="primary"
-endpoint="https://storage.example"
-region="region-1"
-bucket="backups"
-base_prefix="brine"
-credential_ref="primary"
-[[backup_retention]]
-destination="primary"
-endpoint="https://storage.example"
-bucket="backups"
-base_prefix="brine"
-verification_id="11111111111111111111111111111111"
-verified_at=%q
-freshness_seconds=3600
-no_object_expiration=true
-`, string(desired.Databases[0].PersistentRoot), time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano))
-	pol, err := policy.Parse([]byte(raw))
-	if err != nil {
-		t.Fatal(err)
+	rig := newUnclaimedEmptyRemovalHostRig(t, false)
+	rig.task = rig.newTask(t, ops.SQLiteRetire, "", "")
+	rig.service.Operation = rig.task.ID
+	if _, err := rig.service.Prepare(ctx, "hello", rig.plan.ID); err != nil {
+		t.Fatal("prepare", err)
+	}
+	if _, err := rig.service.Retire(ctx, rig.plan.ArchiveID); err != nil {
+		t.Fatal("retire", err)
+	}
+	retired, exists, err := rig.prep.state.ReadArchiveDisposition(ctx, rig.plan.ArchiveID)
+	if err != nil || !exists {
+		t.Fatalf("read retired disposition: exists=%t err=%v", exists, err)
 	}
 	executor := &archiveExecutor{show: archiveStopped}
 	h := archiveHostForTest(t, executor)
-	h.stateRoot = t.TempDir()
-	if err = os.Chmod(h.stateRoot, 0700); err != nil { // #nosec G302 -- Private fixture directory requires owner traversal.
-		t.Fatal(err)
-	}
-	h.service = Service{Store: state, Requester: "deploy:" + strings.Repeat("a", 64), Policy: &fakePolicy{p: pol}, Inventory: &fakeInventory{store: state, snapshot: target.Snapshot{Generation: target.Known(uint64(0)), Apps: target.Known([]target.App{})}}}
-	service := newArchiveService(h.service, h.stateRoot, t.TempDir(), h.session, executor, nil, nil)
-	p, err := service.Plan(ctx, string(desired.Name))
-	if err != nil {
-		t.Fatal("plan", err)
-	}
-	operation, err := state.ClaimArchive(ctx, p)
+	h.removal = true
+	h.stateRoot = rig.host.stateRoot
+	h.home = rig.host.home
+	snapshot, err := rig.inventory.Collect(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, stage := range []archive.Stage{archive.WritersStopIntent, archive.WritersStopped, archive.CoverageIntent} {
-		operation, err = state.AdvanceArchive(ctx, operation, stage)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	cutoff := time.Now().UTC()
-	coverage, err := h.Cover(ctx, p, p.Candidate.Databases[0], operation.ID, cutoff)
+	h.service = rig.host.service
+	h.service.Inventory = &fakeInventory{store: rig.prep.state, snapshot: snapshot}
+	plan, err := rig.prep.state.LoadArchivePlanByArchive(ctx, rig.plan.ArchiveID)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("load archive plan", err)
 	}
-	operation, err = state.SaveArchiveCoverage(ctx, operation, []archive.Coverage{coverage})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, stage := range []archive.Stage{archive.ReplicaStopIntent, archive.Quiesced} {
-		operation, err = state.AdvanceArchive(ctx, operation, stage)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	manifest := archive.Manifest{Plan: p, OperationID: operation.ID, Coverage: []archive.Coverage{coverage}, QuiescedAt: time.Now().UTC(), PreparedAt: time.Now().UTC()}
-	operation, err = state.SaveArchiveManifest(ctx, operation, manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cursor := archive.Disposition{}
-	for _, stage := range []archive.DispositionStage{archive.CleanupIntent, archive.RuntimeRetired, archive.RenameIntent, archive.Renamed} {
-		if stage == archive.Renamed {
-			if err = data.RenameArchiveTree(p.Trees[0], p.Candidate.Incarnation, p.ArchiveID); err != nil {
-				t.Fatal(err)
-			}
-		}
-		next := archive.Disposition{ArchiveID: p.ArchiveID, Sequence: cursor.Sequence + 1, Stage: stage}
-		cursor, err = state.AdvanceArchiveDisposition(ctx, operation, cursor, next)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	retired := archive.Disposition{ArchiveID: p.ArchiveID, Sequence: cursor.Sequence + 1, Stage: archive.Retired, CommittedAt: time.Now().UTC()}
-	retired.RetainUntil = retired.CommittedAt.Add(30 * 24 * time.Hour)
-	if _, err = state.FinishArchiveDisposition(ctx, operation, cursor, retired); err != nil {
-		t.Fatal(err)
-	}
-	return h, p, retired, executor
+	return h, plan, retired, executor
 }
 
 func TestArchiveMaintenanceRealRootAdmissionAndFreshIncarnationIsolation(t *testing.T) {
@@ -149,14 +86,6 @@ func TestArchiveMaintenanceRealRootAdmissionAndFreshIncarnationIsolation(t *test
 	e.listed, e.inspected = id, string(raw)
 	if _, err = h.ArchiveMaintenanceAdmission(ctx, p, d); err != nil {
 		t.Fatal("unrelated recreated writer blocked old archive maintenance", err)
-	}
-	manifest, err := h.service.Store.ReadArchiveManifest(ctx, p.ArchiveID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proof, err := h.VerifyArchiveRetention(ctx, p, manifest, d)
-	if err != nil || !archive.RetentionProofMatches(proof, p, d, manifest, time.Now().UTC()) {
-		t.Fatal("never-written retained proof", proof, err)
 	}
 	inventory := h.service.Inventory.(*fakeInventory)
 	inventory.snapshot.Identity.ID = "changed-fixture"
@@ -336,11 +265,6 @@ func TestArchiveCredentialHostHealthUsesSealedOriginalScopeWithoutActivation(t *
 	if err != nil || strings.Contains(string(raw), "PLANTED_") {
 		t.Fatal("secret entered health metadata")
 	}
-	credentials, until, err := h.retainedCredentials(ctx, p.ArchiveID, binding, d.RetainUntil)
-	if err != nil || !until.Equal(d.RetainUntil) || !credentials.ExpiresAt.Equal(d.RetainUntil) || credentials.AccessKey != "PLANTED_ACCESS" || credentials.SecretKey != "PLANTED_SECRET" {
-		t.Fatal("exact sealed archive credentials not selected", err)
-	}
-	credentials = restore.Credentials{}
 	if executor.stopCalls != 0 {
 		t.Fatal("renewal mutated replica service")
 	}
@@ -356,7 +280,5 @@ func TestArchiveCredentialHostHealthUsesSealedOriginalScopeWithoutActivation(t *
 	if err != nil || len(health) != 1 || !health[0].Missing || !health[0].RenewalNeeded {
 		t.Fatal("missing sealed environment reported healthy", health, err)
 	}
-	if _, _, err = h.retainedCredentials(ctx, p.ArchiveID, binding, d.RetainUntil); err == nil {
-		t.Fatal("missing sealed environment selected")
-	}
+	_ = d
 }

@@ -32,15 +32,11 @@ func (a restoreAdmission) Test(ctx context.Context, input dispatch.RestoreTestAr
 		return jobs.Accepted{}, err
 	}
 	defer func() { _ = state.Close() }()
-	reference, err := state.SaveRestoreTaskInput(ctx, service.Requester, input)
-	if err != nil {
-		return jobs.Accepted{}, err
-	}
 	key, err := data.NewID()
 	if err != nil {
 		return jobs.Accepted{}, err
 	}
-	return service.Submit(ctx, ops.Intent{Kind: ops.RestoreTest, App: input.App, SecretRef: reference}, key)
+	return service.SubmitRestoreTest(ctx, input, key)
 }
 
 // This composition opens only protected control metadata and the job launcher.
@@ -69,7 +65,7 @@ func openMetadataJobs(ctx context.Context, dir string, admission bool) (jobs.Ser
 	if err != nil {
 		return jobs.Service{}, nil, err
 	}
-	state, err := openState(ctx, dir, stateMutating, nil)
+	state, err := openState(ctx, dir, stateMutating)
 	if err != nil {
 		return jobs.Service{}, nil, err
 	}
@@ -82,7 +78,7 @@ func restoreTaskHandler(state *store.Store, dir string) jobs.TaskHandler {
 
 func restoreTaskHandlerWithCheck(state *store.Store, check func(context.Context, dispatch.RestoreTestArgs, string) (restore.SQLiteReceipt, error)) jobs.TaskHandler {
 	return func(ctx context.Context, op ops.Operation) (json.RawMessage, error) {
-		input, err := state.LoadRestoreTaskInput(ctx, op.SecretRef, op.Requester)
+		input, err := state.LoadRestoreTaskInput(ctx, op.ID, op.Requester)
 		if err != nil || input.App != op.App {
 			return nil, result.New(result.PolicyRefused, nil)
 		}
@@ -100,7 +96,7 @@ type DetachedRunner struct{}
 
 func (DetachedRunner) Run(ctx context.Context, id string) error {
 	dir := "/home/brine/.local/state/brine"
-	state, err := openState(ctx, dir, stateReadOnly, nil)
+	state, err := openState(ctx, dir, stateReadOnly)
 	if err != nil {
 		return err
 	}

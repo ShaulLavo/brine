@@ -6,10 +6,7 @@ import (
 	"errors"
 	"sort"
 
-	"github.com/ShaulLavo/brine/internal/archive"
-	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/ops"
-	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -41,7 +38,7 @@ func (s *Store) inventoryState(ctx context.Context, observer, observedPlan strin
 	if err != nil {
 		return result, err
 	}
-	if err = tx.QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM releases)+(SELECT COUNT(*) FROM app_removals)+(SELECT COUNT(*) FROM data_archive_retirements)").Scan(&result.Generation); err != nil {
+	if err := readControlInventoryTarget(ctx, tx, &result); err != nil {
 		return result, err
 	}
 	udp, err := readUDPState(ctx, tx)
@@ -49,170 +46,12 @@ func (s *Store) inventoryState(ctx context.Context, observer, observedPlan strin
 		return result, err
 	}
 	reserveUDPInventory(udp, &result)
-	rows, err := tx.QueryContext(ctx, `SELECT c.app,EXISTS(SELECT 1 FROM release_heads h WHERE h.app=c.app),COALESCE((SELECT id FROM releases latest WHERE latest.app=c.app ORDER BY rowid DESC LIMIT 1),''),EXISTS(SELECT 1 FROM udp_reservations u WHERE u.app=c.app AND u.state<>'released') FROM (SELECT app FROM releases UNION SELECT app FROM udp_reservations) c`)
+	apps, err := readControlApps(ctx, tx)
 	if err != nil {
 		return result, err
 	}
-	// Immutable release rows are appended in commit order; IDs and wall-clock
-	// timestamps do not establish that order. A receipt must retire the last row.
-	latest := map[string]string{}
-	apps := map[string]target.ControlApp{}
-	for rows.Next() {
-		var name, releaseID string
-		var head, liveUDP bool
-		if err = rows.Scan(&name, &head, &releaseID, &liveUDP); err != nil {
-			rows.Close()
-			return result, err
-		}
-		status := target.Unknown
-		if head {
-			status = target.KnownStatus
-		} else if releaseID == "" && !liveUDP {
-			status = target.Absent
-		}
-		apps[name] = target.ControlApp{Name: name, Status: status, NeverReleased: releaseID == ""}
-		latest[name] = releaseID
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+	if err := markPendingRemovals(ctx, tx, apps, own); err != nil {
 		return result, err
-	}
-	rows, err = tx.QueryContext(ctx, "SELECT app,release_id,operation_id,plan_id FROM app_removals ORDER BY app,operation_id")
-	if err != nil {
-		return result, err
-	}
-	type receipt struct{ app, release, operation, plan string }
-	receipts := []receipt{}
-	for rows.Next() {
-		var r receipt
-		if err = rows.Scan(&r.app, &r.release, &r.operation, &r.plan); err != nil {
-			rows.Close()
-			return result, err
-		}
-		receipts = append(receipts, r)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return result, err
-	}
-	unsettled := map[string]bool{}
-	for _, receipt := range receipts {
-		r, err := readRelease(ctx, tx, receipt.app, receipt.release)
-		if err != nil {
-			return result, err
-		}
-		p, _, err := loadPlan(ctx, tx, receipt.plan)
-		if err != nil {
-			return result, err
-		}
-		if p.App != receipt.app || p.Lifecycle != plan.RemoveApp || p.Removal == nil || p.Removal.ReleaseID != r.ID {
-			return result, &IntegrityError{}
-		}
-		if result.Target != nil && *result.Target != p.Target {
-			return result, &IntegrityError{}
-		}
-		result.Target = &p.Target
-		app := apps[receipt.app]
-		if app.Status != target.KnownStatus {
-			settled, err := removalSettled(ctx, tx, receipt.operation, receipt.app, receipt.plan)
-			if err != nil {
-				return result, err
-			}
-			if settled && receipt.release == latest[receipt.app] {
-				app.Status = target.Absent
-			} else if !settled {
-				unsettled[receipt.app] = true
-			}
-			app.RetiredPorts = append(app.RetiredPorts, r.HostPort)
-			apps[receipt.app] = app
-		}
-	}
-
-	rows, err = tx.QueryContext(ctx, "SELECT archive_id,app,release_id FROM data_archive_retirements ORDER BY archive_id")
-	if err != nil {
-		return result, err
-	}
-	type archivedRelease struct {
-		id           data.ArchiveID
-		app, release string
-	}
-	archived := []archivedRelease{}
-	for rows.Next() {
-		var item archivedRelease
-		if err = rows.Scan(&item.id, &item.app, &item.release); err != nil {
-			return result, errors.Join(err, rows.Close())
-		}
-		archived = append(archived, item)
-	}
-	err = errors.Join(rows.Err(), rows.Close())
-	if err != nil {
-		return result, err
-	}
-	for _, item := range archived {
-		disposition, exists, err := readArchiveDisposition(ctx, tx, item.id)
-		if err != nil || !exists || disposition.Stage != archive.Retired {
-			return result, &IntegrityError{}
-		}
-		p, err := loadArchivePlanByArchive(ctx, tx, item.id)
-		if err != nil || p.Candidate.App != item.app || p.Candidate.ReleaseID != item.release {
-			return result, &IntegrityError{}
-		}
-		if item.release == "" {
-			continue
-		}
-		release, err := readRelease(ctx, tx, item.app, item.release)
-		if err != nil {
-			return result, err
-		}
-		releasePlan, _, err := loadPlan(ctx, tx, release.PlanID)
-		if err != nil {
-			return result, err
-		}
-		if releasePlan.App != item.app || result.Target != nil && *result.Target != releasePlan.Target {
-			return result, &IntegrityError{}
-		}
-		result.Target = &releasePlan.Target
-		app := apps[item.app]
-		if app.Status != target.KnownStatus && latest[item.app] == item.release {
-			app.Status = target.Absent
-			app.RetiredPorts = append(app.RetiredPorts, release.HostPort)
-			apps[item.app] = app
-		}
-	}
-	rows, err = tx.QueryContext(ctx, `SELECT o.id,o.app,o.plan_id FROM operations o JOIN plans p ON p.id=o.plan_id WHERE json_extract(p.canonical,'$.lifecycle')='remove_app' AND json_extract(p.canonical,'$.kind')='update' AND o.state NOT IN ('succeeded','failed','rolled_back')`)
-	if err != nil {
-		return result, err
-	}
-	type pending struct{ id, app, plan string }
-	pendingOps := []pending{}
-	for rows.Next() {
-		var op pending
-		if err = rows.Scan(&op.id, &op.app, &op.plan); err != nil {
-			rows.Close()
-			return result, err
-		}
-		pendingOps = append(pendingOps, op)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return result, err
-	}
-	for _, op := range pendingOps {
-		if own[op.id] {
-			continue
-		}
-		settled, err := removalSettled(ctx, tx, op.id, op.app, op.plan)
-		if err != nil {
-			return result, err
-		}
-		if !settled {
-			app := apps[op.app]
-			app.Name, app.Status = op.app, target.Unknown
-			apps[op.app] = app
-		}
 	}
 	if err := reserveCommittedPorts(ctx, tx, &result, apps, own); err != nil {
 		return result, err
@@ -221,13 +60,147 @@ func (s *Store) inventoryState(ctx context.Context, observer, observedPlan strin
 		if err := retainedUDPInventory(ctx, tx, &app); err != nil {
 			return result, err
 		}
-		if unsettled[app.Name] {
-			app.Status = target.Unknown
-		}
 		result.Apps = append(result.Apps, app)
 	}
 	sort.Slice(result.Apps, func(i, j int) bool { return result.Apps[i].Name < result.Apps[j].Name })
 	return result, tx.Commit()
+}
+
+func readControlInventoryTarget(ctx context.Context, tx *sql.Tx, inventory *target.ControlInventory) error {
+	var id, key sql.NullString
+	err := tx.QueryRowContext(ctx, "SELECT id,host_key_fingerprint,generation FROM target WHERE singleton=1").Scan(&id, &key, &inventory.Generation)
+	if err != nil {
+		return err
+	}
+	if id.Valid != key.Valid {
+		return &IntegrityError{}
+	}
+	if id.Valid {
+		inventory.Target = &target.Identity{ID: id.String, HostKeyFingerprint: key.String}
+	}
+	return nil
+}
+
+type controlAppRow struct {
+	name, releaseID, retirement, archive string
+	retired, hasReleases, liveUDP        bool
+}
+
+func readControlApps(ctx context.Context, tx *sql.Tx) (map[string]target.ControlApp, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT a.name,COALESCE(a.current_release_id,''),COALESCE(a.retiring_operation_id,''),
+        COALESCE(a.archive_id,''),a.retired_at IS NOT NULL,EXISTS (SELECT 1 FROM releases r WHERE r.app_id=a.id),
+        EXISTS (SELECT 1 FROM udp_reservations u WHERE u.incarnation=a.id AND u.state<>'released') FROM apps a
+        WHERE a.current_release_id IS NOT NULL OR EXISTS (SELECT 1 FROM releases r WHERE r.app_id=a.id)
+           OR EXISTS (SELECT 1 FROM udp_reservations u WHERE u.incarnation=a.id) ORDER BY a.rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var records []controlAppRow
+	for rows.Next() {
+		var row controlAppRow
+		if err := rows.Scan(&row.name, &row.releaseID, &row.retirement, &row.archive, &row.retired, &row.hasReleases, &row.liveUDP); err != nil {
+			return nil, err
+		}
+		records = append(records, row)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	apps := map[string]target.ControlApp{}
+	for _, row := range records {
+		app, err := projectControlApp(ctx, tx, apps[row.name], row)
+		if err != nil {
+			return nil, err
+		}
+		apps[row.name] = app
+	}
+	return apps, nil
+}
+
+func projectControlApp(ctx context.Context, tx *sql.Tx, app target.ControlApp, row controlAppRow) (target.ControlApp, error) {
+	app.Name = row.name
+	app.NeverReleased = row.releaseID == "" && !row.hasReleases
+	if !row.retired {
+		app.Status = target.Unknown
+		if row.releaseID != "" {
+			app.Status = target.KnownStatus
+		} else if !row.hasReleases && !row.liveUDP {
+			app.Status = target.Absent
+		}
+		return app, nil
+	}
+	if row.retirement == "" {
+		return app, &IntegrityError{}
+	}
+	settled, err := recordedAppRetirement(ctx, tx, row)
+	if err != nil {
+		return app, err
+	}
+	app.Status = target.Unknown
+	if settled {
+		app.Status = target.Absent
+	}
+	if row.releaseID != "" {
+		r, err := readRelease(ctx, tx, row.name, row.releaseID)
+		if err != nil {
+			return app, err
+		}
+		app.RetiredPorts = append(app.RetiredPorts, r.HostPort)
+	}
+	return app, nil
+}
+
+func recordedAppRetirement(ctx context.Context, tx *sql.Tx, row controlAppRow) (bool, error) {
+	var kind ops.Kind
+	var state ops.State
+	var planID string
+	err := tx.QueryRowContext(ctx, `SELECT kind,state,COALESCE(plan_id,'') FROM operations WHERE id=? AND app=?`,
+		row.retirement, row.name).Scan(&kind, &state, &planID)
+	if err != nil {
+		return false, err
+	}
+	if row.archive != "" {
+		return (kind == ops.SQLiteRetire || kind == ops.SQLiteRetireResolve) && state == ops.Succeeded, nil
+	}
+	if kind != ops.Deploy && kind != ops.Resolve || planID == "" {
+		return false, &IntegrityError{}
+	}
+	return removalSettled(ctx, tx, row.retirement, row.name, planID)
+}
+
+func markPendingRemovals(ctx context.Context, tx *sql.Tx, apps map[string]target.ControlApp, own map[string]bool) error {
+	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.app,o.plan_id FROM operations o JOIN plans p ON p.id=o.plan_id WHERE json_extract(CAST(p.canonical AS TEXT),'$.lifecycle')='remove_app' AND json_extract(CAST(p.canonical AS TEXT),'$.kind')='update' AND o.state NOT IN ('succeeded','failed','rolled_back')`)
+	if err != nil {
+		return err
+	}
+	type pending struct{ id, app, plan string }
+	pendingOps := []pending{}
+	for rows.Next() {
+		var op pending
+		if err = rows.Scan(&op.id, &op.app, &op.plan); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		pendingOps = append(pendingOps, op)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, op := range pendingOps {
+		if own[op.id] {
+			continue
+		}
+		settled, err := removalSettled(ctx, tx, op.id, op.app, op.plan)
+		if err != nil {
+			return err
+		}
+		if !settled {
+			app := apps[op.app]
+			app.Name, app.Status = op.app, target.Unknown
+			apps[op.app] = app
+		}
+	}
+	return nil
 }
 
 // observingFamily proves the live accepted deploy or resolution chain of one stored

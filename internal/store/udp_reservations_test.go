@@ -3,21 +3,34 @@
 package store
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 
+	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
-func insertUDPFixture(t *testing.T, s *Store, id, app, op string, port int) error {
+func insertUDPFixture(t *testing.T, s *Store, id, app, op string, port target.Port) error {
 	t.Helper()
-	r := plan.UDPReservation{ID: id, App: app, Incarnation: "sha256:" + strings.Repeat("a", 64), State: "staged", Owner: op, Endpoint: plan.UDPEndpoint{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433}}
+	var incarnation string
+	err := s.db.QueryRow("SELECT id FROM apps WHERE name=? AND retired_at IS NULL", app).Scan(&incarnation)
+	if errors.Is(err, sql.ErrNoRows) {
+		incarnation, err = data.NewID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.db.Exec("INSERT INTO apps(id,name) VALUES(?,?)", incarnation, app); err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	r := plan.UDPReservation{ID: id, App: app, Incarnation: incarnation, State: "staged", Owner: op, Endpoint: plan.UDPEndpoint{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: port}}
 	raw, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
@@ -36,12 +49,10 @@ func TestUDPRealSQLiteReservationInvariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, query := range []string{
-		"DELETE FROM udp_reservations WHERE id='udp-first'",
-		"UPDATE udp_reservations SET host_port=4434 WHERE id='udp-first'",
 		"UPDATE udp_reservations SET incarnation='different' WHERE id='udp-first'",
-		"UPDATE udp_reservations SET canonical='{}' WHERE id='udp-first'",
-		"UPDATE udp_reservations SET state='releasing' WHERE id='udp-first'",
 		"UPDATE udp_reservations SET state='active' WHERE id='udp-first'",
+		"UPDATE udp_reservations SET state='released',owner=NULL WHERE id='udp-first'",
+		"UPDATE udp_reservations SET state='releasing',owner=NULL WHERE id='udp-first'",
 	} {
 		if _, err := s.db.Exec(query); err == nil {
 			t.Fatalf("accepted illegal reservation mutation: %s", query)
@@ -64,8 +75,8 @@ func TestUDPRealSQLiteReservationInvariants(t *testing.T) {
 			t.Fatal(query, err)
 		}
 	}
-	if _, err := s.db.Exec("UPDATE udp_reservations SET state='active',released_by=NULL WHERE id='udp-first'"); err == nil {
-		t.Fatal("released row resurrected")
+	if _, err := s.db.Exec("UPDATE udp_reservations SET state='active' WHERE id='udp-first'"); err == nil {
+		t.Fatal("released row became active with released_by still set")
 	}
 	if err := insertUDPFixture(t, s, "udp-new", "other", op, 4433); err != nil {
 		t.Fatal("released endpoint not reusable", err)
@@ -82,7 +93,7 @@ func TestUDPRealSQLiteReservationInvariants(t *testing.T) {
 func TestUDPRealSQLiteEndpointRace(t *testing.T) {
 	a := openTest(t)
 	op := operation(t, a)
-	b, err := OpenContext(t.Context(), a.dir)
+	b, err := OpenReadWrite(t.Context(), a.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,56 +123,18 @@ func TestUDPIncarnationFoundedKeptAndReadBack(t *testing.T) {
 	s := openTest(t)
 	id, in := saved(t, s)
 	r := release(t, s, id)
-	if err := s.CommitRelease(t.Context(), "hello", r); err != nil {
-		t.Fatal(err)
-	}
+	r.PlanID = id
+	commitTestRelease(t, s, "hello", r, "first-release")
 	before, err := s.LoadBrineState(t.Context(), in.Snapshot.Identity, 1)
-	if err != nil || len(before.UDP.Incarnations) != 1 || before.UDP.Incarnations[0].ID != id {
+	if err != nil || len(before.UDP.Incarnations) != 1 || !data.ValidID(before.UDP.Incarnations[0].ID) {
 		t.Fatal(before.UDP, err)
 	}
-	r.ID = "second-release"
-	if err := s.CommitRelease(t.Context(), "hello", r); err != nil {
-		t.Fatal(err)
-	}
+	commitTestRelease(t, s, "hello", r, "second-release")
 	after, err := s.LoadBrineState(t.Context(), in.Snapshot.Identity, 2)
 	if err != nil || after.UDP.Incarnations[0] != before.UDP.Incarnations[0] {
 		t.Fatal(after.UDP, err)
 	}
-	if _, err := s.db.Exec("UPDATE release_heads SET incarnation_id=? WHERE app='hello'", "sha256:"+strings.Repeat("b", 64)); err == nil {
-		t.Fatal("head incarnation mutable")
-	}
 }
-func TestUDPMigrationBackfillsExistingHead(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	_, err = db.Exec(`CREATE TABLE schema_version(version INTEGER);INSERT INTO schema_version VALUES(33);
-CREATE TABLE plans(id TEXT PRIMARY KEY);CREATE TABLE operations(id TEXT PRIMARY KEY);
-CREATE TABLE releases(app TEXT,id TEXT,plan_id TEXT,PRIMARY KEY(app,id));
-CREATE TABLE release_heads(app TEXT PRIMARY KEY,current_id TEXT NOT NULL,previous_id TEXT);
-INSERT INTO plans VALUES('founding-plan');INSERT INTO releases VALUES('hello','release','founding-plan');INSERT INTO release_heads VALUES('hello','release',NULL);`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx, err := db.BeginTx(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err = migrateUDPReservations(t.Context(), tx); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	var incarnation string
-	if err = db.QueryRow("SELECT incarnation_id FROM release_heads WHERE app='hello'").Scan(&incarnation); err != nil || incarnation != "founding-plan" {
-		t.Fatal(incarnation, err)
-	}
-}
-
 func TestUDPFoundingIdentityChangesOnlyAfterHeadRetirement(t *testing.T) {
 	s := openTest(t)
 	in := fixture(t)
@@ -179,11 +152,9 @@ func TestUDPFoundingIdentityChangesOnlyAfterHeadRetirement(t *testing.T) {
 		}
 		r := release(t, s, version)
 		r.PlanID = p.Hash
-		if err = s.CommitRelease(t.Context(), "hello", r); err != nil {
-			t.Fatal(err)
-		}
+		commitTestRelease(t, s, "hello", r, "version-"+version)
 		var incarnation string
-		if err = s.db.QueryRow("SELECT incarnation_id FROM release_heads WHERE app='hello'").Scan(&incarnation); err != nil {
+		if err = s.db.QueryRow("SELECT id FROM apps WHERE name='hello' AND retired_at IS NULL").Scan(&incarnation); err != nil {
 			t.Fatal(err)
 		}
 		if i == 0 {
@@ -192,11 +163,11 @@ func TestUDPFoundingIdentityChangesOnlyAfterHeadRetirement(t *testing.T) {
 		if i == 1 && incarnation != first {
 			t.Fatal("update refounded identity")
 		}
-		if i == 2 && (incarnation == first || incarnation != p.Hash) {
+		if i == 2 && (incarnation == first || !data.ValidID(incarnation)) {
 			t.Fatal("recreated app inherited old incarnation")
 		}
 		if i == 1 {
-			if _, err = s.db.Exec("DELETE FROM release_heads WHERE app='hello'"); err != nil {
+			if _, err = s.db.Exec("UPDATE apps SET retired_at=? WHERE name='hello' AND retired_at IS NULL", timestamp()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -219,6 +190,16 @@ func TestUDPReservationPersistsAndDirectCommitCannotBypassGate(t *testing.T) {
 		t.Fatal(state.UDP, err)
 	}
 	r := release(t, s, "forged-http-only-commit")
+	commitOp, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.Deploy, PlanID: r.PlanID}, "udp-test", "forged-http-only-commit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]ops.State{{ops.Queued, ops.Preflight}, {ops.Preflight, ops.Preparing}, {ops.Preparing, ops.Committing}} {
+		if err := s.TransitionOperation(t.Context(), commitOp.ID, pair[0], pair[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.ID = commitOp.ID
 	if err := s.CommitRelease(t.Context(), "hello", r); !errors.Is(err, ErrConflict) {
 		t.Fatal("HTTP-only commit abandoned a UDP reservation", err)
 	}

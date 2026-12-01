@@ -14,16 +14,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Directory refers to existing admission artifacts. It never initializes missing
-// state or creates lock files. Enrollment/bootstrap installation belongs to A2.
-// Close it only after its root drain handles are closed. Shared leases own their
-// descriptors independently and remain held until Lease.Close.
+// Directory reads the protected marker and opens the existing lease file.
+// A shared lease owns its own descriptor until Lease.Close.
 type Directory struct {
 	dir   *os.File
 	owner uint32
-	// Private syscall seams allow deterministic no-effect and uncertain-write tests.
-	syncFile func(*os.File) error
-	rename   func(int, string, int, string) error
 }
 
 // OpenDirectory requires root-owned, non-writable ancestors, no symlinks at any
@@ -72,7 +67,7 @@ func checkedDirectory(f *os.File, owner uint32) (*Directory, error) {
 	if err != nil || st.Uid != owner || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&07777 != 0755 {
 		return nil, errors.Join(ErrUnavailable, err, f.Close())
 	}
-	return &Directory{dir: f, owner: owner, syncFile: (*os.File).Sync, rename: unix.Renameat}, nil
+	return &Directory{dir: f, owner: owner}, nil
 }
 
 func (d *Directory) Close() error { return d.dir.Close() }
@@ -137,65 +132,6 @@ func (d *Directory) checkFile(f *os.File, name string) error {
 		return ErrUnavailable
 	}
 	return nil
-}
-
-func (d *Directory) save(ctx context.Context, s State) (err error) {
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if os.Geteuid() != int(d.owner) {
-		return ErrUnavailable
-	}
-	raw, err := Encode(s)
-	if err != nil {
-		return err
-	}
-	// Refuse a missing, replaced, symlinked or foreign target even for writes.
-	old, err := d.openFile("state.json")
-	if err != nil {
-		return err
-	}
-	if err = old.Close(); err != nil {
-		return unavailable(err)
-	}
-	id, err := freshID()
-	if err != nil {
-		return err
-	}
-	name := ".state-" + id
-	fd, err := unix.Openat(int(d.dir.Fd()), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0644)
-	if err != nil {
-		return unavailable(err)
-	}
-	f := os.NewFile(uintptr(fd), name)
-	defer func() { err = errors.Join(err, removeTemporary(int(d.dir.Fd()), name)) }()
-	err = errors.Join(f.Chmod(0644), writeState(d, f, raw))
-	if err != nil {
-		return unavailable(err)
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if err = d.rename(int(d.dir.Fd()), name, int(d.dir.Fd()), "state.json"); err != nil {
-		return unavailable(err)
-	}
-	return unavailable(d.syncFile(d.dir))
-}
-
-func writeState(d *Directory, f *os.File, raw []byte) error {
-	_, err := f.Write(raw)
-	if err == nil {
-		err = d.syncFile(f)
-	}
-	return errors.Join(err, f.Close())
-}
-
-func removeTemporary(fd int, name string) error {
-	err := unix.Unlinkat(fd, name, 0)
-	if errors.Is(err, unix.ENOENT) {
-		return nil
-	}
-	return unavailable(err)
 }
 
 func unavailable(err error) error {

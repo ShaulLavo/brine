@@ -40,9 +40,7 @@ func TestReadWriterSchemaRequiresCurrentCommittedRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := Release{ID: "writer-release", PlanID: id, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: []target.Unit{{Name: "hello.container", Hash: "sha256:" + strings.Repeat("b", 64)}}, CaddyFile: target.CaddyFile{Name: "hello.caddy", Hash: "sha256:" + strings.Repeat("c", 64)}}
-	if err = s.CommitRelease(ctx, "hello", release); err != nil {
-		t.Fatal(err)
-	}
+	release = commitTestRelease(t, s, "hello", release, "writer-release")
 	ro, err := OpenReadOnly(ctx, s.dir)
 	if err != nil {
 		t.Fatal(err)
@@ -55,9 +53,7 @@ func TestReadWriterSchemaRequiresCurrentCommittedRelease(t *testing.T) {
 	if observed.ReleaseID != release.ID || len(observed.Bindings) != 1 || observed.Bindings[0] != reserved.Database || !reflect.DeepEqual(observed.Desired.SchemaCompatibility, in.Desired.SchemaCompatibility) {
 		t.Fatalf("wrong declaration: %+v", observed)
 	}
-	if _, err = s.HoldDataFence(ctx, reserved.Database.DatabaseID, "migration"); err != nil {
-		t.Fatal(err)
-	}
+	holdTestFence(t, s, reserved.Database.DatabaseID, "hello", "migration")
 	if _, err = ro.ReadWriterSchema(ctx, reserved.Database.IncarnationID); !errors.Is(err, ErrConflict) {
 		t.Fatalf("held fence allowed: %v", err)
 	}

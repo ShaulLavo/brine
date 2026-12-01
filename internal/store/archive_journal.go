@@ -13,26 +13,180 @@ import (
 	"github.com/ShaulLavo/brine/internal/data"
 )
 
-func migrateArchives(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `
- CREATE TABLE data_archive_plans(id TEXT PRIMARY KEY,archive_id TEXT NOT NULL UNIQUE,canonical BLOB NOT NULL CHECK(length(canonical)<=1048576));
- CREATE TABLE data_archive_operations(id TEXT PRIMARY KEY,plan_id TEXT NOT NULL UNIQUE REFERENCES data_archive_plans(id),incarnation_id TEXT NOT NULL UNIQUE REFERENCES data_incarnations(id));
- CREATE TABLE data_archive_fences(operation_id TEXT NOT NULL REFERENCES data_archive_operations(id),database_id TEXT NOT NULL REFERENCES data_databases(id),fence_id TEXT NOT NULL UNIQUE REFERENCES data_fences(id),PRIMARY KEY(operation_id,database_id));
- CREATE TABLE data_archive_events(operation_id TEXT NOT NULL REFERENCES data_archive_operations(id),sequence INTEGER NOT NULL CHECK(sequence>0),stage TEXT NOT NULL,created_at TEXT NOT NULL,coverage BLOB CHECK(coverage IS NULL OR length(coverage)<=1048576),PRIMARY KEY(operation_id,sequence));
- CREATE TABLE data_archive_manifests(archive_id TEXT PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE REFERENCES data_archive_operations(id),canonical BLOB NOT NULL CHECK(length(canonical)<=1048576));
- UPDATE schema_version SET version=12;
- `)
+const (
+	archivePlanKind         = "archive_plan"
+	archiveStageEvent       = "archive_stage"
+	archiveDispositionEvent = "archive_disposition"
+	archiveCompletionEvent  = "archive_completion"
+)
+
+type archiveClaimRecord struct {
+	Fences []data.QuiescenceFence `json:"fences"`
+	Claims []sqliteArchiveClaim   `json:"claims,omitempty"`
+}
+
+type archiveStagePayload struct {
+	Sequence uint64        `json:"sequence"`
+	Stage    archive.Stage `json:"stage"`
+}
+
+type archiveStageEntry struct {
+	Sequence  uint64
+	Stage     archive.Stage
+	CreatedAt string
+}
+
+type archiveCompletionRecord struct {
+	AttemptOperationID    string                                   `json:"attempt_operation_id"`
+	CompletingOperationID string                                   `json:"completing_operation_id"`
+	Outcome               string                                   `json:"outcome"`
+	ConsumerCompletions   map[string]sqliteConsumerCompletionEntry `json:"consumer_completions,omitempty"`
+}
+
+type sqliteConsumerCompletionEntry struct {
+	OperationID string       `json:"operation_id"`
+	FenceID     data.FenceID `json:"fence_id"`
+}
+
+type archiveAttempt struct {
+	TaskOperationID string
+	OperationID     string
+	PlanID          string
+	ArchiveID       data.ArchiveID
+	Incarnation     data.AppIncarnationID
+	App             string
+	Fences          []data.QuiescenceFence
+	Claims          []sqliteArchiveClaim
+	Coverage        []byte
+	Manifest        []byte
+}
+
+func readArchiveAttemptByArchive(ctx context.Context, q dataQuerier, id data.ArchiveID) (archiveAttempt, error) {
+	if !data.ValidID(string(id)) {
+		return archiveAttempt{}, ErrInvalid
+	}
+	return scanArchiveAttempt(q.QueryRowContext(ctx, `SELECT id,archive_op_id,archive_plan_id,archive_id,app,COALESCE(app_id,''),archive_claim,archive_coverage,archive_manifest
+		FROM operations WHERE archive_id=?`, id))
+}
+
+func readArchiveAttemptByPlan(ctx context.Context, q dataQuerier, planID string) (archiveAttempt, error) {
+	return scanArchiveAttempt(q.QueryRowContext(ctx, `SELECT id,archive_op_id,archive_plan_id,archive_id,app,COALESCE(app_id,''),archive_claim,archive_coverage,archive_manifest
+		FROM operations WHERE archive_plan_id=?`, planID))
+}
+
+func readArchiveAttemptByOperation(ctx context.Context, q dataQuerier, opID string) (archiveAttempt, error) {
+	if !data.ValidID(opID) {
+		return archiveAttempt{}, ErrInvalid
+	}
+	return scanArchiveAttempt(q.QueryRowContext(ctx, `SELECT id,archive_op_id,archive_plan_id,archive_id,app,COALESCE(app_id,''),archive_claim,archive_coverage,archive_manifest
+		FROM operations WHERE archive_op_id=?`, opID))
+}
+
+func scanArchiveAttempt(row interface{ Scan(...any) error }) (archiveAttempt, error) {
+	var a archiveAttempt
+	var claimRaw []byte
+	err := row.Scan(&a.TaskOperationID, &a.OperationID, &a.PlanID, &a.ArchiveID, &a.App, &a.Incarnation, &claimRaw, &a.Coverage, &a.Manifest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return archiveAttempt{}, ErrNotFound
+	}
 	if err != nil {
+		return archiveAttempt{}, err
+	}
+	claim, err := decodeArchiveClaim(claimRaw)
+	if err != nil {
+		return archiveAttempt{}, err
+	}
+	if !data.ValidID(a.OperationID) || !data.ValidID(string(a.ArchiveID)) || !data.ValidID(string(a.Incarnation)) || a.App == "" || a.PlanID == "" {
+		return archiveAttempt{}, &IntegrityError{}
+	}
+	a.Fences = claim.Fences
+	a.Claims = claim.Claims
+	return a, nil
+}
+
+func decodeArchiveClaim(raw []byte) (archiveClaimRecord, error) {
+	var rec archiveClaimRecord
+	if len(raw) == 0 || len(raw) > 65536 || json.Unmarshal(raw, &rec) != nil {
+		return archiveClaimRecord{}, &IntegrityError{}
+	}
+	canonical, err := json.Marshal(rec)
+	if err != nil || !bytes.Equal(raw, canonical) || len(rec.Fences) == 0 {
+		return archiveClaimRecord{}, &IntegrityError{}
+	}
+	return rec, nil
+}
+
+func appendArchiveJournalEvent(ctx context.Context, tx *sql.Tx, opID, kind string, payload []byte, createdAt string) error {
+	if len(payload) == 0 || len(payload) > MaxEventBytes {
+		return ErrInvalid
+	}
+	var seq uint64
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq),0)+1 FROM events WHERE operation_id=?", opID).Scan(&seq); err != nil {
 		return err
 	}
-	for _, table := range []string{"data_archive_plans", "data_archive_operations", "data_archive_fences", "data_archive_events", "data_archive_manifests"} {
-		for _, action := range []string{"UPDATE", "DELETE"} {
-			if _, err = tx.ExecContext(ctx, "CREATE TRIGGER "+table+"_no_"+action+" BEFORE "+action+" ON "+table+" BEGIN SELECT RAISE(ABORT,'immutable archive history'); END;"); err != nil {
-				return err
-			}
-		}
+	_, err := tx.ExecContext(ctx, "INSERT INTO events(operation_id,seq,kind,state,payload,created_at) VALUES(?,?,?,'',?,?)", opID, seq, kind, payload, createdAt)
+	return err
+}
+
+func readArchiveStages(ctx context.Context, q dataQuerier, opID string) ([]archiveStageEntry, error) {
+	rows, err := q.QueryContext(ctx, "SELECT payload,created_at FROM events WHERE operation_id=? AND kind=? ORDER BY seq", opID, archiveStageEvent)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	defer func() { _ = rows.Close() }()
+	entries := []archiveStageEntry{}
+	for rows.Next() {
+		var raw []byte
+		var createdAt string
+		if err = rows.Scan(&raw, &createdAt); err != nil {
+			return nil, err
+		}
+		var payload archiveStagePayload
+		if json.Unmarshal(raw, &payload) != nil {
+			return nil, &IntegrityError{}
+		}
+		want := uint64(len(entries) + 1)
+		expected, ok := archive.StageAt(want)
+		if payload.Sequence != want || !ok || payload.Stage != expected {
+			return nil, &IntegrityError{}
+		}
+		entries = append(entries, archiveStageEntry{Sequence: payload.Sequence, Stage: payload.Stage, CreatedAt: createdAt})
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 {
+		return nil, &IntegrityError{}
+	}
+	return entries, nil
+}
+
+func readArchiveCompletion(ctx context.Context, q dataQuerier, opID string) (*archiveCompletionRecord, error) {
+	rows, err := q.QueryContext(ctx, "SELECT payload FROM events WHERE operation_id=? AND kind=? ORDER BY seq LIMIT 2", opID, archiveCompletionEvent)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var found *archiveCompletionRecord
+	for rows.Next() {
+		if found != nil {
+			return nil, &IntegrityError{}
+		}
+		var raw []byte
+		if err = rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var rec archiveCompletionRecord
+		if len(raw) == 0 || json.Unmarshal(raw, &rec) != nil {
+			return nil, &IntegrityError{}
+		}
+		canonical, mErr := json.Marshal(rec)
+		if mErr != nil || !bytes.Equal(raw, canonical) {
+			return nil, &IntegrityError{}
+		}
+		found = &rec
+	}
+	return found, rows.Err()
 }
 
 func (s *Store) SaveArchivePlan(ctx context.Context, p archive.Plan) error {
@@ -43,17 +197,36 @@ func (s *Store) SaveArchivePlan(ctx context.Context, p archive.Plan) error {
 	if err != nil || len(raw) > archive.MaxManifestBytes {
 		return ErrInvalid
 	}
-	_, err = s.db.ExecContext(ctx, "INSERT INTO data_archive_plans VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", p.ID, p.ArchiveID, raw)
-	return err
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plans(id,app,app_id,archive_id,kind,canonical,content_hash)
+			VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, p.ID, p.Candidate.App, p.Candidate.Incarnation, p.ArchiveID, archivePlanKind, raw, digest(raw)); err != nil {
+			return err
+		}
+		var stored []byte
+		var storedArchive sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT canonical,archive_id FROM plans WHERE id=? AND kind=?", p.ID, archivePlanKind).Scan(&stored, &storedArchive); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrConflict
+			}
+			return err
+		}
+		if !bytes.Equal(raw, stored) || !storedArchive.Valid || storedArchive.String != string(p.ArchiveID) {
+			return ErrConflict
+		}
+		return nil
+	})
 }
+
 func loadArchivePlan(ctx context.Context, q dataQuerier, id string) (archive.Plan, error) {
 	var p archive.Plan
 	var raw []byte
-	var archiveID string
-	if err := q.QueryRowContext(ctx, "SELECT archive_id,canonical FROM data_archive_plans WHERE id=?", id).Scan(&archiveID, &raw); err != nil {
+	var hash string
+	var archiveID sql.NullString
+	err := q.QueryRowContext(ctx, "SELECT canonical,content_hash,archive_id FROM plans WHERE id=? AND kind=?", id, archivePlanKind).Scan(&raw, &hash, &archiveID)
+	if err != nil {
 		return p, err
 	}
-	if len(raw) > archive.MaxManifestBytes || json.Unmarshal(raw, &p) != nil || !p.Valid() || p.ID != id || string(p.ArchiveID) != archiveID {
+	if len(raw) > archive.MaxManifestBytes || digest(raw) != hash || json.Unmarshal(raw, &p) != nil || !p.Valid() || p.ID != id || !archiveID.Valid || archiveID.String != string(p.ArchiveID) {
 		return archive.Plan{}, &IntegrityError{}
 	}
 	encoded, err := json.Marshal(p)
@@ -62,79 +235,69 @@ func loadArchivePlan(ctx context.Context, q dataQuerier, id string) (archive.Pla
 	}
 	return p, nil
 }
+
 func (s *Store) LoadArchivePlan(ctx context.Context, id string) (archive.Plan, error) {
 	return loadArchivePlan(ctx, s.db, id)
 }
 
 func readArchiveOperation(ctx context.Context, q dataQuerier, id string) (o archive.Operation, exists bool, err error) {
-	var sequence int64
-	err = q.QueryRowContext(ctx, `SELECT o.id,p.id,p.archive_id,e.stage,e.sequence FROM data_archive_operations o JOIN data_archive_plans p ON p.id=o.plan_id JOIN data_archive_events e ON e.operation_id=o.id WHERE o.plan_id=? ORDER BY e.sequence DESC LIMIT 1`, id).Scan(&o.ID, &o.PlanID, &o.ArchiveID, &o.Stage, &sequence)
-	if errors.Is(err, sql.ErrNoRows) {
+	attempt, err := readArchiveAttemptByPlan(ctx, q, id)
+	if errors.Is(err, ErrNotFound) {
 		return o, false, nil
 	}
 	if err != nil {
 		return o, false, err
 	}
-	if sequence <= 0 || !data.ValidID(o.ID) {
-		return o, false, &IntegrityError{}
-	}
-	o.Sequence = uint64(sequence)
-	stage, ok := archive.StageAt(o.Sequence)
-	if !ok || stage != o.Stage {
-		return o, false, &IntegrityError{}
-	}
-	chain, err := q.QueryContext(ctx, "SELECT sequence,stage FROM data_archive_events WHERE operation_id=? ORDER BY sequence", o.ID)
+	stages, err := readArchiveStages(ctx, q, attempt.TaskOperationID)
 	if err != nil {
 		return o, false, err
 	}
-	var count uint64
-	for chain.Next() {
-		var n uint64
-		var stage archive.Stage
-		if err = chain.Scan(&n, &stage); err != nil {
-			return o, false, errors.Join(err, chain.Close())
-		}
-		count++
-		expected, ok := archive.StageAt(count)
-		if n != count || !ok || stage != expected {
-			return o, false, errors.Join(&IntegrityError{}, chain.Close())
-		}
+	last := stages[len(stages)-1]
+	o = archive.Operation{
+		ID:        attempt.OperationID,
+		PlanID:    attempt.PlanID,
+		ArchiveID: attempt.ArchiveID,
+		Stage:     last.Stage,
+		Sequence:  last.Sequence,
+		Fences:    make([]data.QuiescenceFence, 0, len(attempt.Fences)),
 	}
-	if err = errors.Join(chain.Err(), chain.Close()); err != nil {
-		return o, false, err
-	}
-	if count != o.Sequence {
-		return o, false, &IntegrityError{}
-	}
-	requiredFence := data.FenceHeld
 	disposition, _, err := readArchiveDisposition(ctx, q, o.ArchiveID)
 	if err != nil {
 		return o, false, err
 	}
-	if disposition.Stage == archive.Abandoned {
-		requiredFence = data.FenceReleased
-	}
-	o.Fences = []data.QuiescenceFence{}
-	rows, err := q.QueryContext(ctx, `SELECT f.id,f.incarnation_id,f.database_id,f.operation_id,f.state FROM data_archive_fences a JOIN data_fences f ON f.id=a.fence_id WHERE a.operation_id=? ORDER BY a.database_id`, o.ID)
-	if err != nil {
-		return o, false, err
-	}
-	for rows.Next() {
-		var fence data.QuiescenceFence
-		if err = rows.Scan(&fence.ID, &fence.IncarnationID, &fence.DatabaseID, &fence.OperationID, &fence.State); err != nil {
-			return o, false, errors.Join(err, rows.Close())
+	abandoned := disposition.Stage == archive.Abandoned
+	for _, fence := range attempt.Fences {
+		checked, checkErr := verifyArchiveOperationFence(ctx, q, attempt, fence, abandoned)
+		if checkErr != nil {
+			return o, false, checkErr
 		}
-		if fence.State != requiredFence || fence.OperationID != o.ID && checkSQLiteArchiveFenceOwner(ctx, q, o.ID, fence) != nil {
-			return o, false, errors.Join(&IntegrityError{}, rows.Close())
-		}
-		o.Fences = append(o.Fences, fence)
+		o.Fences = append(o.Fences, checked)
 	}
-	err = errors.Join(rows.Err(), rows.Close())
-	if len(o.Fences) == 0 {
-		return o, false, &IntegrityError{}
-	}
-	return o, err == nil, err
+	return o, true, nil
 }
+
+func verifyArchiveOperationFence(ctx context.Context, q dataQuerier, attempt archiveAttempt, fence data.QuiescenceFence, abandoned bool) (data.QuiescenceFence, error) {
+	dbRec, err := readSQLiteDatabase(ctx, q, fence.DatabaseID)
+	if err != nil {
+		return fence, errors.Join(&IntegrityError{}, err)
+	}
+	if abandoned {
+		if dbRec.fence != nil && dbRec.fence.ID == fence.ID {
+			return fence, &IntegrityError{}
+		}
+		fence.State = data.FenceReleased
+		return fence, nil
+	}
+	if dbRec.fence == nil || dbRec.fence.ID != fence.ID || dbRec.fence.OperationID != fence.OperationID {
+		return fence, &IntegrityError{}
+	}
+	if fence.OperationID != attempt.OperationID && fence.OperationID != attempt.TaskOperationID && checkSQLiteArchiveFenceOwner(ctx, q, attempt.OperationID, fence) != nil {
+		return fence, &IntegrityError{}
+	}
+	fence.State = data.FenceHeld
+	return fence, nil
+}
+
 func (s *Store) ReadArchiveOperation(ctx context.Context, id string) (archive.Operation, bool, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -147,105 +310,80 @@ func (s *Store) ReadArchiveOperation(ctx context.Context, id string) (archive.Op
 	}
 	return o, exists, tx.Commit()
 }
-func (s *Store) ClaimArchive(ctx context.Context, p archive.Plan) (archive.Operation, error) {
-	o := archive.Operation{PlanID: p.ID, ArchiveID: p.ArchiveID, Stage: archive.Intent, Sequence: 1, Fences: []data.QuiescenceFence{}}
-	if !p.Valid() || p.Removal != nil {
-		return o, ErrInvalid
-	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return o, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	retained, err := loadArchivePlan(ctx, tx, p.ID)
-	if err != nil || !reflect.DeepEqual(retained, p) {
-		return o, ErrConflict
-	}
-	candidate, err := readArchiveCandidate(ctx, tx, p.Candidate.App)
-	if err != nil {
-		return o, err
-	}
-	if !archiveCandidatesMatch(candidate, p.Candidate) {
-		return o, ErrConflict
-	}
-	o.ID, err = data.NewID()
-	if err != nil {
-		return o, err
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_archive_operations VALUES(?,?,?)", o.ID, p.ID, p.Candidate.Incarnation); err != nil {
-		return o, err
-	}
-	for _, database := range p.Candidate.Databases {
-		fence, err := s.claimArchiveDatabase(ctx, tx, p, o, database)
-		if err != nil {
-			return o, err
-		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO data_archive_fences VALUES(?,?,?)", o.ID, fence.DatabaseID, fence.ID); err != nil {
-			return o, err
-		}
-		o.Fences = append(o.Fences, fence)
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_archive_events VALUES(?,?,?, ?,NULL)", o.ID, o.Sequence, o.Stage, timestamp()); err != nil {
-		return o, err
-	}
-	return o, tx.Commit()
-}
 
-func appendArchiveEvent(ctx context.Context, tx *sql.Tx, o archive.Operation, next archive.Stage, coverage []byte) (archive.Operation, error) {
+func appendArchiveStage(ctx context.Context, tx *sql.Tx, o archive.Operation, next archive.Stage) (archive.Operation, archiveAttempt, error) {
 	current, exists, err := readArchiveOperation(ctx, tx, o.PlanID)
 	if err != nil || !exists || !reflect.DeepEqual(current, o) || !archive.Next(o.Stage, next) {
-		return o, ErrConflict
+		return o, archiveAttempt{}, ErrConflict
+	}
+	attempt, err := readArchiveAttemptByArchive(ctx, tx, o.ArchiveID)
+	if err != nil || attempt.OperationID != o.ID {
+		return o, archiveAttempt{}, errors.Join(ErrConflict, err)
 	}
 	o.Sequence++
 	o.Stage = next
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_archive_events VALUES(?,?,?,?,?)", o.ID, o.Sequence, o.Stage, timestamp(), coverage); err != nil {
-		return o, err
+	payload, err := json.Marshal(archiveStagePayload{Sequence: o.Sequence, Stage: o.Stage})
+	if err != nil {
+		return o, archiveAttempt{}, err
 	}
-	return o, nil
+	if err = appendArchiveJournalEvent(ctx, tx, attempt.TaskOperationID, archiveStageEvent, payload, timestamp()); err != nil {
+		return o, archiveAttempt{}, err
+	}
+	return o, attempt, nil
 }
+
 func (s *Store) AdvanceArchive(ctx context.Context, o archive.Operation, next archive.Stage) (archive.Operation, error) {
 	if next == archive.CoverageVerified || next == archive.Prepared {
 		return o, ErrInvalid
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
+	var updated archive.Operation
+	err := s.withWrite(ctx, func(tx *sql.Tx) error {
+		var err error
+		updated, _, err = appendArchiveStage(ctx, tx, o, next)
+		return err
+	})
 	if err != nil {
 		return o, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	updated, err := appendArchiveEvent(ctx, tx, o, next, nil)
-	if err != nil {
-		return o, err
-	}
-	return updated, tx.Commit()
+	return updated, nil
 }
+
 func (s *Store) SaveArchiveCoverage(ctx context.Context, o archive.Operation, coverage []archive.Coverage) (archive.Operation, error) {
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return o, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	p, err := loadArchivePlan(ctx, tx, o.PlanID)
-	if err != nil || len(coverage) != len(p.Candidate.Databases) {
-		return o, ErrInvalid
-	}
-	for i, point := range coverage {
-		if err = saveArchiveCoveragePoint(ctx, tx, o, p, p.Candidate.Databases[i], point); err != nil {
-			return o, err
+	var updated archive.Operation
+	err := s.withWrite(ctx, func(tx *sql.Tx) error {
+		p, err := loadArchivePlan(ctx, tx, o.PlanID)
+		if err != nil || len(coverage) != len(p.Candidate.Databases) {
+			return ErrInvalid
 		}
-	}
-	raw, err := json.Marshal(coverage)
-	if err != nil || len(raw) > archive.MaxManifestBytes {
-		return o, ErrInvalid
-	}
-	updated, err := appendArchiveEvent(ctx, tx, o, archive.CoverageVerified, raw)
+		for i, point := range coverage {
+			if err = saveArchiveCoveragePoint(ctx, tx, o, p, p.Candidate.Databases[i], point); err != nil {
+				return err
+			}
+		}
+		raw, err := json.Marshal(coverage)
+		if err != nil || len(raw) > archive.MaxManifestBytes {
+			return ErrInvalid
+		}
+		next, attempt, err := appendArchiveStage(ctx, tx, o, archive.CoverageVerified)
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, "UPDATE operations SET archive_coverage=? WHERE id=? AND archive_coverage IS NULL", raw, attempt.TaskOperationID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(ErrConflict, err)
+		}
+		updated = next
+		return nil
+	})
 	if err != nil {
 		return o, err
 	}
-	return updated, tx.Commit()
+	return updated, nil
 }
+
 func (s *Store) SaveArchiveManifest(ctx context.Context, o archive.Operation, m archive.Manifest) (archive.Operation, error) {
 	if !m.Valid() || m.OperationID != o.ID || m.Plan.ID != o.PlanID || m.Plan.ArchiveID != o.ArchiveID || time.Now().UTC().Before(m.PreparedAt) || time.Since(m.PreparedAt) > archive.MaxEvidenceAge {
 		return o, ErrInvalid
@@ -254,50 +392,61 @@ func (s *Store) SaveArchiveManifest(ctx context.Context, o archive.Operation, m 
 	if err != nil || len(raw) > archive.MaxManifestBytes {
 		return o, ErrInvalid
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
+	var updated archive.Operation
+	err = s.withWrite(ctx, func(tx *sql.Tx) error {
+		p, err := loadArchivePlan(ctx, tx, o.PlanID)
+		if err != nil || !reflect.DeepEqual(p, m.Plan) {
+			return ErrConflict
+		}
+		attempt, err := readArchiveAttemptByArchive(ctx, tx, o.ArchiveID)
+		if err != nil || attempt.OperationID != o.ID || len(attempt.Manifest) != 0 {
+			return errors.Join(ErrConflict, err)
+		}
+		expected, err := json.Marshal(m.Coverage)
+		if err != nil || len(attempt.Coverage) == 0 || !bytes.Equal(expected, attempt.Coverage) {
+			return ErrConflict
+		}
+		next, _, err := appendArchiveStage(ctx, tx, o, archive.Prepared)
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, "UPDATE operations SET archive_manifest=? WHERE id=? AND archive_manifest IS NULL", raw, attempt.TaskOperationID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(ErrConflict, err)
+		}
+		updated = next
+		return nil
+	})
 	if err != nil {
 		return o, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	p, err := loadArchivePlan(ctx, tx, o.PlanID)
-	if err != nil || !reflect.DeepEqual(p, m.Plan) {
-		return o, ErrConflict
-	}
-	var evidence []byte
-	if err = tx.QueryRowContext(ctx, "SELECT coverage FROM data_archive_events WHERE operation_id=? AND stage=?", o.ID, archive.CoverageVerified).Scan(&evidence); err != nil {
-		return o, err
-	}
-	expected, err := json.Marshal(m.Coverage)
-	if err != nil || !bytes.Equal(expected, evidence) {
-		return o, ErrConflict
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_archive_manifests VALUES(?,?,?)", o.ArchiveID, o.ID, raw); err != nil {
-		return o, err
-	}
-	updated, err := appendArchiveEvent(ctx, tx, o, archive.Prepared, nil)
-	if err != nil {
-		return o, err
-	}
-	return updated, tx.Commit()
+	return updated, nil
 }
+
 func (s *Store) ReadArchiveManifest(ctx context.Context, id data.ArchiveID) (archive.Manifest, error) {
 	return readArchiveManifest(ctx, s.db, id)
 }
+
 func readArchiveManifest(ctx context.Context, q dataQuerier, id data.ArchiveID) (archive.Manifest, error) {
-	var m archive.Manifest
-	var raw []byte
 	if !data.ValidID(string(id)) {
-		return m, ErrInvalid
+		return archive.Manifest{}, ErrInvalid
 	}
-	if err := q.QueryRowContext(ctx, "SELECT canonical FROM data_archive_manifests WHERE archive_id=?", id).Scan(&raw); err != nil {
-		return m, err
+	attempt, err := readArchiveAttemptByArchive(ctx, q, id)
+	if errors.Is(err, ErrNotFound) || err == nil && len(attempt.Manifest) == 0 {
+		return archive.Manifest{}, sql.ErrNoRows
 	}
-	if len(raw) > archive.MaxManifestBytes || json.Unmarshal(raw, &m) != nil || !m.Valid() || m.Plan.ArchiveID != id {
+	if err != nil {
+		return archive.Manifest{}, err
+	}
+	var m archive.Manifest
+	if len(attempt.Manifest) > archive.MaxManifestBytes || json.Unmarshal(attempt.Manifest, &m) != nil || !m.Valid() || m.Plan.ArchiveID != id || m.OperationID != attempt.OperationID {
 		return archive.Manifest{}, &IntegrityError{}
 	}
-	encoded, err := json.Marshal(m)
-	if err != nil || !bytes.Equal(raw, encoded) {
+	canonical, err := json.Marshal(m)
+	if err != nil || !bytes.Equal(attempt.Manifest, canonical) {
 		return archive.Manifest{}, &IntegrityError{}
 	}
 	return m, nil
@@ -315,19 +464,8 @@ func saveArchiveCoveragePoint(ctx context.Context, tx *sql.Tx, o archive.Operati
 	if err != nil {
 		return err
 	}
-	if p.Removal != nil {
-		return checkSQLiteRemovalCoverage(ctx, tx, o, p, sqlitePoint, raw)
+	if p.Removal == nil {
+		return ErrConflict
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO data_restore_points VALUES(?,?,?,?)", sqlitePoint.Point.ID, sqlitePoint.Point.BindingID, sqlitePoint.Point.EpochID, raw)
-	return err
-}
-
-func (s *Store) claimArchiveDatabase(ctx context.Context, tx *sql.Tx, p archive.Plan, o archive.Operation, database archive.Database) (data.QuiescenceFence, error) {
-	id, err := data.NewID()
-	if err != nil {
-		return data.QuiescenceFence{}, err
-	}
-	fence := data.QuiescenceFence{ID: data.FenceID(id), IncarnationID: p.Candidate.Incarnation, DatabaseID: database.Reference().DatabaseID, OperationID: o.ID, State: data.FenceHeld}
-	_, err = tx.ExecContext(ctx, "INSERT INTO data_fences VALUES(?,?,?,?,?)", fence.ID, fence.DatabaseID, fence.IncarnationID, fence.OperationID, fence.State)
-	return fence, err
+	return checkSQLiteRemovalCoverage(ctx, tx, o, p, sqlitePoint, raw)
 }

@@ -91,12 +91,6 @@ func decodeSuccessResponse(command, op string, fields map[string]json.RawMessage
 			return invalid()
 		}
 		value = status
-	case "archive_maintenance_plan":
-		p, err := decodeArchiveMaintenancePlanResponse(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = p
 	case "archive_status":
 		p, err := decodeArchiveStatusResponse(fields["data"])
 		if err != nil {
@@ -115,13 +109,6 @@ func decodeSuccessResponse(command, op string, fields map[string]json.RawMessage
 			return invalid()
 		}
 		value = p
-	case "archive_maintenance_apply", "archive_maintenance_resolve":
-		accepted, err := decodeAccepted(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = accepted
-
 	case "sqlite_retire_inspect":
 		i, err := decodeSQLiteRetireInspection(fields["data"])
 		if err != nil {

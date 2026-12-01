@@ -1,17 +1,14 @@
 package store
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
 
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/datainit"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/restore"
 	"github.com/ShaulLavo/brine/internal/sqlitestatus"
@@ -43,25 +40,28 @@ func (s *Store) ReadSQLiteStatus(ctx context.Context, app, database string) (SQL
 			out.Facts.Fences = append(out.Facts.Fences, sqlitestatus.Fence{ID: string(f.ID), OwnerOperation: f.OperationID})
 		}
 	}
-	out.Facts.LastVerified, err = sqliteStatusVerification(ctx, tx, app, string(permit.Database.Name), b)
+	out.Facts.LastVerified, err = sqliteStatusVerification(ctx, tx, app, permit)
 	if err != nil {
 		return SQLiteStatusFacts{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	out.Facts.LastVerified, err = sqliteStatusInitialization(ctx, tx, out)
+	if err != nil {
 		return SQLiteStatusFacts{}, err
 	}
-	record, err := s.sqliteStatusCredential(ctx, app, b)
+	record, err := sqliteStatusCredential(ctx, tx, app, b)
 	if err == nil {
 		out.Credential = &record
 		out.Facts.Credential = sqlitestatus.Credential{State: "available", Version: record.Version, ReceivedAt: &record.ReceivedAt, ExpiresAt: record.ExpiresAt}
 	} else if !errors.Is(err, ErrNotFound) {
 		return SQLiteStatusFacts{}, err
 	}
-	out.Facts.LastVerified, err = s.sqliteStatusInitialization(ctx, out)
-	return out, err
+	if err := tx.Commit(); err != nil {
+		return SQLiteStatusFacts{}, err
+	}
+	return out, nil
 }
 func (s *Store) sqliteStatusPermit(ctx context.Context, tx *sql.Tx, app, database string) (ReplicaPermit, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT d.id FROM data_databases d JOIN data_active_incarnations a ON a.incarnation_id=d.incarnation_id JOIN data_engine_kinds k ON k.database_id=d.id WHERE a.app=? AND k.engine='sqlite' AND (?='' OR d.name=?) ORDER BY d.name LIMIT 2`, app, database, database)
+	rows, err := tx.QueryContext(ctx, `SELECT d.id FROM databases d JOIN apps a ON a.id=d.app_id WHERE a.name=? AND a.retired_at IS NULL AND (?='' OR d.name=?) ORDER BY d.name LIMIT 2`, app, database, database)
 	if err != nil {
 		return ReplicaPermit{}, err
 	}
@@ -86,8 +86,8 @@ func (s *Store) sqliteStatusPermit(ctx context.Context, tx *sql.Tx, app, databas
 	}
 	return p, s.validateReplicaPermit(ctx, tx, p)
 }
-func (s *Store) sqliteStatusCredential(ctx context.Context, app string, b data.ReplicaBinding) (CredentialRecord, error) {
-	r, err := s.CredentialReceipt(ctx, b.BindingID, b.CredentialVersion)
+func sqliteStatusCredential(ctx context.Context, q catalogQuery, app string, b data.ReplicaBinding) (CredentialRecord, error) {
+	r, err := readCredentialReceipt(ctx, q, b.BindingID, b.CredentialVersion)
 	if err != nil {
 		return CredentialRecord{}, err
 	}
@@ -99,62 +99,64 @@ func (s *Store) sqliteStatusCredential(ctx context.Context, app string, b data.R
 
 // Restore-point rows alone record uploads, not independent verification. Only
 // succeeded restore tasks with their exact input and canonical outcome qualify.
-func sqliteStatusVerification(ctx context.Context, tx *sql.Tx, app, database string, b data.ReplicaBinding) (*sqlitestatus.Verified, error) {
-	row := tx.QueryRowContext(ctx, `SELECT o.id,COALESCE(o.plan_id,''),o.requester,o.idempotency_key,o.state,o.created_at,o.updated_at,o.kind,o.app,o.secret_ref,o.recovery_of FROM operations o JOIN operation_outcomes r ON r.operation_id=o.id WHERE o.kind='restore_test' AND o.state='succeeded' AND o.app=? AND (json_extract(r.canonical,'$.receipt.source.litestream_ltx.binding_id')=? OR json_extract(r.canonical,'$.receipt.source.sqlite_snapshot.binding_id')=?) AND (json_extract(r.canonical,'$.receipt.source.litestream_ltx.epoch')=? OR json_extract(r.canonical,'$.receipt.source.sqlite_snapshot.epoch')=?) ORDER BY julianday(json_extract(r.canonical,'$.receipt.observed_at')) DESC,o.id DESC LIMIT 1`, app, b.BindingID, b.BindingID, b.EpochID, b.EpochID)
+func sqliteStatusVerification(ctx context.Context, tx *sql.Tx, app string, permit ReplicaPermit) (*sqlitestatus.Verified, error) {
+	b := permit.Replica
+	row := tx.QueryRowContext(ctx, `SELECT o.id,COALESCE(o.plan_id,''),o.requester,o.idempotency_key,o.state,
+        o.created_at,o.updated_at,o.kind,o.app,o.secret_ref,o.recovery_of
+        FROM operations o WHERE o.kind='restore_test' AND o.state='succeeded' AND o.app_id=? AND o.app=?
+        AND (json_extract(CAST(o.outcome AS TEXT),'$.receipt.source.litestream_ltx.binding_id')=? OR json_extract(CAST(o.outcome AS TEXT),'$.receipt.source.sqlite_snapshot.binding_id')=?)
+        AND (json_extract(CAST(o.outcome AS TEXT),'$.receipt.source.litestream_ltx.epoch')=? OR json_extract(CAST(o.outcome AS TEXT),'$.receipt.source.sqlite_snapshot.epoch')=?)
+        ORDER BY julianday(json_extract(CAST(o.outcome AS TEXT),'$.receipt.observed_at')) DESC,o.id DESC LIMIT 1`,
+		permit.Database.IncarnationID, app, b.BindingID, b.BindingID, b.EpochID, b.EpochID)
 	op, err := scanOperation(row)
-	if errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	var raw, input []byte
-	if err := tx.QueryRowContext(ctx, "SELECT canonical FROM operation_outcomes WHERE operation_id=?", op.ID).Scan(&raw); err != nil {
-		return nil, err
+	var hash string
+	err = tx.QueryRowContext(ctx, "SELECT outcome,input,input_hash FROM operations WHERE id=?", op.ID).Scan(&raw, &input, &hash)
+	if err != nil || digest(input) != hash || len(raw) > ops.MaxTaskOutcomeBytes {
+		return nil, &IntegrityError{}
 	}
-	outcome, err := ops.DecodeTaskOutcome(op, raw)
+	outcome, err := strictjson.Object(raw, "receipt")
 	if err != nil {
 		return nil, &IntegrityError{}
 	}
-	receipt, err := restore.DecodeReceipt(outcome.Receipt)
-	if err != nil {
+	receipt, err := restore.DecodeReceipt(outcome["receipt"])
+	if err != nil || receipt.OperationID != op.ID || !sqliteStatusSource(receipt.Source, b) {
 		return nil, &IntegrityError{}
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT canonical FROM restore_task_inputs WHERE id=? AND requester=?", op.SecretRef, op.Requester).Scan(&input); err != nil {
+	selected, err := decodeSQLiteStatusInput(input, op, app, string(permit.Database.Name), receipt)
+	if err != nil {
 		return nil, err
 	}
-	if !sqliteStatusInput(input, op, app, database, receipt) || !sqliteStatusSelectedPoint(ctx, tx, input, receipt, b) {
-		return nil, &IntegrityError{}
-	}
-	if !sqliteStatusSource(receipt.Source, b) {
-		return nil, &IntegrityError{}
+	if selected.Point != "" {
+		scope := sqlitePointScope{app: app, database: permit.Database.Name, permit: &permit}
+		point, err := resolveSQLitePoint(ctx, tx, selected.Point, scope)
+		if err != nil || !sqliteStatusMatchesPoint(receipt, point) {
+			return nil, &IntegrityError{}
+		}
 	}
 	return &sqlitestatus.Verified{OperationID: op.ID, Source: receipt.Source, VerifiedAt: receipt.ObservedAt, InvariantCheck: receipt.InvariantCheck}, nil
 }
-func sqliteStatusInput(raw []byte, op ops.Operation, app, database string, r restore.SQLiteReceipt) bool {
-	if len(raw) > 4096 {
-		return false
+
+func decodeSQLiteStatusInput(raw []byte, op ops.Operation, app, database string, receipt restore.SQLiteReceipt) (ops.RestoreTaskInput, error) {
+	input, err := decodeRestoreTaskInput(raw, op.Requester, op.SecretRef)
+	if err != nil || input.App != app || input.Database != "" && input.Database != database {
+		return input, &IntegrityError{}
 	}
-	if _, err := strictjson.Object(raw, "app", "database", "txid", "point"); err != nil {
-		return false
+	if input.Point == "" && receipt.Source.LTX == nil {
+		return input, &IntegrityError{}
 	}
-	var input ops.RestoreTaskInput
-	if json.Unmarshal(raw, &input) != nil || !input.Valid() || input.App != app || input.Database != "" && input.Database != database {
-		return false
+	if input.TXID != "" && (receipt.Source.LTX == nil || strings.TrimLeft(strings.ToLower(input.TXID), "0") != strconv.FormatUint(receipt.Source.LTX.TXID, 16)) {
+		return input, &IntegrityError{}
 	}
-	canonical, _ := json.Marshal(input)
-	digest := sha256.Sum256(append([]byte(op.Requester+"\x00"), raw...))
-	if !bytes.Equal(canonical, raw) || hex.EncodeToString(digest[:]) != op.SecretRef {
-		return false
-	}
-	if input.Point == "" && r.Source.LTX == nil {
-		return false
-	}
-	if input.TXID != "" && (r.Source.LTX == nil || strings.TrimLeft(strings.ToLower(input.TXID), "0") != strconv.FormatUint(r.Source.LTX.TXID, 16)) {
-		return false
-	}
-	return true
+	return input, nil
 }
+
 func sqliteStatusSource(s restore.SQLiteSource, b data.ReplicaBinding) bool {
 	if l := s.LTX; l != nil {
 		return s.Kind == restore.LitestreamLTX && l.BindingID == string(b.BindingID) && l.Epoch == string(b.EpochID)
@@ -163,52 +165,54 @@ func sqliteStatusSource(s restore.SQLiteSource, b data.ReplicaBinding) bool {
 	return p != nil && s.Kind == restore.SQLiteSnapshot && p.BindingID == string(b.BindingID) && p.Epoch == string(b.EpochID) && p.ObjectKey == strings.TrimSuffix(b.RemotePrefix, "/")+"/restore-points/"+p.PointID+"/snapshot.sqlite"
 }
 
-func sqliteStatusSelectedPoint(ctx context.Context, tx *sql.Tx, raw []byte, r restore.SQLiteReceipt, b data.ReplicaBinding) bool {
-	var input ops.RestoreTaskInput
-	if json.Unmarshal(raw, &input) != nil {
+func sqliteStatusMatchesPoint(receipt restore.SQLiteReceipt, selection sqlitePointSelection) bool {
+	point := selection.point
+	if receipt.Schema.State != restore.SchemaState(point.Schema.State) || receipt.Schema.Marker != point.Schema.Marker || receipt.Schema.CatalogSHA256 != point.Schema.CatalogSHA256 {
 		return false
 	}
-	if input.Point == "" {
-		return true
-	}
-	p, err := readReplicaCursor(tx.QueryRowContext(ctx, "SELECT canonical FROM data_restore_points WHERE id=? AND binding_id=? AND epoch_id=?", input.Point, b.BindingID, b.EpochID), 16<<10, func(p data.SQLiteRestorePoint) bool {
-		return p.Validate() == nil && p.ID == input.Point && p.BindingID == b.BindingID && p.EpochID == b.EpochID && p.Schema.DatabaseID == b.DatabaseID
-	})
-	if err != nil {
+	if selection.prepared != nil && (receipt.Coverage == nil || !receipt.Coverage.CoveredThrough.Equal(selection.cutoff)) {
 		return false
 	}
-	if r.Schema.State != restore.SchemaState(p.Schema.State) || r.Schema.Marker != p.Schema.Marker || r.Schema.CatalogSHA256 != p.Schema.CatalogSHA256 {
-		return false
+	if ltx := receipt.Source.LTX; ltx != nil {
+		return point.Kind == data.RestorePointLTX && point.LTX != nil && point.LTX.TXID == ltx.TXID
 	}
-	if l := r.Source.LTX; l != nil {
-		return p.LTX != nil && p.LTX.TXID == l.TXID
-	}
-	snapshot := r.Source.Snapshot
-	return snapshot != nil && p.Snapshot != nil && snapshot.PointID == p.ID && snapshot.ObjectKey == p.Snapshot.ObjectKey && snapshot.SHA256 == p.Snapshot.SHA256 && snapshot.Size == p.Snapshot.Size
+	snapshot := receipt.Source.Snapshot
+	return snapshot != nil && point.Kind == data.RestorePointSnapshot && point.Snapshot != nil && snapshot.PointID == point.ID && snapshot.ObjectKey == point.Snapshot.ObjectKey && snapshot.SHA256 == point.Snapshot.SHA256 && snapshot.Size == point.Snapshot.Size
 }
 
-// Initialization has its own independently verified snapshot receipt. Reuse its
-// protected reader; a raw data_restore_points upload row never qualifies.
-func (s *Store) sqliteStatusInitialization(ctx context.Context, f SQLiteStatusFacts) (*sqlitestatus.Verified, error) {
-	newest := f.Facts.LastVerified
-	var planID string
-	err := s.db.QueryRowContext(ctx, `SELECT p.id FROM data_init_plans p JOIN data_init_operations o ON o.plan_id=p.id JOIN data_init_events e ON e.operation_id=o.id WHERE json_extract(p.canonical,'$.database.database_id')=? AND json_extract(p.canonical,'$.replica_epoch')=? AND e.state='restore_point_verified' ORDER BY julianday(json_extract(e.receipt,'$.receipt.observed_at')) DESC LIMIT 1`, f.Replica.DatabaseID, f.Replica.EpochID).Scan(&planID)
+func sqliteStatusInitialization(ctx context.Context, tx *sql.Tx, status SQLiteStatusFacts) (*sqlitestatus.Verified, error) {
+	newest := status.Facts.LastVerified
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT initialization_operation_id FROM backup_points
+        WHERE database_id=? AND binding_id=? AND epoch_id=? AND initialization_operation_id IS NOT NULL
+        ORDER BY rowid DESC LIMIT 1`, status.Replica.DatabaseID, status.Replica.BindingID, status.Replica.EpochID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return newest, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	op, exists, err := s.ReadInitOperation(ctx, planID)
-	if err != nil || !exists {
-		return nil, &IntegrityError{}
+	record, err := readInitializationVerification(ctx, tx, id, status.Replica)
+	if err != nil {
+		return nil, err
 	}
-	point, err := s.LoadInitRestorePoint(ctx, op)
-	if err != nil || point.DatabaseID != f.Replica.DatabaseID || !sqliteStatusSource(point.Receipt.Source, f.Replica) {
-		return nil, &IntegrityError{}
-	}
-	if newest != nil && !point.Receipt.ObservedAt.After(newest.VerifiedAt) {
+	if newest != nil && (record.VerifiedAt.Before(newest.VerifiedAt) || record.VerifiedAt.Equal(newest.VerifiedAt) && record.OperationID <= newest.OperationID) {
 		return newest, nil
 	}
-	return &sqlitestatus.Verified{OperationID: op.ID, Source: point.Receipt.Source, VerifiedAt: point.Receipt.ObservedAt, InvariantCheck: point.Receipt.InvariantCheck}, nil
+	return record, nil
+}
+
+func readInitializationVerification(ctx context.Context, tx *sql.Tx, id string, replica data.ReplicaBinding) (*sqlitestatus.Verified, error) {
+	op := datainit.Operation{ID: id}
+	err := tx.QueryRowContext(ctx, `SELECT secret_ref,effect_fence_id,effect_state FROM operations
+        WHERE id=? AND kind=?`, id, ops.DataInitApply).
+		Scan(&op.PlanID, &op.Fence, &op.State)
+	if err != nil || op.State == "" || op.State == "claimed" || op.State == "quiesced" || op.State == "restore_point_intent" {
+		return nil, &IntegrityError{}
+	}
+	point, err := readInitRestorePoint(ctx, tx, op)
+	if err != nil || point.DatabaseID != replica.DatabaseID || !sqliteStatusSource(point.Receipt.Source, replica) {
+		return nil, &IntegrityError{}
+	}
+	return &sqlitestatus.Verified{OperationID: id, Source: point.Receipt.Source, VerifiedAt: point.Receipt.ObservedAt, InvariantCheck: point.Receipt.InvariantCheck}, nil
 }

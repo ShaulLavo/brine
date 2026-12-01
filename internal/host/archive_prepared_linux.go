@@ -153,6 +153,10 @@ func (h archiveHost) removalCredentials(ctx context.Context, p archive.Plan, b d
 }
 
 func (h archiveHost) removalFence(ctx context.Context, p archive.Plan, operation string, d archive.SQLiteDatabase) error {
+	o, exists, err := h.service.Store.ReadArchiveOperation(ctx, p.ID)
+	if err != nil || !exists || o.ID != operation {
+		return archive.ErrRefused
+	}
 	fence, err := h.service.Store.SQLiteArchiveFence(ctx, p.ArchiveID, d.Binding.DatabaseID)
 	if err != nil || fence.State != data.FenceHeld || fence.IncarnationID != p.Candidate.Incarnation {
 		return archive.ErrRefused
@@ -165,9 +169,6 @@ func (h archiveHost) removalFence(ctx context.Context, p archive.Plan, operation
 			return archive.ErrRefused
 		}
 		return nil
-	}
-	if fence.OperationID != operation {
-		return archive.ErrRefused
 	}
 	return nil
 }

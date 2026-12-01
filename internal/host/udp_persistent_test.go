@@ -80,6 +80,11 @@ func TestPersistentUDPCommitKeepsWriterSchemaAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, pair := range [][2]ops.State{{ops.Queued, ops.Preflight}, {ops.Preflight, ops.Preparing}, {ops.Preparing, ops.Committing}} {
+		if err := database.TransitionOperation(t.Context(), op.ID, pair[0], pair[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	release := ops.Release{ID: op.ID, PlanID: p.Hash, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: []target.Unit{{Name: unit.Name(), Hash: unit.Hash()}}, CaddyFile: target.CaddyFile{Name: "hello.caddy", Hash: "sha256:" + strings.Repeat("c", 64)}}
 	if err := database.CommitRelease(t.Context(), p.App, release); err != nil {
 		t.Fatal(err)

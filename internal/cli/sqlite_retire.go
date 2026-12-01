@@ -51,7 +51,7 @@ func printSQLiteRemovalInspection(cmd *cobra.Command, i archive.Inspection, mode
 func newSQLiteRetireResolveCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 	var flags taskFlags
 	var forward, abandon bool
-	cmd := &cobra.Command{Use: "resolve OPERATION_ID --continue|--abandon --target NAME", Short: "Continue retirement or safely abandon the original removal attempt", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "resolve OPERATION_ID --continue|--abandon --target NAME", Short: "Settle a proven completed or abandoned SQLite removal attempt", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !jobs.ValidID(args[0]) || forward == abandon {
 			return result.New(result.InvalidUsage, nil)
 		}
@@ -65,8 +65,8 @@ func newSQLiteRetireResolveCmd(deps Dependencies, modes *machineModes) *cobra.Co
 		return resolveSQLiteRetireCommand(cmd, deps, *modes, flags, args[0], disposition)
 	}}
 	flags.register(cmd)
-	cmd.Flags().BoolVar(&forward, "continue", false, "Continue with fresh original-source verification")
-	cmd.Flags().BoolVar(&abandon, "abandon", false, "Release the original fences only if runtime and data are unchanged")
+	cmd.Flags().BoolVar(&forward, "continue", false, "Record a proven completed retirement without re-issuing renames")
+	cmd.Flags().BoolVar(&abandon, "abandon", false, "Settle as abandoned and release fences only if runtime and data are unchanged")
 	return cmd
 }
 func resolveSQLiteRetireCommand(cmd *cobra.Command, deps Dependencies, modes machineModes, flags taskFlags, original, disposition string) error {

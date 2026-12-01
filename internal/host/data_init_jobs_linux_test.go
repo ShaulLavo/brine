@@ -25,7 +25,7 @@ import (
 
 func initializationJobFixture(t *testing.T, requester datainit.Requester) (*store.Store, datainit.Service, datainit.Plan) {
 	t.Helper()
-	state, err := store.OpenContext(t.Context(), t.TempDir())
+	state, err := openInitializedStore(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestDataInitializationJobFinishesAfterSixteenSecondsAndRemainsObservable(t 
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
-		return json.Marshal(datainit.Operation{ID: strings.Repeat("5", 32), PlanID: op.SecretRef, Fence: data.FenceID(strings.Repeat("6", 32)), State: "succeeded"})
+		return json.Marshal(datainit.Operation{ID: op.ID, PlanID: op.SecretRef, Fence: data.FenceID(strings.Repeat("6", 32)), State: "succeeded"})
 	}}}
 	tasks := jobs.Service{Store: state, Requester: requester.String(), Launcher: initializationLauncher{launch: func(id systemd.OperationID) error {
 		go func() { finished <- runner.Run(context.Background(), id.String()) }()

@@ -147,11 +147,7 @@ func TestSQLiteStatusVerificationRequiresProtectedSuccessfulReceipt(t *testing.T
 func sqliteStatusCompletedRestore(t *testing.T, s *Store, b data.ReplicaBinding, app, database string, txid uint64) (ops.Operation, restore.SQLiteReceipt) {
 	t.Helper()
 	input := ops.RestoreTaskInput{App: app, Database: database, TXID: fmt.Sprintf("%x", txid)}
-	ref, err := s.SaveRestoreTaskInput(t.Context(), "operator", input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	op, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.RestoreTest, App: app, SecretRef: ref}, "operator", fmt.Sprintf("verify-%s-%d", database, txid))
+	op, _, err := s.CreateRestoreTestOperation(t.Context(), "operator", fmt.Sprintf("verify-%s-%d", database, txid), input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,9 +178,13 @@ func sqliteStatusCrossedCase(t *testing.T, kind string) {
 		sqliteStatusCompletedRestore(t, s, b, "example", "other", 7)
 	}
 	if kind == "credential" {
+		var appID string
+		if err := s.db.QueryRow("SELECT app_id FROM databases WHERE id=?", b.DatabaseID).Scan(&appID); err != nil {
+			t.Fatal(err)
+		}
 		r := CredentialRecord{App: "foreign", ID: strings.Repeat("a", 32), Kind: "receipt", BindingID: b.BindingID, EpochID: b.EpochID, Destination: b.Destination.Reference, CredentialRef: b.Destination.CredentialRef, Version: 1, ReceivedAt: time.Now().UTC()}
 		raw, _ := json.Marshal(r)
-		if _, err := s.db.Exec("INSERT INTO data_credential_records VALUES(?,?,?,?)", r.ID, b.BindingID, "receipt", raw); err != nil {
+		if _, err := s.db.Exec("INSERT INTO secrets(id,app_id,database_id,kind,name,version,artifact) VALUES(?,?,?,'active_credential',?,1,?)", r.ID, appID, b.DatabaseID, b.Destination.CredentialRef, raw); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -195,7 +195,7 @@ func sqliteStatusCrossedCase(t *testing.T, kind string) {
 
 func TestSQLiteStatusOldSchemaAndAbsentStoreRemainUnchanged(t *testing.T) {
 	s := openTest(t)
-	if _, err := s.db.Exec("UPDATE schema_version SET version=33"); err != nil {
+	if _, err := s.db.Exec("PRAGMA user_version = 37"); err != nil {
 		t.Fatal(err)
 	}
 	before := sqliteStatusLogicalDigest(t, s.db)
@@ -253,7 +253,7 @@ func TestSQLiteStatusRefusesSnapshotWithoutSelectedPoint(t *testing.T) {
 	digest := sha256.Sum256(append([]byte("operator\x00"), raw...))
 	op := ops.Operation{Requester: "operator", SecretRef: fmt.Sprintf("%x", digest)}
 	receipt := restore.SQLiteReceipt{Source: restore.SQLiteSource{Kind: restore.SQLiteSnapshot, Snapshot: &restore.SnapshotSource{PointID: strings.Repeat("a", 32)}}}
-	if sqliteStatusInput(raw, op, "example", "main", receipt) {
+	if _, err := decodeSQLiteStatusInput(raw, op, "example", "main", receipt); err == nil {
 		t.Fatal("latest restore input was joined to an unselected snapshot")
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/diagnose"
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/inventory"
-	"github.com/ShaulLavo/brine/internal/store"
 )
 
 func TestFactoryDiagnosisNeverOpensMutationRuntime(t *testing.T) {
@@ -116,7 +115,7 @@ func diagnosticFiles(t *testing.T, dir string) map[string][]byte {
 
 func TestProductionFactoryDiagnosisDoesNotTakeMutationLock(t *testing.T) {
 	dir := t.TempDir()
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +150,7 @@ func seedProductionDiagnosticState(t *testing.T, kind, dir string) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +165,7 @@ func seedProductionDiagnosticState(t *testing.T, kind, dir string) {
 		t.Fatal(err)
 	}
 	if kind == "old" {
-		if _, err := db.Exec("UPDATE schema_version SET version = 0"); err != nil {
+		if _, err := db.Exec("PRAGMA user_version = 37"); err != nil {
 			t.Fatal(err)
 		}
 	}

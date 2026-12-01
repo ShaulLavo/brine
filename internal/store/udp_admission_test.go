@@ -56,7 +56,10 @@ func TestUDPSnapshotAdmissionPreservesLiveFiles(t *testing.T) {
 func checkUDPSnapshotAdmission(t *testing.T, wal bool) {
 	t.Helper()
 	dir := stateDir(t)
-	writer, err := OpenContext(t.Context(), dir)
+	if err := Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

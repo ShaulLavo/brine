@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -49,7 +50,15 @@ func TestTaskHandlerReceivesDurablePreflight(t *testing.T) {
 
 func checkTaskHandoff(t *testing.T, scenario taskHandoffCase) {
 	t.Helper()
-	state, err := store.OpenContext(t.Context(), t.TempDir())
+	dir := t.TempDir()
+	// #nosec G302 -- Private fixture state directory requires owner traversal.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -670,7 +670,10 @@ func TestSQLiteInitializedUnreleasedRetiredAndRecreatedRead(t *testing.T) {
 	if err = removal.guard.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = state.ReadSQLitePreparedSource(t.Context(), "hello", "main", receipt.PreparationID); err != nil {
+	if _, err = state.ReadSQLitePreparedSource(t.Context(), "hello", "main", receipt.PreparationID); err == nil {
+		t.Fatal("active selector read retired preparation without archive scope")
+	}
+	if _, err = state.ReadArchivedSQLitePreparedSource(t.Context(), removal.plan.ArchiveID, "hello", "main", receipt.PreparationID); err != nil {
 		t.Fatal("retired source read", err)
 	}
 	app := initializedApp(t, r.deploy, r.request)
@@ -686,7 +689,10 @@ func TestSQLiteInitializedUnreleasedRetiredAndRecreatedRead(t *testing.T) {
 	if err != nil || incarnation == r.physical.database.IncarnationID {
 		t.Fatal("recreation reused identity", incarnation, err)
 	}
-	if _, err = state.ReadSQLitePreparedSource(t.Context(), "hello", "main", receipt.PreparationID); err != nil {
+	if _, err = state.ReadSQLitePreparedSource(t.Context(), "hello", "main", receipt.PreparationID); err == nil {
+		t.Fatal("active selector read retired preparation after recreation")
+	}
+	if _, err = state.ReadArchivedSQLitePreparedSource(t.Context(), removal.plan.ArchiveID, "hello", "main", receipt.PreparationID); err != nil {
 		t.Fatal("recreated source history read", err)
 	}
 	task, _, err := state.SQLiteTask(t.Context(), receipt.Task.OperationID)
@@ -854,7 +860,7 @@ func unreleasedSchemaFingerprint(t *testing.T, root string) string {
 		}
 	}()
 	var version int
-	if err = db.QueryRowContext(t.Context(), "SELECT version FROM schema_version").Scan(&version); err != nil || version != 37 {
+	if err = db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != store.SchemaVersion {
 		t.Fatal("schema version changed", version, err)
 	}
 	rows, err := db.QueryContext(t.Context(), "SELECT type,name,tbl_name,COALESCE(sql,'') FROM sqlite_master ORDER BY type,name")

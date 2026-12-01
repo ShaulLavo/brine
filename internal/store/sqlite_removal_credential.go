@@ -37,11 +37,11 @@ func (s *Store) ReadSQLiteRemovalCredential(ctx context.Context, planID string, 
 	if err := checkRemovalCredentialClaim(ctx, tx, p, prep); err != nil {
 		return CredentialRecord{}, err
 	}
-	replica, err := readSQLiteRetainedReplica(ctx, tx, prep.intent.Scope)
+	binding, err := readSQLiteDatabase(ctx, tx, database)
 	if err != nil {
 		return CredentialRecord{}, err
 	}
-	record, err := readSQLiteCredential(ctx, tx, p.Candidate.App, replica, ref.CredentialVersion)
+	record, err := readSQLiteCredential(ctx, tx, p.Candidate.App, binding.replica, ref.CredentialVersion)
 	if err != nil {
 		return CredentialRecord{}, err
 	}
@@ -56,9 +56,8 @@ func checkRemovalCredentialClaim(ctx context.Context, tx *sql.Tx, p archive.Plan
 	if err != nil {
 		return err
 	}
-	var planID string
-	err = tx.QueryRowContext(ctx, "SELECT plan_id FROM data_archive_operations WHERE id=?", claim.ArchiveOperationID).Scan(&planID)
-	if err != nil || planID != p.ID {
+	attempt, err := readArchiveAttemptByOperation(ctx, tx, claim.ArchiveOperationID)
+	if err != nil || attempt.PlanID != p.ID {
 		return errors.Join(ErrConflict, err)
 	}
 	return nil

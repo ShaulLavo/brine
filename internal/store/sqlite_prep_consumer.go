@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"github.com/ShaulLavo/brine/internal/data"
@@ -41,14 +42,13 @@ func (p sqlitePreparation) validateSuccessorConsumer(ctx context.Context, q data
 	if in.Supersedes != p.intent.Input.PreparationID || in.PreparationID != c.SuccessorID || op.State != ops.Preflight && op.State != ops.RecoveryRequired && op.State != ops.Succeeded {
 		return &IntegrityError{}
 	}
-	var raw []byte
-	err := q.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_preparations WHERE id=? AND operation_id=? AND database_id=? AND fence_id=? AND supersedes=?", c.SuccessorID, c.OperationID, p.intent.Scope.DatabaseID, p.intent.Fence.ID, p.intent.Input.PreparationID).Scan(&raw)
-	if err != nil {
+	rec, _, databaseID, err := readSQLitePrepRecord(ctx, q, c.SuccessorID)
+	if err != nil || databaseID != p.intent.Scope.DatabaseID {
 		return errors.Join(&IntegrityError{}, err)
 	}
-	successor, err := sqliteprep.DecodeIntent(raw)
+	successor := rec.Intent
 	expected := sqliteprep.Task{OperationID: c.OperationID, Kind: sqliteprep.PrepareTask, Requester: c.Requester, App: c.App, InputSHA256: c.InputSHA256}
-	if err != nil || successor.Task != expected || successor.Input != in || successor.Fence != p.intent.Fence || !sqliteprep.SameLineageScope(p.intent.Scope, successor.Scope) || successor.Scope.PolicySHA256 != c.PolicySHA256 || !successor.ClaimedAt.Equal(c.ClaimedAt) {
+	if successor.Task != expected || successor.Input != in || successor.Fence != p.intent.Fence || !sqliteprep.SameLineageScope(p.intent.Scope, successor.Scope) || successor.Scope.PolicySHA256 != c.PolicySHA256 || !successor.ClaimedAt.Equal(c.ClaimedAt) {
 		return &IntegrityError{}
 	}
 	return nil
@@ -59,8 +59,12 @@ func (p sqlitePreparation) validateAbandonConsumer(ctx context.Context, q dataQu
 		return &IntegrityError{}
 	}
 	var raw []byte
-	if err := q.QueryRowContext(ctx, "SELECT canonical FROM operation_outcomes WHERE operation_id=?", op.ID).Scan(&raw); err != nil {
+	var effectState, effectFence sql.NullString
+	if err := q.QueryRowContext(ctx, "SELECT outcome,effect_state,effect_fence_id FROM operations WHERE id=?", op.ID).Scan(&raw, &effectState, &effectFence); err != nil {
 		return errors.Join(&IntegrityError{}, err)
+	}
+	if !effectState.Valid || effectState.String != "abandoned" || !effectFence.Valid || effectFence.String != string(p.intent.Fence.ID) {
+		return &IntegrityError{}
 	}
 	outcome, err := ops.DecodeTaskOutcome(op, raw)
 	if err != nil {
@@ -72,15 +76,7 @@ func (p sqlitePreparation) validateAbandonConsumer(ctx context.Context, q dataQu
 	if err != nil || receipt.Task != task || receipt.PreparationID != in.PreparationID || receipt.Outcome != sqliteprep.AbandonedOutcome || receipt.Fence != fence || !receipt.CompletedAt.Equal(c.ClaimedAt) || receipt.PreparedSHA256 != c.PreparedSHA256 {
 		return &IntegrityError{}
 	}
-	if err := p.validateConsumerPoint(c, receipt); err != nil {
-		return err
-	}
-	var count int
-	err = q.QueryRowContext(ctx, "SELECT count(*) FROM data_sqlite_consumer_completions WHERE preparation_id=? AND operation_id=? AND fence_id=?", c.PreparationID, c.OperationID, p.intent.Fence.ID).Scan(&count)
-	if err != nil || count != 1 {
-		return errors.Join(&IntegrityError{}, err)
-	}
-	return nil
+	return p.validateConsumerPoint(c, receipt)
 }
 
 func (p sqlitePreparation) validateConsumerPoint(c sqliteprep.Consumer, r sqliteprep.Receipt) error {

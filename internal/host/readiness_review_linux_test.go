@@ -146,7 +146,7 @@ func TestReviewSQLiteUnknownControls(t *testing.T) {
 func reviewStatelessStore(t *testing.T) (string, *store.Store, target.Snapshot) {
 	t.Helper()
 	dir := t.TempDir()
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,9 +189,7 @@ func reviewStatelessStore(t *testing.T) (string, *store.Store, target.Snapshot) 
 		t.Fatal(err)
 	}
 	release := ops.Release{ID: "review-release", PlanID: id, Image: planned.Image, HostPort: planned.HostPort, Secrets: planned.Secrets, Units: []target.Unit{{Name: "hello.container", Hash: "sha256:" + strings.Repeat("b", 64)}}, CaddyFile: target.CaddyFile{Name: "hello.caddy", Hash: "sha256:" + strings.Repeat("d", 64)}, CaddyGeneration: 2}
-	if err := state.CommitRelease(t.Context(), "hello", release); err != nil {
-		t.Fatal(err)
-	}
+	commitHostTestRelease(t, state, "hello", release, "review-release")
 
 	return dir, state, snapshot
 }
@@ -267,7 +265,7 @@ func assertReadinessIdentityRefused(t *testing.T, reader readinessControl, obser
 
 func TestReadinessBindingCoverageIncludesEveryDatabase(t *testing.T) {
 	dir := t.TempDir()
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

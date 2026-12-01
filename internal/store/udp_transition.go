@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/ShaulLavo/brine/internal/data"
 	"slices"
 
 	"github.com/ShaulLavo/brine/internal/ops"
@@ -41,7 +42,7 @@ func udpFamily(ctx context.Context, tx *sql.Tx, id, planID string) ([]string, er
 		}
 		var kind ops.Kind
 		var stored, parent string
-		err := tx.QueryRowContext(ctx, "SELECT kind,COALESCE(plan_id,''),recovery_of FROM operations WHERE id=?", id).Scan(&kind, &stored, &parent)
+		err := tx.QueryRowContext(ctx, "SELECT kind,COALESCE(plan_id,''),COALESCE(recovery_of,'') FROM operations WHERE id=?", id).Scan(&kind, &stored, &parent)
 		if err != nil {
 			return nil, err
 		}
@@ -71,7 +72,7 @@ func readUDPRows(ctx context.Context, tx *sql.Tx, app string) ([]udpRow, error) 
 			return nil, err
 		}
 		var identity plan.UDPReservation
-		if len(raw) > 4096 || json.Unmarshal(raw, &identity) != nil || identity.ID != r.ID || identity.App != r.App || identity.Incarnation != r.Incarnation || identity.Endpoint != r.Endpoint || r.Endpoint.Validate() != nil || !digestPattern.MatchString(r.Incarnation) {
+		if len(raw) > 4096 || json.Unmarshal(raw, &identity) != nil || identity.ID != r.ID || identity.App != r.App || identity.Incarnation != r.Incarnation || identity.Endpoint != r.Endpoint || r.Endpoint.Validate() != nil || !data.ValidID(r.Incarnation) {
 			return nil, &IntegrityError{}
 		}
 		out = append(out, r)
@@ -196,7 +197,7 @@ func (s *Store) UDPPreparation(ctx context.Context, op string, p plan.Plan) (UDP
 	}
 	state := t.state()
 	var committed bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM releases WHERE app=? AND plan_id=? AND id IN (SELECT id FROM operations WHERE plan_id=?))", p.App, p.Hash, p.Hash).Scan(&committed); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM releases r JOIN apps a ON a.id=r.app_id JOIN operations o ON o.id=r.operation_id WHERE a.name=? AND r.plan_id=? AND o.plan_id=?)", p.App, p.Hash, p.Hash).Scan(&committed); err != nil {
 		return UDPUnresolved, err
 	}
 	if committed && (state == UDPUnprepared && p.UDP != nil && p.UDP.Keep != "" || state == UDPCommitted) {
@@ -206,18 +207,18 @@ func (s *Store) UDPPreparation(ctx context.Context, op string, p plan.Plan) (UDP
 }
 
 func (s *Store) PrepareUDP(ctx context.Context, op string, p plan.Plan) error {
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		return prepareUDPTx(ctx, tx, op, p)
+	})
+}
+
+func prepareUDPTx(ctx context.Context, tx *sql.Tx, op string, p plan.Plan) error {
 	t, err := udpIntent(ctx, tx, op, p)
 	if err != nil {
 		return err
 	}
 	if t.state() == UDPPrepared {
-		return tx.Commit()
+		return nil
 	}
 	var terminal ops.State
 	if err := tx.QueryRowContext(ctx, "SELECT state FROM operations WHERE id=?", op).Scan(&terminal); err != nil {
@@ -230,6 +231,21 @@ func (s *Store) PrepareUDP(ctx context.Context, op string, p plan.Plan) error {
 		return err
 	}
 	if p.UDP == nil || t.state() != UDPUnprepared {
+		return ErrConflict
+	}
+	appID, err := ensureActiveApp(ctx, tx, p.App, data.AppIncarnationID(p.ResolvedIncarnation()))
+	if err != nil {
+		return err
+	}
+	updated, err := tx.ExecContext(ctx, "UPDATE operations SET app_id=? WHERE id=? AND (app_id IS NULL OR app_id=?)", appID, op, appID)
+	if err != nil {
+		return err
+	}
+	rows, err := updated.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
 		return ErrConflict
 	}
 	if t.retire != nil {
@@ -248,7 +264,7 @@ func (s *Store) PrepareUDP(ctx context.Context, op string, p plan.Plan) error {
 			return errors.Join(ErrConflict, err)
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func udpUpdate(ctx context.Context, tx *sql.Tx, id, before, owner, after, nextOwner, releasedBy string) error {
@@ -266,34 +282,30 @@ func udpUpdate(ctx context.Context, tx *sql.Tx, id, before, owner, after, nextOw
 	return nil
 }
 func (s *Store) RevertUDP(ctx context.Context, op string, p plan.Plan) error {
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	t, err := udpIntent(ctx, tx, op, p)
-	if err != nil {
-		return err
-	}
-	state := t.state()
-	if state == UDPReverted || state == UDPUnprepared {
-		return tx.Commit()
-	}
-	if state != UDPPrepared {
-		return ErrConflict
-	}
-	if t.claim != nil {
-		if err := udpUpdate(ctx, tx, t.claim.ID, "staged", t.claim.Owner, "released", "", op); err != nil {
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		t, err := udpIntent(ctx, tx, op, p)
+		if err != nil {
 			return err
 		}
-	}
-	if t.retire != nil {
-		if err := udpUpdate(ctx, tx, t.retire.ID, "releasing", t.retire.Owner, "active", "", ""); err != nil {
-			return err
+		state := t.state()
+		if state == UDPReverted || state == UDPUnprepared {
+			return nil
 		}
-	}
-	return tx.Commit()
+		if state != UDPPrepared {
+			return ErrConflict
+		}
+		if t.claim != nil {
+			if err := udpUpdate(ctx, tx, t.claim.ID, "staged", t.claim.Owner, "released", "", op); err != nil {
+				return err
+			}
+		}
+		if t.retire != nil {
+			if err := udpUpdate(ctx, tx, t.retire.ID, "releasing", t.retire.Owner, "active", "", ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func settleUDP(ctx context.Context, tx *sql.Tx, op string, p plan.Plan) error {
@@ -359,14 +371,21 @@ func verifyUDPCommit(ctx context.Context, tx *sql.Tx, op string, p plan.Plan, re
 		return nil
 	}
 	var incarnation string
-	err = tx.QueryRowContext(ctx, "SELECT incarnation_id FROM release_heads WHERE app=?", p.App).Scan(&incarnation)
+	var currentRelease sql.NullString
+	err = tx.QueryRowContext(ctx, "SELECT id,current_release_id FROM apps WHERE name=? AND retired_at IS NULL", p.App).Scan(&incarnation, &currentRelease)
 	if p.Kind == plan.Create {
-		if !errors.Is(err, sql.ErrNoRows) || p.UDP.Incarnation != "" || p.ResolvedIncarnation() != p.Hash {
+		if errors.Is(err, sql.ErrNoRows) {
+			if p.UDP.Incarnation != "" {
+				return ErrConflict
+			}
+			return nil
+		}
+		if err != nil || currentRelease.Valid || incarnation != p.ResolvedIncarnation() {
 			return ErrConflict
 		}
 		return nil
 	}
-	if err != nil || incarnation != p.ResolvedIncarnation() {
+	if err != nil || !currentRelease.Valid || incarnation != p.ResolvedIncarnation() {
 		return ErrConflict
 	}
 	return nil

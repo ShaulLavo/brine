@@ -51,16 +51,16 @@ func TestInitializationStandaloneReconcileReleasesUntouchedFenceWithoutReplay(t 
 			engine.Quiesce = func(context.Context, datainit.Plan) (func(), error) {
 				return nil, errors.New("interrupted after claim")
 			}
-			interrupted, err := engine.Apply(ctx, p.Request.App, p.ID)
-			if !errors.Is(err, datainit.ErrRecovery) || interrupted.State != "intent" {
-				t.Fatal("did not interrupt after claim", err)
-			}
 			job, _, err := state.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: p.Request.App, SecretRef: p.ID}, p.Requester.String(), "init-recovery")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err = state.TransitionOperation(ctx, job.ID, ops.Queued, ops.Preflight); err != nil {
 				t.Fatal(err)
+			}
+			interrupted, err := engine.Apply(ctx, p.Request.App, p.ID)
+			if !errors.Is(err, datainit.ErrRecovery) || interrupted.State != "intent" {
+				t.Fatal("did not interrupt after claim", err)
 			}
 			// The artifact was published after claim; interruption before quiescence
 			// must inspect only, never publish again or initialize.
@@ -162,6 +162,13 @@ func TestDetachedInitializationRecoveryAtEveryBoundary(t *testing.T) {
 					panic("interrupted initialization")
 				}
 			}
+			source, _, err := state.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: p.Request.App, SecretRef: p.ID}, p.Requester.String(), "interrupted-init")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = state.TransitionOperation(ctx, source.ID, ops.Queued, ops.Preflight); err != nil {
+				t.Fatal(err)
+			}
 			interruptInitialization(t, engine, p)
 			engine.Journal = state
 			if boundary == "unknown_schema" {
@@ -179,13 +186,6 @@ func TestDetachedInitializationRecoveryAtEveryBoundary(t *testing.T) {
 			engine.PrepareRestorePoint = func(context.Context, datainit.Plan, datainit.Operation) (datainit.VerifiedRestorePoint, error) {
 				t.Fatal("recovery uploaded again")
 				return datainit.VerifiedRestorePoint{}, nil
-			}
-			source, _, err := state.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: p.Request.App, SecretRef: p.ID}, p.Requester.String(), "interrupted-init")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = state.TransitionOperation(ctx, source.ID, ops.Queued, ops.Preflight); err != nil {
-				t.Fatal(err)
 			}
 			outer, _, err := state.CreateOperation(ctx, ops.Intent{Kind: ops.Reconcile}, p.Requester.String(), "recover-init")
 			if err != nil {

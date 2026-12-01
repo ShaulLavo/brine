@@ -84,7 +84,7 @@ func preparationFixtureWithExpiry(t *testing.T, expiry *time.Time) preparationFi
 			t.Error(err)
 		}
 	})
-	state, err := store.OpenContext(t.Context(), stateRoot)
+	state, err := openInitializedStore(t, stateRoot)
 	if err != nil {
 		t.Fatal(err)
 	}

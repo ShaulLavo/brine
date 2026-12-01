@@ -24,7 +24,7 @@ func (controlPreview) Reconcile(context.Context) (reconcile.Report, error) {
 // openPreviewState never falls back to writable initialization or migration.
 // Missing/older state is an explicit preview result, not an empty success claim.
 func openPreviewState(ctx context.Context, dir string) (*Runtime, error) {
-	s, err := openState(ctx, dir, statePreview, nil)
+	s, err := openState(ctx, dir, statePreview)
 	if err != nil {
 		state, failure := previewControlState(err)
 		if failure != nil {

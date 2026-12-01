@@ -13,7 +13,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/inventory"
 	"github.com/ShaulLavo/brine/internal/readiness"
-	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -79,7 +78,7 @@ func testReadinessControl(t *testing.T, kind string) {
 }
 func readinessStoreFixture(t *testing.T, dir, kind string) {
 	t.Helper()
-	s, err := store.OpenContext(t.Context(), dir)
+	s, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,9 +93,9 @@ func readinessStoreFixture(t *testing.T, dir, kind string) {
 	queries := []string{"PRAGMA journal_mode=DELETE"}
 	switch kind {
 	case "old":
-		queries = append(queries, "UPDATE schema_version SET version=1")
+		queries = append(queries, "PRAGMA user_version = 1")
 	case "future":
-		queries = append(queries, "UPDATE schema_version SET version=999")
+		queries = append(queries, "PRAGMA user_version = 999")
 	case "non_ok":
 		queries = append(queries, "CREATE TABLE check_fixture(x INTEGER)", "INSERT INTO check_fixture VALUES(NULL)", "PRAGMA writable_schema=ON", "UPDATE sqlite_master SET sql='CREATE TABLE check_fixture(x INTEGER NOT NULL)' WHERE name='check_fixture'")
 	}

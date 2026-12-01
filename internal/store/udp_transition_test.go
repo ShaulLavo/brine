@@ -84,6 +84,14 @@ func requireUDPState(t testing.TB, s *Store, op Operation, p plan.Plan, want str
 		t.Fatalf("UDP state %s, want %s: %v", got, want, err)
 	}
 }
+func advanceUDPOpToCommitting(t testing.TB, s *Store, id OpID) {
+	t.Helper()
+	for _, pair := range [][2]ops.State{{ops.Queued, ops.Preflight}, {ops.Preflight, ops.Preparing}, {ops.Preparing, ops.Committing}} {
+		if err := s.TransitionOperation(t.Context(), id, pair[0], pair[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 func TestUDPPreparationCommitMoveRevertAndRelease(t *testing.T) {
 	s := openTest(t)
 	in := udpStoreInput(t)
@@ -99,10 +107,14 @@ func TestUDPPreparationCommitMoveRevertAndRelease(t *testing.T) {
 		}
 	}
 	requireUDPState(t, s, op, p, "prepared")
+	advanceUDPOpToCommitting(t, s, op.ID)
 	for range 2 {
 		if err := s.CommitRelease(t.Context(), p.App, r); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := s.TransitionOperation(t.Context(), op.ID, ops.Committing, ops.Succeeded); err != nil {
+		t.Fatal(err)
 	}
 	requireUDPState(t, s, op, p, "committed")
 	in = udpCommittedInput(t, s, in, r)
@@ -127,8 +139,12 @@ func TestUDPPreparationCommitMoveRevertAndRelease(t *testing.T) {
 	if err := s.PrepareUDP(t.Context(), move.ID, next); err != nil {
 		t.Fatal(err)
 	}
+	advanceUDPOpToCommitting(t, s, move.ID)
 	r = udpStoredRelease(t, move, next, in.Desired)
 	if err := s.CommitRelease(t.Context(), next.App, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(t.Context(), move.ID, ops.Committing, ops.Succeeded); err != nil {
 		t.Fatal(err)
 	}
 	requireUDPState(t, s, move, next, "committed")
@@ -141,8 +157,12 @@ func TestUDPPreparationCommitMoveRevertAndRelease(t *testing.T) {
 	if err := s.PrepareUDP(t.Context(), release.ID, p); err != nil {
 		t.Fatal(err)
 	}
+	advanceUDPOpToCommitting(t, s, release.ID)
 	r = udpStoredRelease(t, release, p, in.Desired)
 	if err := s.CommitRelease(t.Context(), p.App, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(t.Context(), release.ID, ops.Committing, ops.Succeeded); err != nil {
 		t.Fatal(err)
 	}
 	requireUDPState(t, s, release, p, "committed")
@@ -156,7 +176,7 @@ func TestUDPPrepareSQLiteRaceAndFamilyIsolation(t *testing.T) {
 	in := udpStoreInput(t)
 	first, p := saveUDPOperation(t, s, in, "first")
 	second, _ := saveUDPOperation(t, s, in, "second")
-	other, err := OpenContext(t.Context(), s.dir)
+	other, err := OpenReadWrite(t.Context(), s.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +245,7 @@ func TestUDPResolutionSettlesOnlyItsSourceFamily(t *testing.T) {
 	if err := s.PrepareUDP(t.Context(), successor.ID, p); err != nil {
 		t.Fatal(err)
 	}
+	advanceUDPOpToCommitting(t, s, successor.ID)
 	r := udpStoredRelease(t, successor, p, in.Desired)
 	if err := s.CommitRelease(t.Context(), p.App, r); err != nil {
 		t.Fatal(err)
@@ -242,8 +263,12 @@ func TestUDPRemovalSettlementIsAtomic(t *testing.T) {
 	if err := s.PrepareUDP(t.Context(), op.ID, p); err != nil {
 		t.Fatal(err)
 	}
+	advanceUDPOpToCommitting(t, s, op.ID)
 	r := udpStoredRelease(t, op, p, in.Desired)
 	if err := s.CommitRelease(t.Context(), p.App, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(t.Context(), op.ID, ops.Committing, ops.Succeeded); err != nil {
 		t.Fatal(err)
 	}
 	in = udpCommittedInput(t, s, in, r)
@@ -258,6 +283,7 @@ func TestUDPRemovalSettlementIsAtomic(t *testing.T) {
 	if err := s.PrepareUDP(t.Context(), op.ID, p); err != nil {
 		t.Fatal(err)
 	}
+	advanceUDPOpToCommitting(t, s, op.ID)
 	if err := s.RetireApp(t.Context(), op.ID, p.App, "wrong release"); err == nil {
 		t.Fatal("wrong release retired")
 	}
@@ -313,5 +339,76 @@ func TestUDPDirectCommitRejectsStoredIntentWithoutItsReservationPlan(t *testing.
 	}
 	if _, err := s.CurrentRelease(t.Context(), forged.App); !errors.Is(err, ErrNotFound) {
 		t.Fatal("invalid intent changed live head", err)
+	}
+}
+
+func TestSecretSetBeforeFirstStatelessUDPDeploySharesFoundingIncarnation(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	if _, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.SecretSet, App: "hello", SecretRef: "api-token"}, "udp-test", "secret-first"); err != nil {
+		t.Fatal(err)
+	}
+	founded, err := s.ActiveDataIncarnation(ctx, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := udpStoreInput(t)
+	in.State, err = s.LoadBrineState(ctx, in.Snapshot.Identity, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.State.UDP.Incarnations) != 1 || in.State.UDP.Incarnations[0].ID != string(founded) {
+		t.Fatalf("UDP state missed secret-founded incarnation: %+v", in.State.UDP)
+	}
+	op, p := saveUDPOperation(t, s, in, "first-udp-after-secret")
+	if p.UDP == nil || p.UDP.Incarnation != string(founded) || p.ResolvedIncarnation() != string(founded) {
+		t.Fatalf("plan did not adopt secret incarnation %s: %+v", founded, p.UDP)
+	}
+	if err = s.PrepareUDP(ctx, op.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	preparedState, err := s.LoadBrineState(ctx, in.Snapshot.Identity, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unapplied, prepared, err := plan.UnapplyUDP(preparedState, p, []string{op.ID})
+	if err != nil || !prepared || len(unapplied.UDP.Incarnations) != 1 || unapplied.UDP.Incarnations[0].ID != string(founded) {
+		t.Fatalf("UnapplyUDP dropped pre-existing secret incarnation: %+v prepared=%v err=%v", unapplied.UDP, prepared, err)
+	}
+	advanceUDPOpToCommitting(t, s, op.ID)
+	r := udpStoredRelease(t, op, p, in.Desired)
+	if err = s.CommitRelease(ctx, p.App, r); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.TransitionOperation(ctx, op.ID, ops.Committing, ops.Succeeded); err != nil {
+		t.Fatal(err)
+	}
+	requireUDPState(t, s, op, p, "committed")
+}
+
+func TestUDPUnapplyFreshCreateRemovesSyntheticIncarnationOnResume(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	in := udpStoreInput(t)
+	op, p := saveUDPOperation(t, s, in, "fresh-udp-create")
+	if p.UDP.Incarnation != "" {
+		t.Fatalf("fresh create unexpectedly had incarnation %s", p.UDP.Incarnation)
+	}
+	if err := s.PrepareUDP(ctx, op.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	preparedState, err := s.LoadBrineState(ctx, in.Snapshot.Identity, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unapplied, prepared, err := plan.UnapplyUDP(preparedState, p, []string{op.ID})
+	if err != nil || !prepared || len(unapplied.UDP.Incarnations) != 0 {
+		t.Fatalf("UnapplyUDP did not strip synthetic incarnation: %+v prepared=%v err=%v", unapplied.UDP, prepared, err)
+	}
+	rebuiltIn := in
+	rebuiltIn.State = unapplied
+	rebuilt, err := plan.Build(rebuiltIn)
+	if err != nil || rebuilt.Hash != p.Hash {
+		t.Fatalf("rebuilt plan drifted after UnapplyUDP: %s vs %s err=%v", rebuilt.Hash, p.Hash, err)
 	}
 }

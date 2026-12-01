@@ -73,7 +73,7 @@ func assertReadinessProjection(t *testing.T, s *Store, want []ReadinessBinding) 
 }
 
 func TestReadReadinessBindingsRejectsUnrepresentedRows(t *testing.T) {
-	for _, damage := range []string{"missing_engine", "missing_binding", "empty_incarnation", "crossed_owner", "crossed_database", "crossed_canonical", "unknown_engine"} {
+	for _, damage := range []string{"crossed_database", "crossed_canonical", "bad_replica_json", "mismatched_binding"} {
 		t.Run(damage, func(t *testing.T) { testReadinessBindingDamage(t, damage) })
 	}
 }
@@ -85,15 +85,11 @@ func testReadinessBindingDamage(t *testing.T, damage string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Damage only the fixture's indexes. Production immutability stays intact.
 	queries := map[string][]string{
-		"missing_engine":    {"DROP TRIGGER data_engine_kinds_no_delete", "DELETE FROM data_engine_kinds"},
-		"missing_binding":   {"DROP TRIGGER data_replica_bindings_no_delete", "DELETE FROM data_replica_bindings"},
-		"empty_incarnation": {"INSERT INTO data_incarnations VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','empty')", "INSERT INTO data_active_incarnations VALUES('empty','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')"},
-		"crossed_owner":     {"DROP TRIGGER data_active_no_update", "UPDATE data_active_incarnations SET app='another'"},
-		"crossed_database":  {"DROP TRIGGER data_databases_no_update", "UPDATE data_databases SET name='other'"},
-		"crossed_canonical": {"DROP TRIGGER data_databases_no_update", "UPDATE data_databases SET canonical=json_set(canonical,'$.replica_binding_id','ffffffffffffffffffffffffffffffff')"},
-		"unknown_engine":    {"PRAGMA ignore_check_constraints=ON", "DROP TRIGGER data_engine_kinds_no_update", "UPDATE data_engine_kinds SET engine='unknown'"},
+		"crossed_database":   {"UPDATE databases SET name='other'"},
+		"crossed_canonical":  {"UPDATE databases SET binding=CAST(json_set(CAST(binding AS TEXT),'$.replica_binding_id','ffffffffffffffffffffffffffffffff') AS BLOB)"},
+		"bad_replica_json":   {"UPDATE databases SET replica=CAST('{}' AS BLOB)"},
+		"mismatched_binding": {"UPDATE databases SET replica=CAST(json_set(CAST(replica AS TEXT),'$.database_id','ffffffffffffffffffffffffffffffff') AS BLOB)"},
 	}
 	for _, query := range queries[damage] {
 		if _, err := s.db.ExecContext(t.Context(), query); err != nil {
@@ -198,7 +194,7 @@ func TestReadReadinessBindingsRetiredIncarnationIsNotActive(t *testing.T) {
 	if _, err := s.ReserveDatabase(t.Context(), dataRequest()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.ExecContext(t.Context(), "DELETE FROM data_active_incarnations"); err != nil {
+	if _, err := s.db.ExecContext(t.Context(), "UPDATE apps SET retired_at='2026-01-01T00:00:00Z'"); err != nil {
 		t.Fatal(err)
 	}
 	assertReadinessProjection(t, s, []ReadinessBinding{})

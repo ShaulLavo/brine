@@ -14,23 +14,36 @@ import (
 	"github.com/ShaulLavo/brine/internal/store"
 )
 
-func TestRemovalPreparedStageEightContinuesWithNewRestoreOutput(t *testing.T) {
+func TestRemovalPreparedStageEightRefusesContinueBeforeRenameAndAbandonsCleanly(t *testing.T) {
 	r := newRemovalHostRig(t)
 	r.service.Journal = removalInterrupt{Store: r.prep.state, stage: archive.Prepared}
 	if _, err := r.service.Prepare(t.Context(), "hello", r.plan.ID); err == nil {
 		t.Fatal("lost manifest reply fault missed")
 	}
-	r.resolve(t, "continue")
+	r.service.Journal = r.prep.state
 	inspected, err := r.service.Inspect(t.Context(), r.plan.ArchiveID)
-	if err != nil || !inspected.CanReconcile || !inspected.Preparation.Manifest {
-		t.Fatal(inspected, err)
+	if err != nil || inspected.CanReconcile || !inspected.Preparation.Manifest || !inspected.Preparation.CanAbandon {
+		t.Fatal("expected prepared pre-rename state to refuse continue and allow abandon", inspected, err)
 	}
-	d, err := r.service.Reconcile(t.Context(), r.plan.ArchiveID)
-	if err != nil || d.Stage != archive.Retired {
-		t.Fatal("fresh source continuation", d, err)
+	originalID := r.task.ID
+	r.resolve(t, "continue")
+	if _, err := r.service.Reconcile(t.Context(), r.plan.ArchiveID); err == nil {
+		t.Fatal("lost-effect settlement re-issued runtime retirement / rename from prepared stage")
+	}
+	if data.VerifyUnarchivedTree(r.plan.Trees[0], r.plan.Candidate.Incarnation, r.plan.ArchiveID) != nil {
+		t.Fatal("source tree moved during refused settlement")
+	}
+	if err := r.prep.state.MarkSQLiteRetireRecovery(t.Context(), r.task, "continue_refused"); err != nil {
+		t.Fatal(err)
+	}
+	r.task = r.newTask(t, ops.SQLiteRetireResolve, originalID, "abandon")
+	r.service.Operation = r.task.ID
+	d, err := r.service.Abandon(t.Context(), r.plan.ArchiveID)
+	if err != nil || d.Stage != archive.Abandoned {
+		t.Fatal("abandon settlement failed", d, err)
 	}
 	receipt := r.receipt(t)
-	if receipt.OperationID == receipt.AttemptOperationID || receipt.OperationID != r.task.ID {
+	if receipt.OperationID == receipt.AttemptOperationID || receipt.OperationID != r.task.ID || receipt.Outcome != "abandoned" {
 		t.Fatal(receipt)
 	}
 	original, err := r.prep.state.GetOperation(t.Context(), receipt.AttemptOperationID)

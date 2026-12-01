@@ -75,7 +75,10 @@ func newDeploymentEngineFixture(t *testing.T, pullFail, holdPull bool) *deployme
 	f := &deploymentEngineFixture{t: t, ctx: ctx, cancel: cancel, pullFail: pullFail, gate: make(chan struct{}), pullGate: make(chan struct{}), pulling: make(chan struct{}), done: make(chan struct{})}
 	t.Cleanup(f.cleanup)
 	var err error
-	f.state, err = store.OpenContext(ctx, stateDir)
+	if err := store.Initialize(ctx, stateDir); err != nil {
+		t.Fatal(err)
+	}
+	f.state, err = store.OpenReadWrite(ctx, stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}

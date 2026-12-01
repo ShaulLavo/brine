@@ -13,7 +13,7 @@ func (metadataStatus) Apply(context.Context, string, string) (jobs.Accepted, err
 	return jobs.Accepted{}, result.New(result.DispatchOperationRefused, nil)
 }
 func (s metadataStatus) Operation(ctx context.Context, id string, cursor uint64) (jobs.Status, error) {
-	state, err := openState(ctx, s.dir, stateReadOnly, nil)
+	state, err := openState(ctx, s.dir, stateReadOnly)
 	if err != nil {
 		return jobs.Status{}, err
 	}

@@ -20,17 +20,12 @@ const admissionRoot = "/var/lib/brine-admission"
 
 var udpAppName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
-func acquireStateLease(ctx context.Context, exempt *admission.Exemption) (*admission.Lease, error) {
+func acquireStateLease(ctx context.Context) (*admission.Lease, error) {
 	directory, err := admission.OpenDirectory(admissionRoot)
 	if err != nil {
 		return nil, err
 	}
-	var lease *admission.Lease
-	if exempt == nil {
-		lease, err = directory.Acquire(ctx)
-	} else {
-		lease, err = directory.AcquireExempt(ctx, *exempt)
-	}
+	lease, err := directory.Acquire(ctx)
 	closeErr := directory.Close()
 	if err != nil || closeErr != nil {
 		if lease != nil {
@@ -41,8 +36,8 @@ func acquireStateLease(ctx context.Context, exempt *admission.Exemption) (*admis
 	return lease, nil
 }
 
-func openState(ctx context.Context, dir string, mode stateMode, exempt *admission.Exemption) (*gatedStore, error) {
-	lease, err := acquireStateLease(ctx, exempt)
+func openState(ctx context.Context, dir string, mode stateMode) (*gatedStore, error) {
+	lease, err := acquireStateLease(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +49,7 @@ func openLeasedState(ctx context.Context, dir string, mode stateMode, lease *adm
 	var err error
 	switch mode {
 	case stateMutating:
-		state, err = store.OpenContext(ctx, dir)
+		state, err = store.OpenReadWrite(ctx, dir)
 	case stateReadOnly:
 		state, err = store.OpenReadOnly(ctx, dir)
 	case stateSnapshot:
@@ -71,7 +66,7 @@ func openLeasedState(ctx context.Context, dir string, mode stateMode, lease *adm
 }
 
 func readControlInventory(ctx context.Context, dir string) (_ target.ControlInventory, err error) {
-	lease, err := acquireStateLease(ctx, nil)
+	lease, err := acquireStateLease(ctx)
 	if err != nil {
 		return target.ControlInventory{}, err
 	}
@@ -91,23 +86,6 @@ func readControlInventory(ctx context.Context, dir string) (_ target.ControlInve
 	return state.InventoryState(ctx)
 }
 
-// ControlMigrate is the fixed root-issued update child. Public selectors do not
-// grant admission; the protected state and held stage lease must match them.
-func ControlMigrate(ctx context.Context, e admission.Exemption) (err error) {
-	if e.Kind != admission.Update || e.Stage != admission.Migrating {
-		return admission.ErrClosed
-	}
-	identity, err := user.LookupId(strconv.Itoa(os.Geteuid()))
-	if err != nil || os.Geteuid() == 0 || identity.Username != "brine" || identity.HomeDir != "/home/brine" {
-		return admission.ErrUnavailable
-	}
-	state, err := openState(ctx, filepath.Join(identity.HomeDir, ".local/state/brine"), stateMutating, &e)
-	if err != nil {
-		return err
-	}
-	return state.Close()
-}
-
 // UDPGrantHeld is the unprivileged child called under the operator's UDP fence.
 func UDPGrantHeld(ctx context.Context, app string) (_ bool, err error) {
 	identity, err := user.LookupId(strconv.Itoa(os.Geteuid()))
@@ -118,11 +96,51 @@ func UDPGrantHeld(ctx context.Context, app string) (_ bool, err error) {
 }
 
 func readUDPGrantHeld(ctx context.Context, dir, app string) (_ bool, err error) {
-	lease, err := acquireStateLease(ctx, nil)
+	lease, err := acquireStateLease(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer func() { err = errors.Join(err, lease.Close()) }()
 	// This store reader includes the exact empty-or-mutation-lock initial case.
 	return store.ReadUDPGrantHeld(ctx, dir, app)
+}
+
+// InitializeStore is a local bootstrap entry point for the enrolled runner.
+func InitializeStore(ctx context.Context, check bool) error {
+	dir, err := enrolledControlStateDir()
+	if err != nil {
+		return err
+	}
+	if !check {
+		return store.Initialize(ctx, dir)
+	}
+	return store.CheckInitialized(ctx, dir)
+}
+
+func InspectInitializedStore(ctx context.Context) (*store.BootstrapProof, error) {
+	dir, err := enrolledControlStateDir()
+	if err != nil {
+		return nil, err
+	}
+	return store.InspectInitializedStore(ctx, dir)
+}
+
+func UndoInitializedStore(ctx context.Context, proof store.BootstrapProof) error {
+	dir, err := enrolledControlStateDir()
+	if err != nil {
+		return err
+	}
+	return store.RemoveInitializedStore(ctx, dir, proof)
+}
+
+func enrolledControlStateDir() (string, error) {
+	uid := os.Geteuid()
+	if uid == 0 {
+		return "", admission.ErrUnavailable
+	}
+	identity, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil || identity.Username != "brine" || identity.HomeDir != "/home/brine" {
+		return "", admission.ErrUnavailable
+	}
+	return filepath.Join(identity.HomeDir, ".local/state/brine"), nil
 }

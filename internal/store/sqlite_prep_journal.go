@@ -6,7 +6,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
@@ -93,17 +96,17 @@ func (j *SQLitePreparationJournal) ReadTask(ctx context.Context, task sqliteprep
 // sqliteClaimed reports a protected claim: a preparation journal for a prepare
 // task, or a joined stop intent or point consumer for an abandon task.
 func sqliteClaimed(ctx context.Context, q dataQuerier, op ops.Operation) (bool, error) {
-	query := "SELECT count(*) FROM data_sqlite_preparations WHERE operation_id=?"
 	if op.Kind == ops.SQLitePrepareAbandon {
 		stopped, err := sqliteAbandonStopped(ctx, q, op)
 		if err != nil || stopped {
 			return stopped, err
 		}
-		query = "SELECT count(*) FROM data_sqlite_point_consumers WHERE operation_id=?"
 	}
-	var n int
-	err := q.QueryRowContext(ctx, query, op.ID).Scan(&n)
-	return n != 0, err
+	var effect sql.NullString
+	if err := q.QueryRowContext(ctx, "SELECT effect_state FROM operations WHERE id=?", op.ID).Scan(&effect); err != nil {
+		return false, err
+	}
+	return effect.Valid && !strings.HasPrefix(effect.String, "settled:"), nil
 }
 
 // Inspect derives the current scope, fence, lineage and point only from
@@ -163,24 +166,23 @@ func (j *SQLitePreparationJournal) observeSchema(ctx context.Context, database d
 	return &observed, nil
 }
 
-func readRegisteredSQLiteSchemas(ctx context.Context, q dataQuerier, database data.SQLiteDatabaseBinding) (definitions []data.SQLiteSchemaDefinition, resultErr error) {
-	rows, err := q.QueryContext(ctx, "SELECT marker,catalog_sha256 FROM data_schema_definitions WHERE database_id=? ORDER BY marker LIMIT 65", database.DatabaseID)
+func readRegisteredSQLiteSchemas(ctx context.Context, q dataQuerier, database data.SQLiteDatabaseBinding) ([]data.SQLiteSchemaDefinition, error) {
+	var raw []byte
+	if err := q.QueryRowContext(ctx, "SELECT definitions FROM databases WHERE id=?", database.DatabaseID).Scan(&raw); err != nil {
+		return nil, err
+	}
+	registry, err := decodeSchemaRegistry(raw)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
-	definitions = []data.SQLiteSchemaDefinition{}
-	for rows.Next() {
-		d := data.SQLiteSchemaDefinition{Database: database.Name}
-		if err = rows.Scan(&d.Marker, &d.CatalogSHA256); err != nil {
-			return nil, err
-		}
-		if !data.ValidMarker(d.Marker) || !data.ValidCatalogHash(d.CatalogSHA256) || len(definitions) == 64 {
-			return nil, &IntegrityError{}
-		}
-		definitions = append(definitions, d)
+	if len(registry) > 64 {
+		return nil, &IntegrityError{}
 	}
-	return definitions, rows.Err()
+	definitions := make([]data.SQLiteSchemaDefinition, 0, len(registry))
+	for _, marker := range slices.Sorted(maps.Keys(registry)) {
+		definitions = append(definitions, data.SQLiteSchemaDefinition{Database: database.Name, Marker: marker, CatalogSHA256: registry[marker]})
+	}
+	return definitions, nil
 }
 
 func (j *SQLitePreparationJournal) observeLocation(ctx context.Context, database data.DatabaseID) (sqliteprep.Location, error) {
@@ -268,19 +270,16 @@ func (j *SQLitePreparationJournal) Claim(ctx context.Context, i sqliteprep.Inten
 	if err != nil || location != i.Location {
 		return errors.Join(sqliteRefuse(sqliteprep.LocalUncertain), err)
 	}
-	tx, cancel, err := j.store.beginWrite(ctx)
-	defer cancel()
+	err = j.store.withWrite(ctx, func(tx *sql.Tx) error {
+		if err := j.claimTx(ctx, tx, i, observed, guard); err != nil {
+			return err
+		}
+		if !guard.live(j.store, i.Scope.DatabaseID) || hold != nil && !hold.live(j.store, i.Scope.DatabaseID) {
+			return ErrConflict
+		}
+		return nil
+	})
 	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err = j.claimTx(ctx, tx, i, observed, guard); err != nil {
-		return err
-	}
-	if !guard.live(j.store, i.Scope.DatabaseID) || hold != nil && !hold.live(j.store, i.Scope.DatabaseID) {
-		return ErrConflict
-	}
-	if err = tx.Commit(); err != nil {
 		return err
 	}
 	j.guard = guard
@@ -377,8 +376,14 @@ func (j *SQLitePreparationJournal) claimFresh(ctx context.Context, tx *sql.Tx, c
 		return errors.Join(ErrConflict, err)
 	}
 	f := i.Fence
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_fences VALUES(?,?,?,?,?)", f.ID, f.DatabaseID, f.IncarnationID, f.OperationID, f.State); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE databases SET fence_id=?,fence_owner=?
+		WHERE id=? AND app_id=? AND fence_id IS NULL AND pending_replica_change IS NULL`,
+		f.ID, f.OperationID, f.DatabaseID, f.IncarnationID)
+	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(ErrConflict, err)
 	}
 	return insertSQLitePreparation(ctx, tx, i)
 }
@@ -399,43 +404,69 @@ func (j *SQLitePreparationJournal) claimSuccessor(ctx context.Context, tx *sql.T
 		return ErrConflict
 	}
 	consumer := sqliteprep.Consumer{PreparationID: prev.intent.Input.PreparationID, OperationID: i.Task.OperationID, Requester: i.Task.Requester, App: i.Task.App, InputSHA256: i.Task.InputSHA256, Kind: sqliteprep.SupersedeConsumer, SuccessorID: i.Input.PreparationID, PolicySHA256: i.Scope.PolicySHA256, ClaimedAt: i.ClaimedAt}
-	raw, err := sqliteprep.Encode(consumer)
-	if err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_point_consumers VALUES(?,?,?,?,?)", consumer.PreparationID, consumer.OperationID, consumer.Kind, consumer.SuccessorID, raw); err != nil {
+	if err := consumeSQLitePreparationTx(ctx, tx, prev.intent.Input.PreparationID, consumer); err != nil {
 		return err
 	}
 	return insertSQLitePreparation(ctx, tx, i)
 }
 
+func consumeSQLitePreparationTx(ctx context.Context, tx *sql.Tx, prepID string, consumer sqliteprep.Consumer) error {
+	if consumer.Validate() != nil || consumer.PreparationID != prepID {
+		return ErrInvalid
+	}
+	rec, _, _, err := readSQLitePrepRecord(ctx, tx, prepID)
+	if err != nil || rec.Consumer != nil {
+		return errors.Join(ErrConflict, err)
+	}
+	c := consumer
+	rec.Consumer = &c
+	if err := writeSQLitePrepRecord(ctx, tx, rec, false); err != nil {
+		return err
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM backup_points WHERE id=? AND prepared=1)", prepID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	res, err := tx.ExecContext(ctx, "UPDATE backup_points SET consumed_by_operation_id=? WHERE id=? AND prepared=1 AND consumed_by_operation_id IS NULL", consumer.OperationID, prepID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(ErrConflict, err)
+	}
+	return nil
+}
+
 func insertSQLitePreparation(ctx context.Context, tx *sql.Tx, i sqliteprep.Intent) error {
-	raw, err := sqliteprep.Encode(i)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_preparations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", i.Input.PreparationID, i.Task.OperationID, i.Scope.DatabaseID, i.Scope.BindingID, i.Scope.EpochID, i.Fence.ID, i.Mode, i.Arm, sqliteNullable(i.Input.Supersedes), sqliteNullable(i.CoverageOrigin), sqliteNullable(i.BaselineFrom), raw)
-	if err != nil {
-		return err
-	}
 	claimed := sqliteprep.Event{PreparationID: i.Input.PreparationID, Sequence: 1, Stage: sqliteprep.Claimed, At: i.ClaimedAt}
-	return insertSQLiteEvent(ctx, tx, claimed)
+	rec := sqlitePrepJournalRecord{Intent: i, Events: []sqliteprep.Event{claimed}}
+	if err := writeSQLitePrepRecord(ctx, tx, rec, true); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, "UPDATE operations SET effect_state=?,effect_fence_id=? WHERE id=? AND effect_state IS NULL",
+		"claimed:"+i.Input.PreparationID, i.Fence.ID, i.Task.OperationID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(ErrConflict, err)
+	}
+	return nil
 }
 
 func insertSQLiteEvent(ctx context.Context, tx *sql.Tx, e sqliteprep.Event) error {
-	raw, err := sqliteprep.Encode(e)
+	if e.Validate() != nil {
+		return ErrInvalid
+	}
+	rec, _, _, err := readSQLitePrepRecord(ctx, tx, e.PreparationID)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_preparation_events VALUES(?,?,?,?)", e.PreparationID, e.Sequence, e.Stage, raw)
-	return err
-}
-
-func sqliteNullable(value string) any {
-	if value == "" {
-		return nil
-	}
-	return value
+	rec.Events = append(rec.Events, e)
+	return writeSQLitePrepRecord(ctx, tx, rec, false)
 }
 
 // Append records one checked mode-specific edge. Retained coverage must be the
@@ -446,35 +477,31 @@ func (j *SQLitePreparationJournal) Append(ctx context.Context, i sqliteprep.Inte
 	if !j.guard.live(j.store, i.Scope.DatabaseID) || e.Stage == sqliteprep.Prepared || needsHold && !j.guard.source.Load().live(j.store, i.Scope.DatabaseID) {
 		return ErrConflict
 	}
-	tx, cancel, err := j.store.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	prev, err := readSQLiteAppendable(ctx, tx, i)
-	if err != nil {
-		return err
-	}
-	needsHold = needsHold || prev.event(sqliteprep.ReplicaStopped) != nil
-	if needsHold && !j.guard.source.Load().live(j.store, i.Scope.DatabaseID) {
-		return ErrConflict
-	}
-	candidate := prev.history()
-	candidate.Events = append(candidate.Events, e)
-	if candidate.Validate() != nil {
-		return ErrConflict
-	}
-	if err = checkSQLiteInheritance(ctx, tx, i, e); err != nil {
-		return err
-	}
-	if err = insertSQLiteEvent(ctx, tx, e); err != nil {
-		return err
-	}
-	if !j.guard.live(j.store, i.Scope.DatabaseID) || needsHold && !j.guard.source.Load().live(j.store, i.Scope.DatabaseID) {
-		return ErrConflict
-	}
-	return tx.Commit()
+	return j.store.withWrite(ctx, func(tx *sql.Tx) error {
+		prev, err := readSQLiteAppendable(ctx, tx, i)
+		if err != nil {
+			return err
+		}
+		holdRequired := needsHold || prev.event(sqliteprep.ReplicaStopped) != nil
+		if holdRequired && !j.guard.source.Load().live(j.store, i.Scope.DatabaseID) {
+			return ErrConflict
+		}
+		candidate := prev.history()
+		candidate.Events = append(candidate.Events, e)
+		if candidate.Validate() != nil {
+			return ErrConflict
+		}
+		if err = checkSQLiteInheritance(ctx, tx, i, e); err != nil {
+			return err
+		}
+		if err = insertSQLiteEvent(ctx, tx, e); err != nil {
+			return err
+		}
+		if !j.guard.live(j.store, i.Scope.DatabaseID) || holdRequired && !j.guard.source.Load().live(j.store, i.Scope.DatabaseID) {
+			return ErrConflict
+		}
+		return nil
+	})
 }
 
 // readSQLiteAppendable requires the exact canonical intent of an unconsumed,
@@ -488,8 +515,11 @@ func readSQLiteAppendable(ctx context.Context, tx *sql.Tx, i sqliteprep.Intent) 
 	if err != nil || !bytes.Equal(raw, prev.raw) || prev.state != ops.Preflight || prev.consumed || prev.point != nil {
 		return prev, errors.Join(ErrConflict, err)
 	}
-	var state string
-	if err = tx.QueryRowContext(ctx, "SELECT state FROM data_fences WHERE id=? AND operation_id=? AND database_id=? AND incarnation_id=?", i.Fence.ID, i.Fence.OperationID, i.Fence.DatabaseID, i.Fence.IncarnationID).Scan(&state); err != nil || state != string(data.FenceHeld) {
+	var held bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM databases
+		WHERE id=? AND app_id=? AND fence_id=? AND fence_owner=?)`,
+		i.Fence.DatabaseID, i.Fence.IncarnationID, i.Fence.ID, i.Fence.OperationID).Scan(&held)
+	if err != nil || !held {
 		return prev, errors.Join(ErrConflict, err)
 	}
 	return prev, nil

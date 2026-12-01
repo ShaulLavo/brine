@@ -163,3 +163,79 @@ func TestRecordedBinaryHashRefusesChangedInstalledBytes(t *testing.T) {
 		t.Fatal("changed installed bytes accepted against original binary hash")
 	}
 }
+
+func TestSameSchemaBinarySwapPreservesVerificationAndUndo(t *testing.T) {
+	dir := t.TempDir()
+	swapped := filepath.Join(dir, "brine")
+	swappedBytes := []byte("new same-schema brine binary")
+	if err := os.WriteFile(swapped, swappedBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// #nosec G302 -- Installed binary fixture uses the required 0755 executable mode.
+	if err := os.Chmod(swapped, 0755); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(swapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installedBinaryMetadata(keyOwnershipInfo{info, 0}, 0755); err != nil {
+		t.Fatalf("same-schema swapped binary refused metadata check: %v", err)
+	}
+	if err := installedBinaryMetadata(keyOwnershipInfo{info, 1000}, 0755); err == nil {
+		t.Fatal("non-root swapped binary accepted")
+	}
+	// #nosec G302 -- Deliberately world-writable fixture to confirm refusal.
+	if err := os.Chmod(swapped, 0777); err != nil {
+		t.Fatal(err)
+	}
+	badMode, err := os.Lstat(swapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installedBinaryMetadata(keyOwnershipInfo{badMode, 0}, 0755); err == nil {
+		t.Fatal("mode-drifted binary accepted")
+	}
+	// #nosec G302 -- Restore intended 0755 executable permissions for undo check.
+	if err := os.Chmod(swapped, 0755); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Lstat(swapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]ownedFile{
+		binaryPath:         {Hash: hash([]byte("original binary")), Mode: 0755},
+		operatorPolicyPath: {Hash: hash([]byte(defaultOperatorPolicy)), Mode: 0644},
+		"fixture-key":      {Hash: hash([]byte("key")), Mode: 0600},
+	}
+	read := func(p string) ([]byte, error) {
+		if p == binaryPath {
+			return swappedBytes, nil
+		}
+		return []byte("key"), nil
+	}
+	checkSwapped := func(old ownedFile) error {
+		return installedBinaryMetadata(keyOwnershipInfo{info, 0}, os.FileMode(old.Mode))
+	}
+	if err := verifyUndoFilesWith(files, read, func() ([]byte, error) { return []byte(defaultOperatorPolicy), nil }, checkSwapped); err != nil {
+		t.Fatalf("same-schema binary swap broke undo preflight: %v", err)
+	}
+	checkTampered := func(old ownedFile) error {
+		return installedBinaryMetadata(keyOwnershipInfo{badMode, 0}, os.FileMode(old.Mode))
+	}
+	if err := verifyUndoFilesWith(files, read, func() ([]byte, error) { return []byte(defaultOperatorPolicy), nil }, checkTampered); err == nil {
+		t.Fatal("tampered binary accepted by undo preflight")
+	}
+	linkPath := filepath.Join(dir, "brine-link")
+	if err := os.Symlink(swapped, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	linkInfo, err := os.Lstat(linkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installedBinaryMetadata(keyOwnershipInfo{linkInfo, 0}, 0755); err == nil {
+		t.Fatal("symlink binary accepted")
+	}
+}

@@ -51,9 +51,7 @@ func TestReleasedUDPHistoryIsReadOnlyScopedAndNotPlanningOwnership(t *testing.T)
 func TestUDPHistoryBoundAndInventoryUnknown(t *testing.T) {
 	s := openTest(t)
 	r := release(t, s, "history-release")
-	if err := s.CommitRelease(t.Context(), "hello", r); err != nil {
-		t.Fatal(err)
-	}
+	commitTestRelease(t, s, "hello", r, "history-release")
 	op := operation(t, s)
 	for i := 0; i < 65; i++ {
 		id := fmt.Sprintf("udp-history-%d", i)

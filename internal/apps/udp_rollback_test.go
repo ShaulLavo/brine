@@ -40,17 +40,17 @@ func TestUDPRollbackRestoresHistoricalEndpointUnderCurrentGrant(t *testing.T) {
 			desired.UDP = &policy.UDPDesired{ContainerPort: 7777, Exposure: spec.UDPPublic, Grant: grant}
 			endpoint := plan.UDPEndpoint{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433}
 			selected := s.plans["old-plan"]
-			selected.UDP = &plan.UDPPlan{Incarnation: "sha256:" + strings.Repeat("d", 64), Next: &plan.UDPAllocation{Endpoint: endpoint, ContainerPort: 7777, ClientAddress: grant.ClientAddress, Exposure: grant.Exposure, GrantHash: grant.Hash()}}
+			selected.UDP = &plan.UDPPlan{Incarnation: strings.Repeat("d", 32), Next: &plan.UDPAllocation{Endpoint: endpoint, ContainerPort: 7777, ClientAddress: grant.ClientAddress, Exposure: grant.Exposure, GrantHash: grant.Hash()}}
 			s.plans["old-plan"], s.desired["old-plan"] = selected, desired
 			currentEndpoint := endpoint
 			currentEndpoint.HostPort = 4434
 			allocation := *selected.UDP.Next
 			allocation.Endpoint = currentEndpoint
 			s.state.Releases[0].UDP = &allocation
-			incarnation := "sha256:" + strings.Repeat("c", 64)
+			incarnation := strings.Repeat("c", 32)
 			s.state.UDP = &plan.UDPState{Incarnations: []plan.AppIncarnation{{App: "hello", ID: incarnation}}, Reservations: []plan.UDPReservation{{ID: "udp-current", App: "hello", Incarnation: incarnation, State: "active", Endpoint: currentEndpoint}}}
 			if mode == "earlier incarnation" {
-				selected.UDP.Incarnation = "sha256:" + strings.Repeat("f", 64)
+				selected.UDP.Incarnation = strings.Repeat("f", 32)
 				s.plans["old-plan"] = selected
 			}
 			if mode == "selected HTTP" {

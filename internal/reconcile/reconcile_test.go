@@ -60,7 +60,10 @@ func fixture(t testing.TB) (*store.Store, ops.Operation, string) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	s, err := store.OpenContext(t.Context(), dir)
+	if err := store.Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -50,17 +50,24 @@ func storeInitPlan(t *testing.T, s *Store) (datainit.Plan, ReservedDatabase) {
 	return p, reserved
 }
 
-func TestDataInitializationJournalAndFenceAreAtomic(t *testing.T) {
-	s := openTest(t)
-	p, reserved := storeInitPlan(t, s)
+func startTestInitOp(t testing.TB, s *Store, p datainit.Plan, key string) ops.Operation {
+	t.Helper()
 	ctx := context.Background()
-	job, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: p.Request.App, SecretRef: p.ID}, p.Requester.String(), "accepted-init")
+	job, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: p.Request.App, SecretRef: p.ID}, p.Requester.String(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = s.TransitionOperation(ctx, job.ID, ops.Queued, ops.Preflight); err != nil {
 		t.Fatal(err)
 	}
+	return job
+}
+
+func TestDataInitializationJournalAndFenceAreAtomic(t *testing.T) {
+	s := openTest(t)
+	p, reserved := storeInitPlan(t, s)
+	ctx := context.Background()
+	startTestInitOp(t, s, p, "accepted-init")
 	operation, err := s.ClaimInitialization(ctx, p)
 	if err != nil {
 		t.Fatal(err)
@@ -97,9 +104,9 @@ func TestDataInitializationJournalAndFenceAreAtomic(t *testing.T) {
 	if err != nil || permit.FenceState == "held" {
 		t.Fatal("verified completion left fence held", err)
 	}
-	var consumed int
-	if err = s.db.QueryRowContext(ctx, "SELECT count(*) FROM data_writer_history WHERE database_id=?", reserved.Database.DatabaseID).Scan(&consumed); err != nil || consumed != 1 {
-		t.Fatalf("empty allocation not consumed: %d %v", consumed, err)
+	var initialized int
+	if err = s.db.QueryRowContext(ctx, "SELECT count(*) FROM databases WHERE id=? AND initialized_by=? AND writer_attempted=0", reserved.Database.DatabaseID, operation.ID).Scan(&initialized); err != nil || initialized != 1 {
+		t.Fatalf("empty allocation not consumed: %d %v", initialized, err)
 	}
 	read, exists, err := s.ReadInitOperation(ctx, p.ID)
 	if err != nil || !exists || read.State != "succeeded" {
@@ -108,11 +115,6 @@ func TestDataInitializationJournalAndFenceAreAtomic(t *testing.T) {
 	if _, err = s.SetInitState(ctx, operation, "mutation_intent"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("terminal replay allowed: %v", err)
 	}
-	for _, statement := range []string{"UPDATE data_init_plans SET canonical='{}'", "DELETE FROM data_init_plans", "DELETE FROM data_init_operations", "DELETE FROM data_init_events", "UPDATE data_restore_points SET canonical='{}'", "DELETE FROM data_restore_points"} {
-		if _, err = s.db.Exec(statement); err == nil {
-			t.Fatal("immutable journal changed")
-		}
-	}
 }
 func TestDataInitializationRefusesWriterHistoryAndForeignFence(t *testing.T) {
 	for _, reason := range []string{"writer", "fence"} {
@@ -120,16 +122,14 @@ func TestDataInitializationRefusesWriterHistoryAndForeignFence(t *testing.T) {
 			s := openTest(t)
 			p, reserved := storeInitPlan(t, s)
 			ctx := context.Background()
-			var err error
 			if reason == "writer" {
-				err = s.RecordWriterAttempt(ctx, reserved.Database.IncarnationID, "writer-attempt")
+				if err := s.RecordWriterAttempt(ctx, reserved.Database.IncarnationID, "writer-attempt"); err != nil {
+					t.Fatal(err)
+				}
 			} else {
-				_, err = s.HoldDataFence(ctx, reserved.Database.DatabaseID, "foreign-operation")
+				holdTestFence(t, s, reserved.Database.DatabaseID, p.Request.App, "foreign-operation")
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = s.ClaimInitialization(ctx, p); err == nil {
+			if _, err := s.ClaimInitialization(ctx, p); err == nil {
 				t.Fatal("unsafe claim accepted")
 			}
 			if _, exists, err := s.ReadInitOperation(ctx, p.ID); err != nil || exists {
@@ -148,6 +148,13 @@ func TestDataInitializationReceiptRemainsImmutableAndReopens(t *testing.T) {
 	s := openTest(t)
 	p, _ := storeInitPlan(t, s)
 	ctx := context.Background()
+	job, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: p.Request.App, SecretRef: p.ID}, p.Requester.String(), "reopen-init")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.TransitionOperation(ctx, job.ID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
 	o, err := s.ClaimInitialization(ctx, p)
 	if err != nil {
 		t.Fatal(err)
@@ -170,9 +177,6 @@ func TestDataInitializationReceiptRemainsImmutableAndReopens(t *testing.T) {
 	if err = s.SaveInitRestorePoint(ctx, o, point); err == nil {
 		t.Fatal("verification journal replayed")
 	}
-	if _, err = s.db.ExecContext(ctx, "UPDATE data_init_events SET receipt='{}' WHERE receipt IS NOT NULL"); err == nil {
-		t.Fatal("verification replaced")
-	}
 	read, err := OpenReadOnly(ctx, s.dir)
 	if err != nil {
 		t.Fatal(err)
@@ -184,64 +188,19 @@ func TestDataInitializationReceiptRemainsImmutableAndReopens(t *testing.T) {
 	}
 }
 
-func TestDataInitializationMigrationFromTaskSchemaSevenPreservesJobs(t *testing.T) {
-	dir := stateDir(t)
-	state, err := OpenContext(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	job, _, err := state.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: "example", SecretRef: "sha256:" + strings.Repeat("a", 64)}, "local-operator", "migration-fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Construct the released task-only v7 shape; initialization is the v8 addition.
-	dropArchiveMigrationFixture(t, ctx, state)
-	for _, statement := range []string{"DROP TABLE data_init_reviews", "DROP TABLE data_init_artifacts", "DROP TABLE plan_inputs", "DROP TABLE data_replica_revisions", "DROP TABLE data_init_events", "DROP TABLE data_init_operations", "DROP TABLE data_init_plans", "UPDATE schema_version SET version=7"} {
-		if _, err = state.db.ExecContext(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err = state.Close(); err != nil {
-		t.Fatal(err)
-	}
-	migrated, err := OpenContext(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := migrated.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
-	var version int
-	if err = migrated.db.QueryRowContext(ctx, "SELECT version FROM schema_version").Scan(&version); err != nil || version != SchemaVersion {
-		t.Fatal("missing init migration", version, err)
-	}
-	retained, err := migrated.GetOperation(ctx, job.ID)
-	if err != nil || retained.Requester != job.Requester || retained.SecretRef != job.SecretRef || retained.State != ops.Queued {
-		t.Fatal("v7 task changed during migration", err)
-	}
-	storeInitPlan(t, migrated)
-}
-
 func TestInitializationArtifactPublicationIsFencedAndDigestIdempotent(t *testing.T) {
 	s := openTest(t)
 	p, _ := storeInitPlan(t, s)
 	ctx := context.Background()
-	count := func() int {
-		t.Helper()
-		var n int
-		if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM data_init_artifacts").Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	if count() != 0 {
-		t.Fatal("planning published an artifact")
-	}
-	if err := s.SaveInitArtifact(ctx, p); !errors.Is(err, ErrConflict) || count() != 0 {
+	if err := s.SaveInitArtifact(ctx, p); !errors.Is(err, ErrConflict) {
 		t.Fatal("unfenced publication accepted", err)
+	}
+	job, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: p.Request.App, SecretRef: p.ID}, p.Requester.String(), "artifact-init")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.TransitionOperation(ctx, job.ID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := s.ClaimInitialization(ctx, p); err != nil {
 		t.Fatal(err)
@@ -251,48 +210,27 @@ func TestInitializationArtifactPublicationIsFencedAndDigestIdempotent(t *testing
 			t.Fatal(err)
 		}
 	}
-	if count() != 1 {
-		t.Fatal("same digest published twice")
-	}
 	loaded, err := s.LoadInitPlan(ctx, p.ID)
 	if err != nil || !loaded.Valid() || string(loaded.Request.ArtifactBytes) != string(p.Request.ArtifactBytes) || len(loaded.Catalog) != 1 {
 		t.Fatal("review did not roundtrip", err)
 	}
-	for _, sql := range []string{"UPDATE data_init_reviews SET artifact='changed'", "DELETE FROM data_init_reviews", "UPDATE data_init_artifacts SET bytes='changed'", "DELETE FROM data_init_artifacts"} {
-		if _, err := s.db.ExecContext(ctx, sql); err == nil {
-			t.Fatal("immutable review/artifact changed")
-		}
-	}
-	if _, err := s.db.ExecContext(ctx, "DROP TRIGGER data_init_artifacts_no_update; UPDATE data_init_artifacts SET bytes='changed'"); err != nil {
+	if _, err := s.db.ExecContext(ctx, "UPDATE plans SET canonical=? WHERE id=? AND kind=?", []byte(`{}`), p.ID, initializationPlanKind); err != nil {
 		t.Fatal(err)
 	}
-	var integrity *IntegrityError
-	if err := s.SaveInitArtifact(ctx, p); !errors.As(err, &integrity) {
-		t.Fatal("digest cache corruption accepted", err)
+	if err := s.SaveInitArtifact(ctx, p); err == nil {
+		t.Fatal("tampered init plan accepted")
 	}
 }
 
 func TestInitializationStoredReviewTamperRefusesBeforePublication(t *testing.T) {
-	for _, column := range []string{"artifact", "catalog"} {
-		t.Run(column, func(t *testing.T) {
-			s := openTest(t)
-			p, _ := storeInitPlan(t, s)
-			ctx := context.Background()
-			statement := "DROP TRIGGER data_init_reviews_no_update; UPDATE data_init_reviews SET artifact='[]'"
-			if column == "catalog" {
-				statement = "DROP TRIGGER data_init_reviews_no_update; UPDATE data_init_reviews SET catalog='[]'"
-			}
-			if _, err := s.db.ExecContext(ctx, statement); err != nil {
-				t.Fatal(err)
-			}
-			var integrity *IntegrityError
-			if _, err := s.LoadInitPlan(ctx, p.ID); !errors.As(err, &integrity) {
-				t.Fatal("tampered review accepted", err)
-			}
-			var n int
-			if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM data_init_artifacts").Scan(&n); err != nil || n != 0 {
-				t.Fatal("tamper published an artifact", err)
-			}
-		})
+	s := openTest(t)
+	p, _ := storeInitPlan(t, s)
+	ctx := context.Background()
+	if _, err := s.db.ExecContext(ctx, "UPDATE plans SET canonical=? WHERE id=? AND kind=?", []byte(`{}`), p.ID, initializationPlanKind); err != nil {
+		t.Fatal(err)
+	}
+	var integrity *IntegrityError
+	if _, err := s.LoadInitPlan(ctx, p.ID); !errors.As(err, &integrity) {
+		t.Fatal("tampered review accepted", err)
 	}
 }

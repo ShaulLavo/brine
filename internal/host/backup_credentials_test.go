@@ -121,9 +121,7 @@ credential_ref="primary"
 		t.Fatal("expired credential accepted for replica startup")
 	}
 
-	if _, err = state.HoldDataFence(ctx, fact.Database.DatabaseID, "fenced-credential-delivery"); err != nil {
-		t.Fatal(err)
-	}
+	holdHostTestFence(t, state, fact.Database.DatabaseID, "hello", "fenced-credential-delivery")
 	service.Now = nil
 	fencedPlan, err := service.Plan(ctx, "hello", nil)
 	if err != nil {

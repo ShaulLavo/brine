@@ -54,6 +54,7 @@ func TestRemovalPreservesInitializationAndFence(t *testing.T) {
 			ctx := context.Background()
 			s := openTest(t)
 			p, reserved := storeInitPlan(t, s)
+			startTestInitOp(t, s, p, "remove-prep-"+state)
 			o, err := s.ClaimInitialization(ctx, p)
 			if err != nil {
 				t.Fatal(err)
@@ -68,8 +69,13 @@ func TestRemovalPreservesInitializationAndFence(t *testing.T) {
 				if err = s.SaveInitRestorePoint(ctx, o, storeInitPoint(p, o)); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if state != "intent" {
+				for _, step := range []string{"restore_point_verified", "mutation_intent", "mutation_completed", "succeeded"} {
+					o, err = s.SetInitState(ctx, o, step)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else if state != "intent" {
 				o, err = s.SetInitState(ctx, o, state)
 				if err != nil {
 					t.Fatal(err)

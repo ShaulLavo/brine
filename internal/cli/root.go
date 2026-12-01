@@ -11,6 +11,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/transport"
 	"github.com/spf13/cobra"
 )
@@ -47,9 +48,11 @@ type Dependencies struct {
 	HostReadiness          dispatch.ReadinessReader
 	HostConfig             dispatch.ConfigurationOperations
 	HostSecrets            dispatch.SecretOperations
+	HostInitializeStore    func(context.Context, bool) error
+	HostInspectStore       func(context.Context) (*store.BootstrapProof, error)
+	HostUndoStore          func(context.Context, store.BootstrapProof) error
 	HostWriterAttempt      func(context.Context, string) error
 	HostBackupCredentials  dispatch.BackupCredentialOperations
-	HostArchives           ArchiveOperations
 	HostArchiveMaintenance ArchiveMaintenanceOperations
 	HostArchiveCredentials ArchiveCredentialOperations
 	HostDataInitialization dispatch.DataInitializationOperations
@@ -86,8 +89,8 @@ func NewRootCommand(deps Dependencies) *cobra.Command {
 	root.PersistentFlags().BoolVar(&modes.json, "json", false, "Machine-readable JSON output")
 	root.PersistentFlags().BoolVar(&modes.jsonl, "jsonl", false, "Machine-readable JSON event stream")
 	root.PersistentFlags().BoolVar(&noInput, "no-input", false, "Never request interactive input")
-	archiveCommand := &cobra.Command{Use: "archive", Short: "Review and retire data archives"}
-	archiveCommand.AddCommand(newSQLiteRetireCmd(deps, &modes), newPublicArchiveStatusCmd(deps, &modes), newPublicArchiveMaintainCmd(deps, &modes), newPublicArchiveCredentialsCmd(deps, &modes))
+	archiveCommand := &cobra.Command{Use: "archive", Short: "Inspect retained data archives and renew archive credentials"}
+	archiveCommand.AddCommand(newSQLiteRetireCmd(deps, &modes), newPublicArchiveStatusCmd(deps, &modes), newPublicArchiveCredentialsCmd(deps, &modes))
 	root.AddCommand(archiveCommand)
 	root.AddCommand(newHostCmd(deps), newBackupCmd(deps, &modes), newRestoreCmd(deps, &modes), newDataCmd(deps, &modes))
 	root.AddCommand(newConfigCmd(deps, &modes), newSecretCmd(deps, &modes), newLifecycleCmd(deps, &modes, "restart", plan.RestartApp), newLifecycleCmd(deps, &modes, "stop", plan.StopApp), newLifecycleCmd(deps, &modes, "start", plan.StartApp), newLifecycleCmd(deps, &modes, "remove", plan.RemoveApp))
