@@ -27,6 +27,7 @@ type Runtime struct {
 	Apps                     dispatch.AppOperations
 	Logs                     dispatch.LogReader
 	Diagnose                 dispatch.DiagnosticReader
+	RestoreTests             dispatch.RestoreTestOperations
 	Authorize                dispatch.Authorization
 	close                    func() error
 	PublicArchiveMaintenance dispatch.ArchiveMaintenanceOperations

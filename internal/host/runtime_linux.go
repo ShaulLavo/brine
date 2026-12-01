@@ -5,10 +5,7 @@ package host
 import (
 	"context"
 	"errors"
-	"os"
-	"os/user"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -31,27 +28,16 @@ import (
 	"github.com/ShaulLavo/brine/internal/secrets"
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
-	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/systemd"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
-func Open(ctx context.Context, authenticated string) (*Runtime, error) {
-	return openRuntime(ctx, authenticated, false)
-}
-func OpenPreview(ctx context.Context, authenticated string) (*Runtime, error) {
-	return openRuntime(ctx, authenticated, true)
-}
-func openRuntime(ctx context.Context, authenticated string, preview bool) (_ *Runtime, err error) {
-	identity, err := user.LookupId(strconv.Itoa(os.Geteuid()))
-	if err != nil || identity.Username != "brine" || identity.HomeDir != "/home/brine" || os.Geteuid() == 0 {
-		return nil, result.New(result.DispatchOperationRefused, nil)
+func Open(ctx context.Context, authenticated string) (_ *Runtime, err error) {
+	runner, err := enrolledIdentity()
+	if err != nil {
+		return nil, err
 	}
-	uid, e := strconv.ParseUint(identity.Uid, 10, 32)
-	if e != nil {
-		return nil, e
-	}
-	session, err := localexec.NewSession(localexec.ExecRunner{}, uint32(uid), identity.HomeDir, time.Minute)
+	session, err := localexec.NewSession(localexec.ExecRunner{}, runner.uid, runner.home, time.Minute)
 	if err != nil || validateRunnerStorage(ctx, session) != nil {
 		return nil, result.New(result.DependencyMissing, nil)
 	}
@@ -59,30 +45,13 @@ func openRuntime(ctx context.Context, authenticated string, preview bool) (_ *Ru
 	if err != nil {
 		return nil, err
 	}
-	var state *store.Store
-	var closeState func() error
-	stateDir := filepath.Join(identity.HomeDir, ".local/state/brine")
-	if preview {
-		read, e := openPreviewState(ctx, stateDir)
-		if e != nil {
-			return nil, e
-		}
-		if read.previewStore == nil {
-			return read, nil
-		}
-		state = read.previewStore
-		closeState = read.Close
-	} else {
-		var gated *gatedStore
-		gated, err = openState(ctx, stateDir, stateMutating)
-		if err == nil {
-			state, closeState = gated.Store, gated.Close
-		}
-	}
+	stateDir := runner.stateDir
+	gated, err := openState(ctx, stateDir, stateMutating)
 	if err != nil {
 		return nil, result.New(result.DependencyMissing, err)
 	}
-	closers := []func() error{closeState}
+	state := gated.Store
+	closers := []func() error{gated.Close}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, closeRuntimeResources(closers))
@@ -93,36 +62,29 @@ func openRuntime(ctx context.Context, authenticated string, preview bool) (_ *Ru
 	if err != nil {
 		return nil, result.New(result.DependencyMissing, err)
 	}
-	key, err := trustedRead(ctx, "/etc/ssh/brine/inventory-key", 32)
-	if err != nil || len(key) != 32 {
-		return nil, result.New(result.DependencyMissing, nil)
+	key, err := readInventoryKey(ctx)
+	if err != nil {
+		return nil, err
 	}
 	collector := inventory.Collector{FS: inventory.HostFS{}, Runner: localexec.ExecRunner{}, IdentityKey: key, StateInventory: state.InventoryState, OperationState: state.OperationInventoryState}
 	runtimeSystemd := systemd.New(session)
-	units := lazyUnits{home: identity.HomeDir, validator: quadletValidator{}}
+	units := lazyUnits{home: runner.home, validator: quadletValidator{}}
 	manager, err := caddy.NewManager("/etc/caddy/brine", caddyValidator{session}, caddyReloader{runtimeSystemd})
 	if err != nil {
 		return nil, err
 	}
 	closers = append(closers, manager.Close)
-	requester := ""
-	if authenticated == "deploy" {
-		raw, e := trustedRead(ctx, RequesterPath, 256)
-		if e != nil {
-			return nil, e
-		}
-		requester = strings.TrimSpace(string(raw))
-		if !regexpRequester(requester) {
-			return nil, errors.New("host: invalid requester identity")
-		}
+	requester, err := readEnrolledRequester(ctx, authenticated)
+	if err != nil {
+		return nil, err
 	}
-	service := Service{Data: DataFacts{StateRoot: stateDir, Store: state, Runner: localexec.ExecRunner{}, ExcludedRoots: PersistentExcludedRoots(identity.HomeDir, stateDir)}, Store: state, Inventory: collector, Policy: loader, Images: Registry{}, Requester: requester}
+	service := Service{Data: DataFacts{StateRoot: stateDir, Store: state, Runner: localexec.ExecRunner{}, ExcludedRoots: PersistentExcludedRoots(runner.home, stateDir)}, Store: state, Inventory: collector, Policy: loader, Images: Registry{}, Requester: requester}
 	permits, err := OpenPermits(ctx)
 	if err != nil {
 		return nil, err
 	}
 	closers = append(closers, permits.Close)
-	preparation := DataPreparation{Runner: localexec.ExecRunner{}, State: state, StateRoot: stateDir, Home: identity.HomeDir, Permits: permits.Reader, Publisher: replication.ArtifactPublisher{StateRoot: stateDir, UnitRoot: filepath.Join(identity.HomeDir, ".config/systemd/user")}, Services: replication.NewServices(session), Units: runtimeSystemd}
+	preparation := DataPreparation{Runner: localexec.ExecRunner{}, State: state, StateRoot: stateDir, Home: runner.home, Permits: permits.Reader, Publisher: replication.ArtifactPublisher{StateRoot: stateDir, UnitRoot: filepath.Join(runner.home, ".config/systemd/user")}, Services: replication.NewServices(session), Units: runtimeSystemd}
 	engine := apply.Executor{UDPReservations: state, UDPChecks: udpProof{store: state, inventory: collector}, PersistentData: preparation, WriterStarts: DataWriterStarts{Store: state}, Compatibility: DataCompatibility{Store: state}, Journal: state, Releases: releases{state}, Plans: state, Podman: podman.NewWithPullSession(session, pullSession), Systemd: runtimeSystemd, Units: units, Health: policyHealth{loader}, Routes: apply.GenerationRoutes{
 		Manager: manager,
 		Main:    func(ctx context.Context) ([]byte, error) { return trustedRead(ctx, "/etc/caddy/Caddyfile", 1<<20) },
@@ -138,20 +100,20 @@ func openRuntime(ctx context.Context, authenticated string, preview bool) (_ *Ru
 	logReader := logs.Reader{Inventory: collector, Executor: localexec.ExecRunner{}}
 	appService := apps.Service{Data: service.Data, Store: state, Inventory: collector, Probe: apps.HTTPProbe{}, LoadPolicy: loader.Load}
 	secretService := secrets.Service{Store: state, Podman: podman.New(session), LoadPolicy: loader.Load, Requester: requester}
-	rotation := backupcredentials.Rotator{Journal: rotationJournal{state: state}, Host: replicaRotation{state: state, stateRoot: stateDir, home: identity.HomeDir, services: replication.NewServices(session), units: runtimeSystemd, permits: permits.Reader}}
-	taskJobs := jobs.Service{Store: state, Launcher: systemd.NewJobLauncher(session, uint32(uid)), Requester: requester}
-	r := &Runtime{BackupCredentials: credentialOperations{service: service, stateRoot: stateDir, jobs: taskJobs}, Config: appService, Secrets: secretService, Reconciler: reconciler, Inventory: collector, Planner: service, Jobs: jobs.Service{Store: state, Launcher: systemd.NewJobLauncher(session, uint32(uid)), Requester: requester}, Runner: jobs.Runner{Recovery: recoveryJob(reconciler), Reconciler: runnerReconciler{reconciler}, Store: state, Executor: Executor{Service: service, Engine: engine}, TaskHandlers: map[ops.Kind]jobs.TaskHandler{ops.CredentialActivation: credentialTaskHandler(service, stateDir, rotation), ops.RestoreTest: restoreTaskHandler(state, stateDir)}}, Apps: appService, Logs: logReader, Diagnose: diagnose.Reader{Inventory: collector, Store: state, Logs: logReader, Runner: localexec.ExecRunner{}, FS: inventory.HostFS{}, MinimumFreeDiskBytes: func(ctx context.Context) (uint64, error) {
+	rotation := backupcredentials.Rotator{Journal: rotationJournal{state: state}, Host: replicaRotation{state: state, stateRoot: stateDir, home: runner.home, services: replication.NewServices(session), units: runtimeSystemd, permits: permits.Reader}}
+	taskJobs := jobs.Service{Store: state, Launcher: systemd.NewJobLauncher(session, runner.uid), Requester: requester}
+	r := &Runtime{BackupCredentials: credentialOperations{service: service, stateRoot: stateDir, jobs: taskJobs}, Config: appService, Secrets: secretService, Reconciler: reconciler, Inventory: collector, Planner: service, Jobs: jobs.Service{Store: state, Launcher: systemd.NewJobLauncher(session, runner.uid), Requester: requester}, Runner: jobs.Runner{Recovery: recoveryJob(reconciler), Reconciler: runnerReconciler{reconciler}, Store: state, Executor: Executor{Service: service, Engine: engine}, TaskHandlers: map[ops.Kind]jobs.TaskHandler{ops.CredentialActivation: credentialTaskHandler(service, stateDir, rotation), ops.RestoreTest: restoreTaskHandler(state, stateDir)}}, Apps: appService, Logs: logReader, Diagnose: diagnose.Reader{Inventory: collector, Store: state, Logs: logReader, Runner: localexec.ExecRunner{}, FS: inventory.HostFS{}, MinimumFreeDiskBytes: func(ctx context.Context) (uint64, error) {
 		p, err := loader.Load(ctx)
 		if err != nil {
 			return 0, err
 		}
 		return p.MinimumFreeDiskBytes(), nil
 	}}}
-	sqlitePreparation := sqlitePreparations{service: service, jobs: taskJobs, host: sqlitePreparationHost{policy: service.Policy, identity: collector.Identity, state: state, stateRoot: stateDir, home: identity.HomeDir, session: session, executor: localexec.ExecRunner{}}}
+	sqlitePreparation := sqlitePreparations{service: service, jobs: taskJobs, host: sqlitePreparationHost{policy: service.Policy, identity: collector.Identity, state: state, stateRoot: stateDir, home: runner.home, session: session, executor: localexec.ExecRunner{}}}
 	r.SQLitePreparation = sqlitePreparation
 	r.Runner.TaskHandlers[ops.SQLitePrepare] = sqlitePreparation.task(sqliteprep.PrepareTask)
 	r.Runner.TaskHandlers[ops.SQLitePrepareAbandon] = sqlitePreparation.task(sqliteprep.AbandonTask)
-	r.Archives = newArchiveService(service, stateDir, identity.HomeDir, session, localexec.ExecRunner{}, engine.Routes.(apply.RemovalRoutes), units)
+	r.Archives = newArchiveService(service, stateDir, runner.home, session, localexec.ExecRunner{}, engine.Routes.(apply.RemovalRoutes), units)
 	wireSQLiteRemoval(r, appService, r.Archives, taskJobs, state)
 	archiveAdapter := r.Archives.Host.(archiveHost)
 	r.ArchiveMaintenance = archive.MaintenanceService{Journal: state, Host: archiveAdapter, Requester: requester, Authorize: r.Archives.Authorize, Lock: r.Archives.Lock}
@@ -159,7 +121,7 @@ func openRuntime(ctx context.Context, authenticated string, preview bool) (_ *Ru
 	publicArchive := newPublicArchiveMaintenance(r.ArchiveMaintenance, r.ArchiveCredentials)
 	r.PublicArchiveMaintenance = publicArchive
 	initEngine := dataInitializationService(service, stateDir)
-	initTasks := jobs.Service{Store: state, Launcher: systemd.NewJobLauncher(session, uint32(uid)), Requester: requester}
+	initTasks := jobs.Service{Store: state, Launcher: systemd.NewJobLauncher(session, runner.uid), Requester: requester}
 	initTasks.Requester = initEngine.Requester.String()
 	r.DataInitialization = initializationOperations{engine: initEngine, tasks: initTasks}
 	r.Runner.TaskHandlers[ops.DataInitApply] = initializationTask(service, stateDir)
@@ -167,9 +129,6 @@ func openRuntime(ctx context.Context, authenticated string, preview bool) (_ *Ru
 	r.Reconciler = initialization
 	r.Runner.Recovery = initialization.recoveryJob()
 
-	if preview {
-		r.Reconciler = readOnlyReconciler{reconciler}
-	}
 	r.Authorize = service.Authorize
 	r.close = func() error { return closeRuntimeResources(closers) }
 	return r, nil
@@ -246,24 +205,15 @@ func (u lazyUnits) Rollback(ctx context.Context, name, installed, previous strin
 }
 
 func NewInventory(ctx context.Context) (*inventory.Collector, error) {
-	identity, err := user.LookupId(strconv.Itoa(os.Geteuid()))
-	if err != nil || identity.Username != "brine" || identity.HomeDir != "/home/brine" || os.Geteuid() == 0 {
-		return nil, result.New(result.DispatchOperationRefused, nil)
-	}
-	uid, err := strconv.ParseUint(identity.Uid, 10, 32)
+	runner, err := enrolledIdentity()
 	if err != nil {
-		return nil, result.New(result.DispatchOperationRefused, nil)
+		return nil, err
 	}
-	session, err := localexec.NewSession(localexec.ExecRunner{}, uint32(uid), identity.HomeDir, 5*time.Second)
-	if err != nil || validateRunnerStorage(ctx, session) != nil {
-		return nil, result.New(result.DependencyMissing, nil)
+	key, err := readInventoryKey(ctx)
+	if err != nil {
+		return nil, err
 	}
-	key, err := trustedRead(ctx, "/etc/ssh/brine/inventory-key", 32)
-	if err != nil || len(key) != 32 {
-		return nil, result.New(result.DependencyMissing, nil)
-	}
-	stateDir := filepath.Join(identity.HomeDir, ".local/state/brine")
-	return inventoryCollector(key, stateDir), nil
+	return inventoryCollector(key, runner.stateDir), nil
 }
 
 func inventoryCollector(key []byte, stateDir string) *inventory.Collector {

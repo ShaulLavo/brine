@@ -91,8 +91,9 @@ func TestReconcileCannotTerminalizeSlowLauncher(t *testing.T) {
 				return systemd.Properties{}, &localexec.Error{Kind: localexec.NotFound}
 			}
 			reconciler := Reconciler{Store: s, Systemd: fake, LockTimeout: 20 * time.Millisecond}
-			if _, err := reconciler.DryRun(ctx); !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("preview entered active launcher window: %v", err)
+			preview, err := reconciler.DryRun(ctx)
+			if err != nil || !preview.DryRun {
+				t.Fatalf("read-only preview blocked on active launcher: %+v %v", preview, err)
 			}
 			if _, err := reconciler.Reconcile(ctx); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("reconcile entered active launcher window: %v", err)

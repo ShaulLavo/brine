@@ -672,19 +672,35 @@ func (s *Store) validateReplicaPermit(ctx context.Context, q dataQuerier, p Repl
 // ExistingDatabase reads an approved reservation without allocating identities,
 // recording admission, or changing the active incarnation.
 func (s *Store) ExistingDatabase(ctx context.Context, req DataReservation) (ReservedDatabase, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return ReservedDatabase{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	reserved, err := s.existingDatabaseTx(ctx, tx, req)
+	if err != nil {
+		return ReservedDatabase{}, err
+	}
+	return reserved, tx.Commit()
+}
+
+func (s *Store) existingDatabaseTx(ctx context.Context, q dataQuerier, req DataReservation) (ReservedDatabase, error) {
 	if req.App == "" || req.Database.Validate() != nil || req.Destination.Validate() != nil {
 		return ReservedDatabase{}, ErrInvalid
 	}
 	var id data.DatabaseID
-	err := s.db.QueryRowContext(ctx, "SELECT d.id FROM databases d JOIN apps a ON a.id=d.app_id WHERE a.name=? AND a.retired_at IS NULL AND d.name=?", req.App, req.Database.Name).Scan(&id)
+	err := q.QueryRowContext(ctx, "SELECT d.id FROM databases d JOIN apps a ON a.id=d.app_id WHERE a.name=? AND a.retired_at IS NULL AND d.name=?", req.App, req.Database.Name).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReservedDatabase{}, ErrNotFound
 	}
 	if err != nil {
 		return ReservedDatabase{}, err
 	}
-	permit, err := s.ReadReplicaPermit(ctx, id)
+	permit, err := readReplicaPermit(ctx, q, id)
 	if err != nil {
+		return ReservedDatabase{}, err
+	}
+	if err := s.validateReplicaPermit(ctx, q, permit); err != nil {
 		return ReservedDatabase{}, err
 	}
 	b := permit.Database

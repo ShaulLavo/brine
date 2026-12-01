@@ -221,12 +221,20 @@ func persistRelease(ctx context.Context, tx *sql.Tx, incarnation data.AppIncarna
 }
 
 func (s *Store) LoadBrineState(ctx context.Context, identity target.Identity, generation uint64) (plan.BrineState, error) {
-	result := plan.BrineState{Target: identity, Generation: generation, Releases: []plan.CurrentRelease{}}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return result, err
+		return plan.BrineState{Target: identity, Generation: generation, Releases: []plan.CurrentRelease{}}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
+	state, err := loadBrineStateTx(ctx, tx, identity, generation)
+	if err != nil {
+		return state, err
+	}
+	return state, tx.Commit()
+}
+
+func loadBrineStateTx(ctx context.Context, tx *sql.Tx, identity target.Identity, generation uint64) (plan.BrineState, error) {
+	result := plan.BrineState{Target: identity, Generation: generation, Releases: []plan.CurrentRelease{}}
 	rows, err := tx.QueryContext(ctx, "SELECT name,current_release_id FROM apps WHERE retired_at IS NULL AND current_release_id IS NOT NULL ORDER BY name")
 	if err != nil {
 		return result, err
@@ -236,13 +244,12 @@ func (s *Store) LoadBrineState(ctx context.Context, identity target.Identity, ge
 	for rows.Next() {
 		var h head
 		if err = rows.Scan(&h.app, &h.id); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return result, err
 		}
 		heads = append(heads, h)
 	}
-	err = rows.Err()
-	rows.Close()
+	err = errors.Join(rows.Err(), rows.Close())
 	if err != nil {
 		return result, err
 	}
@@ -282,7 +289,7 @@ func (s *Store) LoadBrineState(ctx context.Context, identity target.Identity, ge
 		}
 		result.Releases = append(result.Releases, plan.CurrentRelease{App: h.app, ID: r.ID, PlanID: r.PlanID, Desired: d, Image: r.Image, HostPort: r.HostPort, Secrets: r.Secrets, Units: r.Units, CaddyFile: r.CaddyFile, CaddyGeneration: r.CaddyGeneration, UDP: releaseUDP(p)})
 	}
-	return result, tx.Commit()
+	return result, nil
 }
 
 // ReleaseByID reads immutable history scoped to one app, never another app's ID.

@@ -81,7 +81,11 @@ func quickCheckFiles(t *testing.T, dir string) map[string]string {
 
 func makeQuickCheckNonOK(t *testing.T, s *Store) {
 	t.Helper()
-	for _, query := range []string{"CREATE TABLE check_fixture(x INTEGER)", "INSERT INTO check_fixture VALUES(NULL)", "PRAGMA writable_schema=ON", "UPDATE sqlite_master SET sql='CREATE TABLE check_fixture(x INTEGER NOT NULL)' WHERE name='check_fixture'"} {
+	for _, query := range []string{
+		"INSERT INTO apps(id,name) VALUES('check-fixture','check-fixture')",
+		"PRAGMA writable_schema=ON",
+		"UPDATE sqlite_master SET sql=replace(sql,'retired_at TEXT','retired_at TEXT NOT NULL') WHERE type='table' AND name='apps'",
+	} {
 		if _, err := s.db.ExecContext(t.Context(), query); err != nil {
 			t.Fatal(err)
 		}

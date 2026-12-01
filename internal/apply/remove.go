@@ -87,9 +87,18 @@ func removalRouting(p plan.Plan, facts Facts) caddy.State {
 
 func (x *execution) remove(ctx context.Context, completed map[string]bool, settleRoute bool) error {
 	e := x.executor
-	units := e.Units.(RemovalUnits)
-	routes := e.Routes.(RemovalRoutes)
-	store := e.Releases.(RetirementStore)
+	units, ok := e.Units.(RemovalUnits)
+	if !ok {
+		return x.terminal(ctx, RecoveryRequired, errors.New("apply: removal unit adapter required"))
+	}
+	routes, ok := e.Routes.(RemovalRoutes)
+	if !ok {
+		return x.terminal(ctx, RecoveryRequired, errors.New("apply: removal route adapter required"))
+	}
+	store, ok := e.Releases.(RetirementStore)
+	if !ok {
+		return x.terminal(ctx, RecoveryRequired, errors.New("apply: removal runtime adapters required"))
+	}
 	before := removalRouting(x.plan, x.facts)
 	steps := []struct {
 		name   string

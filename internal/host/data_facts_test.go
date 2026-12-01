@@ -23,7 +23,8 @@ import (
 
 func persistentHostFixture(t *testing.T) (*store.Store, policy.Desired, DataFacts) {
 	t.Helper()
-	s, err := openInitializedStore(t, t.TempDir())
+	stateDir := t.TempDir()
+	s, err := openInitializedStore(t, stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +40,7 @@ func persistentHostFixture(t *testing.T) (*store.Store, policy.Desired, DataFact
 	cadence := data.DefaultBackupCadence()
 	destination := data.Destination{Reference: "primary", Endpoint: "https://storage.example", Region: "region-1", Bucket: "backups", BasePrefix: "brine", CredentialRef: "primary"}
 	d := policy.Desired{SchemaVersion: 1, AppPorts: policy.PortRange{Min: 20000, Max: 20100}, PolicyVersion: "fixture", Image: spec.ImageReference("ghcr.io/team/hello@sha256:" + strings.Repeat("a", 64)), Name: "hello", PolicyHash: "sha256:" + strings.Repeat("a", 64), Runtime: &data.RuntimeIdentity{UID: 10001, GID: 10001}, Backup: &cadence, Databases: []data.SQLiteDatabase{{Name: "main", PersistentRoot: data.PersistentRoot(root), MountPath: "/data", Filename: "app.db", BackupDestination: "primary", SyncInterval: time.Minute}}, PersistentRoots: []data.PersistentRoot{data.PersistentRoot(root)}, BackupDestinations: []data.Destination{destination}, SchemaCompatibility: []data.SQLiteSchemaCompatibility{{Database: "main", Startup: "preserve", Accepts: []string{data.EmptyMarker}}}, BackupRetention: []data.RetentionEvidence{{Destination: "primary", Endpoint: destination.Endpoint, Bucket: destination.Bucket, BasePrefix: destination.BasePrefix, VerificationID: strings.Repeat("b", 32), VerifiedAt: now.Add(-time.Minute).Format(time.RFC3339Nano), FreshnessSeconds: 3600, NoObjectExpiration: true}}}
-	f := DataFacts{Store: s, ProbeRoot: func(ctx context.Context, path string) (data.RootEvidence, error) { return data.ProbeRoot(ctx, path) }, ProbeMapping: func(_ context.Context, _ localexec.Runner, r data.RootEvidence, identity data.RuntimeIdentity) (data.MappingEvidence, error) {
+	f := DataFacts{StateRoot: stateDir, Store: s, ProbeRoot: func(ctx context.Context, path string) (data.RootEvidence, error) { return data.ProbeRoot(ctx, path) }, ProbeMapping: func(_ context.Context, _ localexec.Runner, r data.RootEvidence, identity data.RuntimeIdentity) (data.MappingEvidence, error) {
 		return data.MappingEvidence{Runtime: identity, Root: r.Root, Device: r.Device, RunnerUID: 1000, RunnerGID: 1000, Image: data.MappingProbeImage, KeepID: true, PrivateModes: true, HostReadWrite: true, ContainerReadWrite: true, ObservedAt: now}, nil
 	}}
 	return s, d, f

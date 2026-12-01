@@ -58,12 +58,11 @@ type StateConflictError = ops.StateConflictError
 var ErrStateConflict = ops.ErrStateConflict
 
 type Store struct {
-	removalClock               func() time.Time
-	db                         *sql.DB
-	dir                        string
-	readOnly                   bool
-	previewHost, previewLaunch ops.Lock
-	cleanup                    func() error
+	removalClock func() time.Time
+	db           *sql.DB
+	dir          string
+	readOnly     bool
+	cleanup      func() error
 }
 
 func (s *Store) Close() error {

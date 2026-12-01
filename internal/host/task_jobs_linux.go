@@ -21,22 +21,17 @@ import (
 	"github.com/ShaulLavo/brine/internal/systemd"
 )
 
-type restoreAdmission struct{ stateDir string }
+type restoreSubmitter struct{ jobs jobs.Service }
 
-func (a restoreAdmission) Test(ctx context.Context, input dispatch.RestoreTestArgs) (jobs.Accepted, error) {
+func (s restoreSubmitter) Test(ctx context.Context, input dispatch.RestoreTestArgs) (jobs.Accepted, error) {
 	if !input.Valid() {
 		return jobs.Accepted{}, result.New(result.InvalidUsage, nil)
 	}
-	service, state, err := openMetadataJobs(ctx, a.stateDir, true)
-	if err != nil {
-		return jobs.Accepted{}, err
-	}
-	defer func() { _ = state.Close() }()
 	key, err := data.NewID()
 	if err != nil {
 		return jobs.Accepted{}, err
 	}
-	return service.SubmitRestoreTest(ctx, input, key)
+	return s.jobs.SubmitRestoreTest(ctx, input, key)
 }
 
 // This composition opens only protected control metadata and the job launcher.

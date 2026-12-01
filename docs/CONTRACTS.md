@@ -800,7 +800,10 @@ Rootless does **not** mean safe for an untrusted agent. A deployment identity th
 
 SQLite data, WAL and related files live in durable per-app directories independent of release images. Run **one independent Litestream replicator per database/destination** (matching a tested Litestream release), with separately scoped S3-compatible storage credentials and destination paths. Replication is asynchronous and may lose recent writes when the VPS dies. Do not start competing replicas writing the same destination.
 
-`restore test` writes into a new isolated directory or disposable fixture, checks `PRAGMA integrity_check`, verifies expected application invariants and reports recovery-point information if available. It **never overwrites the production DB**. Until it ships, live restore stays an explicitly approved operator runbook; after that it is the policy-gated `restore live` plan (D8). Database storage or backup deletion is never part of image cleanup.
+`restore test` submits a `mutating` metadata-write `restore_test` job through
+the narrow metadata submitter with explicit enrollment authorization and a short
+launch lock; its detached worker runs isolated without taking the host mutation
+lock. It writes into a new isolated directory or disposable fixture, checks `PRAGMA integrity_check`, verifies expected application invariants and reports recovery-point information if available. It **never overwrites the production DB**. Until it ships, live restore stays an explicitly approved operator runbook; after that it is the policy-gated `restore live` plan (D8). Database storage or backup deletion is never part of image cleanup.
 
 ## Persistent data and replication
 
@@ -1465,7 +1468,15 @@ release. `--yes` approves execution; `--json` without it returns the review only
 `--no-input` without it never changes application or data state.
 
 The read-only `deploy_state` request uses the same strict spec/artifact metadata
-shape as connected planning. It returns a review hash binding normalized
+shape as connected planning. Both `deploy_state` and `deploy_checkpoint` run a
+lock-free bounded coherent review over `OpenReadOnly`: a short read-only
+transaction reads committed `generation`, `target.store_revision`, and the
+requested protected inputs while refusing active or unresolved operations in
+app or global scope; live host facts run outside the transaction without host
+or launch locks; and a second short read-only transaction requires unchanged
+`generation`, `store_revision`, and quiet scope before loading `BrineState`.
+Drift returns `conflict`, and a missing, empty, corrupt, partial, or
+wrong-version store refuses deployment review. It returns a review hash binding normalized
 desired input, target identity,
 image resolution, committed releases and the same non-data admission facts as
 release planning, plus affirmative preparation, schema, credential and fence

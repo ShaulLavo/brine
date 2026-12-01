@@ -121,17 +121,18 @@ func TestPreviewLiveWALDoesNotChangeFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	// Leave a live WAL and provision the existing fences just as normal launches do.
+	// Hold both launch and host locks to prove lock-free preview succeeds without
+	// blocking or changing any live state files.
 	launch, err := s.AcquireLaunchLock(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch.Release()
-	host, err := s.AcquireHostLock(context.Background())
+	defer func() { _ = launch.Release() }()
+	hostLock, err := s.AcquireHostLock(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	host.Release()
+	defer func() { _ = hostLock.Release() }()
 	before := previewFiles(t, dir)
 	r, err := openPreviewState(context.Background(), dir)
 	if err != nil {
@@ -140,16 +141,6 @@ func TestPreviewLiveWALDoesNotChangeFiles(t *testing.T) {
 	if _, err := r.previewStore.ListUnfinished(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := r.previewStore.AcquireLaunchLock(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	lock.Release()
-	lock, err = r.previewStore.AcquireHostLock(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	lock.Release()
 	if err := r.Close(); err != nil {
 		t.Fatal(err)
 	}

@@ -111,6 +111,51 @@ func (m *Manager) InspectArchiveRemove(ctx context.Context, name, hash string) (
 	return true, verifyRemovalBytes(data, present, hash, true)
 }
 
+// VerifyRemove checks removal ownership read-only without creating or syncing
+// directories. Missing or unsafe parent directories refuse.
+func VerifyRemove(ctx context.Context, home, name, hash string) error {
+	return verifyRemovalReadOnlyPath(ctx, home, name, hash, false)
+}
+
+// VerifyArchiveRemove checks archived removal ownership read-only without
+// creating or syncing directories.
+func VerifyArchiveRemove(ctx context.Context, home, name, hash string) error {
+	return verifyRemovalReadOnlyPath(ctx, home, name, hash, true)
+}
+
+func verifyRemovalReadOnlyPath(ctx context.Context, home, name, hash string, archived bool) (err error) {
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	return (&Manager{root: root}).verifyRemovalReadOnly(ctx, name, hash, archived)
+}
+
+func (m *Manager) verifyRemovalReadOnly(ctx context.Context, name, hash string, archived bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !unitNamePattern.MatchString(name) || !hashPattern.MatchString(hash) {
+		return errors.New("quadlet: invalid removal intent")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, directory := range []string{ActiveDirectory, stagingDirectory} {
+		if err := m.verifyDirectories(directory); err != nil {
+			return err
+		}
+	}
+	data, present, err := m.readArtifact(filepath.Join(ActiveDirectory, name))
+	if err != nil {
+		return err
+	}
+	return verifyRemovalBytes(data, present, hash, archived)
+}
+
 // InspectArchiveRemove opens an existing manager namespace without creating
 // directories or invoking a validator, reload or any effect-replay path.
 func InspectArchiveRemove(ctx context.Context, home, name, hash string) (present bool, err error) {

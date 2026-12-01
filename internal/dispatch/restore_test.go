@@ -1,14 +1,19 @@
 package dispatch
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
 
-func TestRestoreRequestIsStrictAndReadOnly(t *testing.T) {
+func TestRestoreRequestIsStrictMetadataSubmission(t *testing.T) {
 	class, ok := ClassOf("restore_test")
-	if !ok || class != ReadOnly {
-		t.Fatal("restore test needs D8 read-only scope")
+	if !ok || class != Mutating {
+		t.Fatal("restore test submission must be mutating metadata write")
+	}
+	capability, ok := ResolveCapability(context.Background(), "restore_test")
+	if !ok || capability != CapabilityMetadataSubmit || !capability.RequiresAuthorization() {
+		t.Fatalf("unexpected restore_test capability: %q ok=%t", capability, ok)
 	}
 	valid := `{"app":"hello","database":"main","txid":"7","point":""}`
 	if _, err := decodeRestoreTest([]byte(valid)); err != nil {

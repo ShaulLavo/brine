@@ -41,7 +41,7 @@ type SQLiteRemovalGuard struct {
 }
 
 func (s *Store) AcquireSQLiteRemovalGuard(ctx context.Context, databases []data.DatabaseID) (*SQLiteRemovalGuard, error) {
-	if s.readOnly || s.previewHost != nil || len(databases) == 0 || len(databases) > 16 {
+	if s.readOnly || len(databases) == 0 || len(databases) > 16 {
 		return nil, ErrInvalid
 	}
 	var previous data.DatabaseID

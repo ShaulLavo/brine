@@ -16,16 +16,28 @@ import (
 )
 
 func TestRestoreFactoryDoesNotOpenMutationRuntime(t *testing.T) {
+	submitOpens := 0
 	factory := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) {
-		t.Fatal("restore opened mutation runtime")
+		t.Fatal("restore opened full deploy runtime")
 		return nil, nil
 	}, func(context.Context) (dispatch.Inventory, error) {
 		t.Fatal("restore inspected live host inventory")
 		return nil, nil
 	})
+	factory.openMetadataSubmit = func(_ context.Context, op, authenticated string) (*Runtime, error) {
+		submitOpens++
+		if op != "restore_test" || authenticated != "deploy" {
+			t.Fatalf("unexpected restore metadata open: op=%q auth=%q", op, authenticated)
+		}
+		return &Runtime{
+			RestoreTests: restoreSubmitter{},
+			Authorize:    func(context.Context, dispatch.Class) error { return nil },
+			close:        func() error { return nil },
+		}, nil
+	}
 	server, err := factory.Build(context.Background(), "restore_test")
-	if err != nil || server.RestoreTests == nil {
-		t.Fatal("restore reader not wired", err)
+	if err != nil || server.RestoreTests == nil || submitOpens != 1 {
+		t.Fatalf("restore submitter not wired: err=%v opens=%d", err, submitOpens)
 	}
 	if err := factory.Close(); err != nil {
 		t.Fatal(err)

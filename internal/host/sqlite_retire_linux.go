@@ -99,6 +99,12 @@ func (o sqliteRetireOperations) Apply(ctx context.Context, id, key string) (jobs
 func (o sqliteRetireOperations) Operation(ctx context.Context, id string, cursor uint64) (jobs.Status, error) {
 	return o.jobs.Operation(ctx, id, cursor)
 }
+func (o sqliteRetireOperations) Reconcile(ctx context.Context) (jobs.Accepted, error) {
+	return o.jobs.Reconcile(ctx)
+}
+func (o sqliteRetireOperations) Resolve(ctx context.Context, id, key string) (jobs.Accepted, error) {
+	return o.jobs.Resolve(ctx, id, key)
+}
 
 func (o sqliteRetireOperations) submit(ctx context.Context, in store.SQLiteRetireInput, key string) (jobs.Accepted, error) {
 	id, err := o.state.SaveSQLiteRetireInput(ctx, in)
@@ -132,7 +138,9 @@ func (o sqliteRetireOperations) ResolveSQLiteArchive(ctx context.Context, a disp
 	if accepted, found, err := o.replay(ctx, resolver, a.IdempotencyKey); err != nil || found {
 		return accepted, err
 	}
-	if err = checkSQLiteRemovalResolution(ctx, o.workflow, p, a.Disposition); err != nil {
+	inspector := o.workflow
+	inspector.Lock = readOnlyNoOpLock
+	if err = checkSQLiteRemovalResolution(ctx, inspector, p, a.Disposition); err != nil {
 		return jobs.Accepted{}, err
 	}
 	return o.submit(ctx, resolver, a.IdempotencyKey)
