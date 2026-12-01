@@ -352,3 +352,55 @@ func TestDeploymentReviewUnblockedAfterSQLitePreparationAbandonment(t *testing.T
 		t.Fatalf("checkpoint review remained blocked after abandonment: %v", err)
 	}
 }
+
+func TestDeploymentReviewUnblockedAfterSupersededSQLitePrepRetirement(t *testing.T) {
+	ctx := t.Context()
+	r := newRemovalFixtureMode(t, false, false)
+	if err := r.fx.s.SetOperationState(ctx, r.task.ID, ops.Failed); err != nil {
+		t.Fatal(err)
+	}
+	r.fx.bundle = r.originalBundles[0]
+	if err := r.fx.s.RecordWriterAttempt(ctx, r.fx.reserved.Database.IncarnationID, "prepared-writer-attempt"); err != nil {
+		t.Fatal(err)
+	}
+	in := fixture(t)
+	p, err := plan.Build(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.fx.s.SavePlan(ctx, p, in.Desired); err != nil {
+		t.Fatal(err)
+	}
+
+	failed, _, err := r.fx.prepare(newPrepHost(r.fx, false), &faultJournal{SQLitePreparationJournal: r.fx.journal(), before: sqliteprep.CoverageIntent}, prepID("1"), "")
+	if !errors.Is(err, sqliteprep.ErrRecovery) || r.fx.state(failed.OperationID) != ops.RecoveryRequired {
+		t.Fatalf("expected recovery_required sqlite_prepare, got err=%v state=%s", err, r.fx.state(failed.OperationID))
+	}
+	ro, err := OpenReadOnly(ctx, r.fx.s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ro.Close() }()
+	if _, err := ro.BeginDeploymentStateReview(ctx, r.fx.app, nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict before supersede/retire, got %v", err)
+	}
+
+	if _, _, err := r.fx.prepare(newPrepHostStopped(r.fx), nil, prepID("2"), prepID("1")); err != nil {
+		t.Fatalf("supersede prepare failed: %v", err)
+	}
+	r.savePlan()
+	r.task = r.createTask(ops.SQLiteRetire, "", "")
+	o := r.claim()
+	o = r.preparedArchive(o)
+	r.retire(o)
+
+	if r.fx.count("SELECT count(*) FROM databases WHERE id=? AND fence_owner=?", r.fx.reserved.Database.DatabaseID, failed.OperationID) != 1 {
+		t.Fatal("retired incarnation did not retain maintenance fence under original preparation owner")
+	}
+	if _, err := ro.BeginDeploymentStateReview(ctx, r.fx.app, nil); err != nil {
+		t.Fatalf("state review blocked after superseded prep retirement: %v", err)
+	}
+	if _, err := ro.BeginDeploymentCheckpointReview(ctx, DeploymentCheckpointQuery{App: r.fx.app, Step: "release", PlanID: p.Hash}); err != nil {
+		t.Fatalf("checkpoint review blocked after superseded prep retirement: %v", err)
+	}
+}

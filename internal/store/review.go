@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 
+	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/datainit"
 	"github.com/ShaulLavo/brine/internal/ops"
@@ -369,7 +370,7 @@ func sqlitePreparationResolved(ctx context.Context, tx *sql.Tx, op Operation, se
 		return false, err
 	}
 	if settledPreps[in.PreparationID] {
-		return checkFenceOwnerCleared(ctx, tx, op.ID)
+		return true, nil
 	}
 	settled, err := sqlitePreparationChainSettled(ctx, tx, in.PreparationID, op.ID)
 	if err != nil || !settled {
@@ -394,24 +395,51 @@ func sqlitePreparationChainSettled(ctx context.Context, tx *sql.Tx, startPrepID,
 		if err != nil {
 			return false, err
 		}
-		if prep.consumer == nil {
-			if prep.state != ops.Succeeded {
-				return false, nil
-			}
-			return checkFenceOwnerCleared(ctx, tx, opID)
+		nextPrepID, settled, err := sqlitePreparationStep(ctx, tx, prep, opID)
+		if err != nil || nextPrepID == "" {
+			return settled, err
 		}
-		switch prep.consumer.Kind {
-		case sqliteprep.SupersedeConsumer:
-			prepID = prep.consumer.SuccessorID
-		case sqliteprep.AbandonConsumer:
-			return checkSQLiteFenceReleased(ctx, tx, prep.intent.Scope.DatabaseID, prep.intent.Fence.ID, opID)
-		case sqliteprep.ReviewedConsumer:
-			return checkFenceOwnerCleared(ctx, tx, opID)
-		default:
-			return false, nil
-		}
+		prepID = nextPrepID
 	}
 	return false, nil
+}
+
+func sqlitePreparationStep(ctx context.Context, tx *sql.Tx, prep sqlitePreparation, opID string) (string, bool, error) {
+	if prep.consumer == nil {
+		return "", prep.state == ops.Succeeded, nil
+	}
+	switch prep.consumer.Kind {
+	case sqliteprep.SupersedeConsumer:
+		return prep.consumer.SuccessorID, false, nil
+	case sqliteprep.AbandonConsumer:
+		settled, err := checkSQLiteFenceReleased(ctx, tx, prep.intent.Scope.DatabaseID, prep.intent.Fence.ID, opID)
+		return "", settled, err
+	case sqliteprep.ReviewedConsumer:
+		settled, err := sqliteReviewedConsumerSettled(ctx, tx, prep, opID)
+		return "", settled, err
+	default:
+		return "", false, nil
+	}
+}
+
+func sqliteReviewedConsumerSettled(ctx context.Context, tx *sql.Tx, prep sqlitePreparation, opID string) (bool, error) {
+	completion, err := readArchiveCompletion(ctx, tx, prep.consumer.OperationID)
+	if err != nil {
+		return false, err
+	}
+	if completion == nil {
+		return false, nil
+	}
+	switch completion.Outcome {
+	case string(archive.Retired):
+		// Retired incarnations keep their maintenance fence by contract;
+		// readSQLitePreparation already validated the completion and fence.
+		return true, nil
+	case string(archive.Abandoned):
+		return checkSQLiteFenceReleased(ctx, tx, prep.intent.Scope.DatabaseID, prep.intent.Fence.ID, opID)
+	default:
+		return false, nil
+	}
 }
 
 func checkFenceOwnerCleared(ctx context.Context, tx *sql.Tx, opID string) (bool, error) {
