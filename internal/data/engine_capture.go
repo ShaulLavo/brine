@@ -47,8 +47,6 @@ func CaptureEngine(ctx context.Context, target CaptureTarget, budget time.Durati
 			return CaptureResult{}, err
 		}
 		return CaptureResult{kind: EngineSQLite, sqlite: raw}, nil
-	case EngineSpacetimeDB:
-		return CaptureResult{}, ErrUnsupportedEngine
 	default:
 		return CaptureResult{}, ErrInvalid
 	}

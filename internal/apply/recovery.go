@@ -67,9 +67,6 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 	if !prefixOK {
 		return r, nil
 	}
-	if p.Managed != nil {
-		return e.inspectManagedRecovery(ctx, op, p, d, events, r)
-	}
 	if p.Lifecycle == plan.ReviseReplica {
 		return e.inspectReplicaRevisionRecovery(ctx, op, p, d, events, r)
 	}
@@ -380,9 +377,6 @@ func (e *Executor) Recover(ctx context.Context, r Recovery) error {
 		if x.plan.UDP != nil && (x.plan.Lifecycle == plan.StartApp || x.plan.Lifecycle == plan.StopApp || x.plan.Lifecycle == plan.RestartApp) {
 			return x.lifecycle(ctx, r.completed)
 		}
-		if x.managedRouteOwner != "" {
-			return x.finishManagedRoute(ctx, r)
-		}
 		if x.plan.Lifecycle == plan.ReviseReplica {
 			return x.reviseReplica(ctx, r.completed)
 		}
@@ -391,9 +385,6 @@ func (e *Executor) Recover(ctx context.Context, r Recovery) error {
 		}
 		return e.run(ctx, x.id, x.plan, x.desired, &r)
 	case RestorePrevious:
-		if x.managedAttachmentOwner != "" {
-			return x.rollbackManagedAttachment(ctx)
-		}
 		journal, cancel := context.WithTimeout(ctx, journalTimeout)
 		defer cancel()
 		payload, _ := json.Marshal(struct {

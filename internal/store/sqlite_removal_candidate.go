@@ -30,9 +30,6 @@ func (s *Store) RemovalCandidate(ctx context.Context, app string) (archive.Candi
 }
 
 func readRemovalCandidate(ctx context.Context, tx *sql.Tx, app string, now time.Time) (archive.Candidate, []archive.PreparedRef, error) {
-	if err := guardArchiveCDN(ctx, tx, app); err != nil {
-		return archive.Candidate{}, nil, err
-	}
 	if err := guardArchiveUDP(ctx, tx, app); err != nil {
 		return archive.Candidate{}, nil, result.New(result.UDPReleaseRequired, err)
 	}

@@ -96,7 +96,7 @@ func (f operationFacts) Read(ctx context.Context) (apply.Facts, error) {
 	if err != nil {
 		return facts, err
 	}
-	return f.managedRecoveryRoutes(ctx, facts)
+	return facts, nil
 }
 
 type operationCollector interface {

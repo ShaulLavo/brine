@@ -147,9 +147,6 @@ func (f DataFacts) InspectPreparationRoots(ctx context.Context, desired policy.D
 	for _, declaration := range desired.Databases {
 		declared = append(declared, declaration.PersistentRoot)
 	}
-	if desired.SpacetimeDB != nil {
-		declared = append(declared, desired.SpacetimeDB.PersistentRoot)
-	}
 	for _, persistentRoot := range declared {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

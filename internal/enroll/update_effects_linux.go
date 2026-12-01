@@ -6,15 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/admission"
-	"github.com/ShaulLavo/brine/internal/workspaceobserve"
 )
 
 func (h *host) updateCommand(ctx context.Context, mutation bool, path string, args ...string) (string, error) {
@@ -189,54 +186,12 @@ func (h *host) activateUpdate(ctx context.Context, a *updateActivation, abort bo
 			return err
 		}
 	}
-	if plan.ObserverRestart {
-		if err := h.activateUpdateObserver(ctx, &a.Observer, abort); err != nil {
-			return err
-		}
-	}
 	// A stopped runner has no user bus. Its reload obligation is fulfilled after
 	// admission opens and the recorded manager has been restored.
 	if plan.UserDaemonReload && plan.Quiescence != admission.Runner {
 		return h.userUpdateEffect(ctx, &a.UserReload, "user-reload", "daemon-reload")
 	}
 	return nil
-}
-func (h *host) activateUpdateObserver(ctx context.Context, e *updateEffect, abort bool) error {
-	if abort && h.r.Update.Plan.addsArtifact(workspaceobserve.UnitPath) {
-		return nil
-	}
-	if !e.Intent {
-		p, err := h.nativeUnit(ctx, workspaceobserve.UnitName)
-		if err != nil {
-			return err
-		}
-		e.Before = p["InvocationID"]
-	}
-	if err := h.issueUpdateEffect(ctx, e, "observer", "/usr/bin/systemctl", "restart", workspaceobserve.UnitName); err != nil {
-		return err
-	}
-	p, err := h.nativeUnit(ctx, workspaceobserve.UnitName)
-	if err != nil || p["ActiveState"] != "active" || p["InvocationID"] == "" || p["InvocationID"] == e.Before {
-		return errors.Join(errors.New("observer_activation_unverified"), err)
-	}
-	pid, err := strconv.Atoi(p["MainPID"])
-	if err != nil || pid <= 0 {
-		return errors.New("observer_activation_unverified")
-	}
-	info, err := os.Stat(h.updateEnv.fs.path(filepath.Join("/proc", strconv.Itoa(pid), "exe")))
-	if err != nil {
-		return err
-	}
-	binary, err := os.Stat(h.updateEnv.fs.path(binaryPath))
-	if err != nil || !os.SameFile(info, binary) {
-		return errors.Join(errors.New("observer_binary_drift"), err)
-	}
-	dialer := net.Dialer{}
-	conn, err := dialer.DialContext(ctx, "unixpacket", h.updateEnv.fs.path(workspaceobserve.SocketPath))
-	if err != nil {
-		return errors.Join(errors.New("observer_listener_unavailable"), err)
-	}
-	return conn.Close()
 }
 func (h *host) userUpdateEffect(ctx context.Context, e *updateEffect, label, verb string, extra ...string) error {
 	uid := strconv.Itoa(h.r.UID)
@@ -265,7 +220,7 @@ func (h *host) verifyCandidateVersion(ctx context.Context) error {
 
 func (h *host) settleActivationBeforeAbort(ctx context.Context) error {
 	u := h.r.Update
-	for label, e := range map[string]*updateEffect{"daemon-reload": &u.Activation.Reload, "settle-enable": &u.Activation.Enable, "observer": &u.Activation.Observer, "user-reload": &u.Activation.UserReload} {
+	for label, e := range map[string]*updateEffect{"daemon-reload": &u.Activation.Reload, "settle-enable": &u.Activation.Enable, "user-reload": &u.Activation.UserReload} {
 		if !e.Intent || e.Done {
 			continue
 		}
@@ -295,39 +250,4 @@ func (h *host) disableAddedSettle(ctx context.Context) error {
 		}
 	}
 	return h.issueUpdateEffect(ctx, effect, "settle-enable", "/usr/bin/systemctl", "disable", "brine-admission-settle.service")
-}
-
-func (h *host) removeAddedUpdateObserver(ctx context.Context) error {
-	u := h.r.Update
-	if !u.Plan.addsArtifact(workspaceobserve.UnitPath) || !u.Activation.Observer.Intent {
-		return nil
-	}
-	if !u.Activation.Observer.Done {
-		return errors.New("activation_pending: abort waits for observer completion")
-	}
-	effect := &u.RollbackActivation.ObserverRemoval
-	if effect.Observed == "stopped" {
-		return nil
-	}
-	if !effect.Intent {
-		current, _, err := h.updateEnv.fs.read(workspaceobserve.UnitPath)
-		if err != nil || !current.Present || current.UID != h.updateEnv.fs.owner || current.Mode != 0644 || current.SHA256 != hash([]byte(workspaceobserve.Unit)) {
-			return errors.Join(errors.New("update_drift: added observer unit"), err)
-		}
-	}
-	if err := h.issueUpdateEffect(ctx, effect, "observer-remove", "/usr/bin/systemctl", "disable", "--now", workspaceobserve.UnitName); err != nil {
-		return err
-	}
-	unit, err := h.nativeUnit(ctx, workspaceobserve.UnitName)
-	if err != nil || !updateObserverStopped(unit) {
-		return errors.Join(errors.New("observer_removal_pending"), err)
-	}
-	effect.Observed = "stopped"
-	return h.updateSave()
-}
-
-func updateObserverStopped(unit map[string]string) bool {
-	loaded := unit["LoadState"] == "loaded" || unit["LoadState"] == "not-found"
-	inactive := unit["ActiveState"] == "inactive" || unit["ActiveState"] == "failed"
-	return loaded && inactive && unit["MainPID"] == "0" && unit["Job"] == "0"
 }

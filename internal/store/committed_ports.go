@@ -47,14 +47,6 @@ func reserveCommittedPort(ctx context.Context, tx *sql.Tx, inventory *target.Con
 		return &IntegrityError{}
 	}
 	inventory.Target = &planned.Target
-	if release.Managed != nil || planned.Managed != nil {
-		return nil
-	}
-	for _, reservation := range inventory.ManagedReservations {
-		if reservation.App == app {
-			return nil
-		}
-	}
 	pending, err := foreignPending(ctx, tx, app, own)
 	if err != nil || pending {
 		return err

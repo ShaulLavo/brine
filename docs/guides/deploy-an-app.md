@@ -12,7 +12,7 @@ You need:
 - A built `brine` binary. See [Getting started](../getting-started.md#build-the-cli).
 - `ssh` and `scp` on your machine, because enrollment connects and copies the binary with them. `ssh-keygen` makes the deploy key, `openssl` makes idempotency keys, and `jq` reads the JSON output.
 - A server whose SSH host key your machine already trusts. Enrollment connects with `StrictHostKeyChecking=yes`, so run `ssh root@server.example.com true` once first and accept the key.
-- Outbound HTTPS from the server. Enrollment downloads pinned Litestream and restic releases on the server and installs missing Debian packages.
+- Outbound HTTPS from the server. Enrollment downloads pinned Litestream on the server and installs missing Debian packages.
 
 ```mermaid
 flowchart LR
@@ -54,7 +54,7 @@ an enrolled target. See the [init contract](../CONTRACTS.md#local-initialization
 - **SSH restriction.** Adds `/etc/ssh/sshd_config.d/00-brine-brine.conf`, which forces every `brine` login into `brine host serve`, and reloads `ssh.service`. Installs your public deploy key under `/etc/ssh/brine/authorized_keys/brine`, plus a requester identity and an inventory key in `/etc/ssh/brine`.
 - **Operator policy.** Installs `/etc/ssh/brine/operator-policy.toml` only if the file does not exist. The default denies every registry, domain and secret.
 - **Caddy.** Creates `/etc/caddy/brine/gen-0`, adds one line to the main Caddyfile (`import /etc/caddy/brine/current/*.caddy`), installs a polkit rule that lets the runner reload `caddy.service` and nothing else, then enables and starts Caddy.
-- **Tools.** Installs Litestream 0.5.17 under `/opt/brine/litestream` and a pinned restic release under `/opt/brine`, each checked against a SHA-256 before it is installed. Writes `/etc/brine/runner-storage.conf` for rootless Podman storage, plus a boot-time reconcile unit.
+- **Tools.** Installs Litestream 0.5.17 under `/opt/brine/litestream` after verifying the download against its pinned SHA-256. Writes `/etc/brine/runner-storage.conf` for rootless Podman storage, plus a boot-time reconcile unit.
 - **A journal.** Records what it created in a root-owned journal, so `--undo` removes only what enrollment made.
 
 It makes no firewall, DNS, Tailscale or other-user changes. It refuses to continue if the server is not Debian 13 on amd64 or arm64 with systemd 257, if something other than Caddy listens on port 80 or 443, or if sshd allows `PermitUserEnvironment` or loader-style `AcceptEnv` and `SetEnv` values.
@@ -63,7 +63,7 @@ It makes no firewall, DNS, Tailscale or other-user changes. It refuses to contin
 
 Before it changes anything, enrollment connects over admin SSH, runs a read-only inventory, then prints:
 
-1. A numbered list of every change above, with exact paths, modes and, for Litestream and restic, the download URL and checksums.
+1. A numbered list of every change above, with exact paths, modes and, for Litestream, the download URL and checksums.
 2. One `Package transaction: install NAME=VERSION` line for each package it would install.
 3. The prompt `Type target name "mybox" to confirm:`.
 

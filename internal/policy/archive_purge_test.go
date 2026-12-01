@@ -26,12 +26,8 @@ func TestArchivePurgeRequiresAnExplicitSeparateGrant(t *testing.T) {
 		t.Fatal("omitted purge grant changed existing policy or admitted deletion")
 	}
 	allowed, err := Parse(append([]byte("allow_archive_purge=true\n"), fixture(t)...))
-	if err != nil || !allowed.AllowsArchivePurge() || allowed.AllowsLiveRestore() || allowed.Hash() == omitted.Hash() {
-		t.Fatal("purge grant missing or combined with live restore", err)
-	}
-	live, err := Parse(append([]byte("allow_live_restore=true\n"), fixture(t)...))
-	if err != nil || live.AllowsArchivePurge() {
-		t.Fatal("live restore authorized purge", err)
+	if err != nil || !allowed.AllowsArchivePurge() || allowed.Hash() == omitted.Hash() {
+		t.Fatal("purge grant missing", err)
 	}
 	for _, prefix := range []string{"allow_archive_purge=1\n", "allow_archive_purge=\"true\"\n", "allow_agent_archive_purge=true\n"} {
 		if _, err := Parse(append([]byte(prefix), fixture(t)...)); err == nil {

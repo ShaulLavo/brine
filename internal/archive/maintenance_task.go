@@ -21,10 +21,10 @@ type MaintenanceReceipt struct {
 }
 
 func (r MaintenanceReceipt) Valid() bool {
-	if !nativeArchiveOperationID.MatchString(r.OperationID) || !digest.MatchString(r.PlanID) || !data.ValidID(string(r.ArchiveID)) || !digest.MatchString(r.EvidenceSHA256) || r.CompletedAt.IsZero() || r.CompletedAt.Location() != time.UTC {
+	if !archiveOperationID.MatchString(r.OperationID) || !digest.MatchString(r.PlanID) || !data.ValidID(string(r.ArchiveID)) || !digest.MatchString(r.EvidenceSHA256) || r.CompletedAt.IsZero() || r.CompletedAt.Location() != time.UTC {
 		return false
 	}
-	if r.Kind == "archive_maintenance_apply" && r.OriginalOperationID != "" || r.Kind == "archive_maintenance_resolve" && (!nativeArchiveOperationID.MatchString(r.OriginalOperationID) || r.OriginalOperationID == r.OperationID) {
+	if r.Kind == "archive_maintenance_apply" && r.OriginalOperationID != "" || r.Kind == "archive_maintenance_resolve" && (!archiveOperationID.MatchString(r.OriginalOperationID) || r.OriginalOperationID == r.OperationID) {
 		return false
 	}
 	if r.Kind != "archive_maintenance_apply" && r.Kind != "archive_maintenance_resolve" {

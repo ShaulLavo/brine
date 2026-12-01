@@ -24,7 +24,7 @@ A prepared point is admissible for ten minutes, clipped by recorded retention. I
 const sqliteAbandonLong = `Release the fence of an unused or failed SQLite preparation after checking that the stopped source is locally unchanged and settled. Abandon starts nothing. The app and its replica start again only on the next explicit start, deploy or reboot, through their normal startup permits.`
 
 func newSQLitePrepareCmd(deps Dependencies, modes *machineModes) *cobra.Command {
-	var flags nativeTaskFlags
+	var flags taskFlags
 	var database, supersedes, declaration string
 	var version uint64
 	cmd := &cobra.Command{Use: "prepare APP --target NAME", Short: "Stop writers and verify an exact fenced SQLite recovery point", Long: sqlitePrepareLong, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -49,7 +49,7 @@ func newSQLitePrepareCmd(deps Dependencies, modes *machineModes) *cobra.Command 
 }
 
 func newSQLiteAbandonCmd(deps Dependencies, modes *machineModes) *cobra.Command {
-	var flags nativeTaskFlags
+	var flags taskFlags
 	cmd := &cobra.Command{Use: "abandon PREPARATION_ID --target NAME", Short: "Release an unused SQLite preparation's fence without starting anything", Long: sqliteAbandonLong, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !data.ValidID(args[0]) {
 			return result.New(result.InvalidUsage, nil)
@@ -64,7 +64,7 @@ func newSQLiteAbandonCmd(deps Dependencies, modes *machineModes) *cobra.Command 
 	return cmd
 }
 
-func (f nativeTaskFlags) runSQLite(cmd *cobra.Command, deps Dependencies, modes *machineModes, kind ops.Kind, input any, app string) error {
+func (f taskFlags) runSQLite(cmd *cobra.Command, deps Dependencies, modes *machineModes, kind ops.Kind, input any, app string) error {
 	response, err := f.operation.call(cmd.Context(), deps, string(kind), input)
 	if err != nil {
 		return err

@@ -103,7 +103,7 @@ func (c Client) verifyUsedHost(ctx context.Context, dir string, target transport
 
 func (c Client) writeUpdateReview(o Options, plan UpdatePlan) error {
 	lines := []string{fmt.Sprintf("Update %s to %s. Candidate SHA256 %s.", o.Name, plan.CandidateVersion, plan.CandidateSHA256), fmt.Sprintf("Control schema %d to %d. Quiescence %s.", plan.SchemaFrom, plan.SchemaTo, plan.Quiescence)}
-	lines = append(lines, "Recorded binary SHA256 "+plan.RecordedBinarySHA256, fmt.Sprintf("System daemon reload %t. Observer restart %t. User daemon reload %t. Admission-settle enable %t.", plan.DaemonReload, plan.ObserverRestart, plan.UserDaemonReload, plan.SettleEnable))
+	lines = append(lines, "Recorded binary SHA256 "+plan.RecordedBinarySHA256, fmt.Sprintf("System daemon reload %t. User daemon reload %t. Admission-settle enable %t.", plan.DaemonReload, plan.UserDaemonReload, plan.SettleEnable))
 	if plan.ControlAbsent {
 		lines = append(lines, "The control store is absent. The first ordinary open creates the candidate schema.")
 	}

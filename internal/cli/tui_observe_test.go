@@ -266,7 +266,7 @@ func testTerminalObservation(t *testing.T, state ops.State) {
 	host.operation = func(_ context.Context, _ string, cursor uint64) (jobs.Status, error) {
 		status := operationFixture(state, cursor, 1)
 		if state == ops.Failed {
-			status.Operation.Kind, status.Operation.PlanID, status.Operation.SecretRef = ops.NativeCapture, "", "fixture-capture"
+			status.Operation.Kind, status.Operation.PlanID, status.Operation.SecretRef = ops.RestoreTest, "", "fixture-restore"
 			status.Outcome = &ops.TaskOutcome{Error: result.InternalError}
 		}
 		return status, nil

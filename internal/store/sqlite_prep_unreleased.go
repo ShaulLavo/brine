@@ -165,7 +165,7 @@ func readUnreleasedDeclaration(ctx context.Context, q dataQuerier, id string, in
 		return p, d, err
 	}
 	input := p.DecisionInput()
-	if len(input) == 0 || len(p.Conflicts) != 0 || p.Kind != plan.Create && p.Kind != plan.Update || p.Lifecycle != "" && p.Lifecycle != plan.PrepareData || p.Managed != nil || p.ManagedLifecycle != nil || d.Runtime == nil || d.Runtime.Validate() != nil || p.Runtime == nil || *p.Runtime != *d.Runtime || p.Target.ID == "" || p.Target.HostKeyFingerprint == "" {
+	if len(input) == 0 || len(p.Conflicts) != 0 || p.Kind != plan.Create && p.Kind != plan.Update || p.Lifecycle != "" && p.Lifecycle != plan.PrepareData || d.Runtime == nil || d.Runtime.Validate() != nil || p.Runtime == nil || *p.Runtime != *d.Runtime || p.Target.ID == "" || p.Target.HostKeyFingerprint == "" {
 		return p, d, ErrConflict
 	}
 	if err = validateUnreleasedDecision(p, d); err != nil {

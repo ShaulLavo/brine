@@ -3,7 +3,6 @@ package enroll
 import (
 	"encoding/json"
 
-	"github.com/ShaulLavo/brine/internal/cdn"
 	operatorpolicy "github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/strictjson"
 )
@@ -184,16 +183,6 @@ func decodePermissionChange(raw []byte) (operatorpolicy.PermissionAction, error)
 			return change, err
 		}
 		change.Secret = &secret
-	case operatorpolicy.AllowCDNBinding, operatorpolicy.RevokeCDNBinding:
-		fields, err := strictjson.Object(raw, "kind", "cdn_binding")
-		if err != nil {
-			return change, err
-		}
-		binding, err := cdn.ParseBinding(fields["cdn_binding"])
-		if err != nil {
-			return change, strictjson.ErrObject
-		}
-		change.CDNBinding = &binding
 	default:
 		return change, strictjson.ErrObject
 	}
@@ -219,7 +208,7 @@ func decodePermissionChanges(raw []byte) ([]operatorpolicy.PermissionAction, err
 }
 
 func decodePermissionView(raw []byte) (operatorpolicy.Permissions, error) {
-	fields, err := strictjson.Object(raw, "registries", "domains", "cdn_bindings", "allowed_secrets", "udp_grants")
+	fields, err := strictjson.Object(raw, "registries", "domains", "allowed_secrets", "udp_grants")
 	if err != nil {
 		return operatorpolicy.Permissions{}, err
 	}
@@ -238,10 +227,6 @@ func decodePermissionView(raw []byte) (operatorpolicy.Permissions, error) {
 	if err != nil {
 		return operatorpolicy.Permissions{}, err
 	}
-	bindings, err := decodePermissionCDNBindings(fields["cdn_bindings"])
-	if err != nil {
-		return operatorpolicy.Permissions{}, err
-	}
 	secrets, err := decodePermissionSecrets(fields["allowed_secrets"])
 	if err != nil {
 		return operatorpolicy.Permissions{}, err
@@ -250,22 +235,7 @@ func decodePermissionView(raw []byte) (operatorpolicy.Permissions, error) {
 	if err != nil {
 		return operatorpolicy.Permissions{}, err
 	}
-	return operatorpolicy.Permissions{UDPGrants: grants, Registries: registries, Domains: domains, CDNBindings: bindings, AllowedSecrets: secrets}, nil
-}
-
-func decodePermissionCDNBindings(raw []byte) ([]cdn.Binding, error) {
-	values, err := strictjson.Value[[]json.RawMessage](raw)
-	if err != nil {
-		return nil, err
-	}
-	bindings := make([]cdn.Binding, len(values))
-	for i, value := range values {
-		bindings[i], err = cdn.ParseBinding(value)
-		if err != nil {
-			return nil, strictjson.ErrObject
-		}
-	}
-	return bindings, nil
+	return operatorpolicy.Permissions{UDPGrants: grants, Registries: registries, Domains: domains, AllowedSecrets: secrets}, nil
 }
 
 func decodePermissionPlan(raw []byte) (PermissionsPlan, error) {

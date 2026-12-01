@@ -55,7 +55,7 @@ func TestEnrollmentKeepsSQLiteBaselineAndAdmitsQualifiedInstalledNativeCaddy(t *
 		f := supported()
 		f.Snapshot.Versions.Caddy = target.Known(version)
 		p, err := MakePlan(f)
-		if err != nil || len(p.MissingPackages) != 0 || p.Restic.BinarySHA256 == "" {
+		if err != nil || len(p.MissingPackages) != 0 {
 			t.Fatalf("installed qualified Caddy %q cannot enroll backup tools: %v", version, err)
 		}
 	}

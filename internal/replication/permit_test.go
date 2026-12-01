@@ -85,7 +85,7 @@ func TestSQLiteRuntimePermitRejectsAnotherEngine(t *testing.T) {
 	state := allowedState(t)
 	r := &permitReader{state: state}
 	req := ReplicaPermitRequest{DatabaseID: state.Binding.DatabaseID, BindingID: state.Binding.BindingID, EpochID: state.Binding.EpochID, ConfigHash: state.ConfigHash}
-	for _, engine := range []data.EngineKind{"", "unknown", data.EngineSpacetimeDB} {
+	for _, engine := range []data.EngineKind{"", "unknown", data.EngineKind("unknown")} {
 		r.state.Engine = engine
 		if ReplicaPermit(context.Background(), r, req) == nil || WriterPermit(context.Background(), r, state.Binding.IncarnationID) == nil {
 			t.Fatal("another engine consumed a valid Litestream permit")

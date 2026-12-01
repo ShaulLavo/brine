@@ -52,15 +52,6 @@ func TestRemovalPlanSortedUniqueDatabaseFencesAndLimits(t *testing.T) {
 	requireRemovalValidity(t, p, false)
 }
 
-func TestRemovalPlanRejectsGenuineNativeAndMixedCandidates(t *testing.T) {
-	native, _ := nativeArchiveFixture(t)
-	p, _, _, _ := removalFixture(t)
-	native.Removal = p.Removal
-	requireRemovalValidity(t, native, false)
-	p.Candidate.Databases = append(p.Candidate.Databases, native.Candidate.Databases[0])
-	requireRemovalValidity(t, p, false)
-}
-
 func TestRemovalPlanFingerprintBindsAllRemovalFields(t *testing.T) {
 	cases := map[string]func(*Removal){
 		"bounds":       func(r *Removal) { r.Bounds.MaxBackupAgeSeconds++ },

@@ -65,7 +65,6 @@ There are no release binaries yet, so building from source is the only install p
 - Preview a deploy without a server: [Getting started](getting-started.md)
 - Enroll a server, then plan, apply, roll back and remove an app: [Deploy an app](guides/deploy-an-app.md)
 - Give an app a SQLite database with backups: [Using a database](using-a-database.md)
-- Run a managed SpacetimeDB app: [SpacetimeDB runbook](runbooks/spacetimedb.md)
 - Fix a failed or stuck operation: [Troubleshooting](troubleshooting.md)
 - Look up a command, flag or config key: [Commands](reference/commands.md), [Configuration](reference/configuration.md)
 
@@ -82,7 +81,7 @@ The `brine` binary runs on your machine and also on the server. On the server, `
 Pre-1.0, experimental, single maintainer. There is no release or tag yet. Details are in [Status and limits](status.md).
 
 - **Works today:** enrollment, connected and offline planning, detached deploy, status, logs, diagnosis, reconcile, rollback, config and secret changes, start/stop/restart, stateless removal, SQLite databases with Litestream backups and restore checks.
-- **Implemented, acceptance incomplete:** managed SpacetimeDB commands and the remaining SQLite backup drills.
+- **Implemented, acceptance incomplete:** the remaining SQLite backup drills.
 - **Not built:** the full Charm interface (`brine tui` shows a welcome screen), static drops, git previews, WebTransport publishing, migrations for existing databases. UDP is implemented, with physical delivery and interruption drills still open.
 - **Platforms:** the server must be Debian 13 on amd64 or arm64. The client builds and runs on macOS arm64 and Linux. Windows is untested.
 - **Evidence:** one physical Raspberry Pi (arm64) has run the deploy, rollback, recovery and reboot drills. That is not a production-readiness or zero-downtime claim.

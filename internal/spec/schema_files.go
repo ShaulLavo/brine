@@ -29,12 +29,6 @@ func ParseFile(ctx context.Context, filename string, raw []byte) (App, error) {
 	if err != nil {
 		return App{}, err
 	}
-	if app.SpacetimeDB != nil {
-		if err := app.resolveManagedFiles(filepath.Dir(filename)); err != nil {
-			return App{}, err
-		}
-		return app, nil
-	}
 	artifacts := make([]data.SchemaArtifact, 0, len(app.SchemaFiles))
 	for _, file := range app.SchemaFiles {
 		raw, err := readSchemaFile(filepath.Dir(filename), filepath.FromSlash(file.Path))

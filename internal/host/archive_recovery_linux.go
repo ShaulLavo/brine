@@ -141,9 +141,6 @@ func (h archiveHost) recoveryRuntime(ctx context.Context, p archive.Plan) (out r
 	return out, nil
 }
 func (h archiveHost) InspectArchiveRuntime(ctx context.Context, p archive.Plan) (archive.RuntimeInspection, error) {
-	if nativeArchiveCandidate(p.Candidate) {
-		return h.inspectNativeArchiveRuntime(ctx, p)
-	}
 	r, err := h.recoveryRuntime(ctx, p)
 	if err != nil {
 		return archive.RuntimeInspection{}, err
@@ -157,12 +154,6 @@ func (h archiveHost) InspectArchiveRuntime(ctx context.Context, p archive.Plan) 
 func (h archiveHost) ReconcileArchiveRuntime(ctx context.Context, p archive.Plan) (err error) {
 	if err := h.service.Store.CheckArchiveUDP(ctx, p.Candidate.App); err != nil {
 		return err
-	}
-	if err := h.service.Store.CheckArchiveCDN(ctx, p.Candidate.App); err != nil {
-		return err
-	}
-	if nativeArchiveCandidate(p.Candidate) {
-		return h.reconcileNativeArchiveRuntime(ctx, p)
 	}
 	// Inspect every artifact before any cleanup effect, including partial cleanup.
 	r, err := h.recoveryRuntime(ctx, p)
@@ -296,12 +287,6 @@ func (h archiveHost) CheckArchiveRecovery(ctx context.Context, p archive.Plan, o
 	if err := h.service.Store.CheckArchiveUDP(ctx, p.Candidate.App); err != nil {
 		return err
 	}
-	if err := h.service.Store.CheckArchiveCDN(ctx, p.Candidate.App); err != nil {
-		return err
-	}
-	if nativeArchiveCandidate(p.Candidate) {
-		return h.checkNativeArchiveRecovery(ctx, p, o, m)
-	}
 	_, err := h.checkArchiveRecovery(ctx, p, o, m, "")
 	return err
 }
@@ -338,9 +323,6 @@ func (h archiveHost) checkArchiveRecoveryIdentity(ctx context.Context, p archive
 		return archive.ErrRefused
 	}
 	if err := h.service.Store.CheckArchiveUDP(ctx, p.Candidate.App); err != nil {
-		return err
-	}
-	if err := h.service.Store.CheckArchiveCDN(ctx, p.Candidate.App); err != nil {
 		return err
 	}
 	current, exists, err := h.service.Store.ReadArchiveOperation(ctx, p.ID)

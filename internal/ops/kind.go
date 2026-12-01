@@ -2,7 +2,6 @@ package ops
 
 import (
 	"encoding/json"
-	"github.com/ShaulLavo/brine/internal/nativematerial"
 	"regexp"
 	"strconv"
 	"strings"
@@ -12,27 +11,12 @@ type Kind string
 
 const (
 	Deploy                    Kind = "deploy"
-	CDN                       Kind = "cdn"
 	Resolve                   Kind = "resolve"
 	SecretSet                 Kind = "secret_set"
-	NativeMaterialSet         Kind = "native_material_set"
 	Reconcile                 Kind = "reconcile"
 	RestoreTest               Kind = "restore_test"
 	CredentialActivation      Kind = "credential_activation" // #nosec G101 -- A closed operation name, not credential material.
 	DataInitApply             Kind = "data_init_apply"
-	NativeCapture             Kind = "native_capture"
-	NativeRestoreTest         Kind = "native_restore_test"
-	NativePrepare             Kind = "native_prepare"
-	NativePrepareAbandon      Kind = "native_prepare_abandon"
-	NativeRecoverySet         Kind = "native_recovery_set"
-	NativeBackupActivate      Kind = "native_backup_activate"
-	NativeBackupResolve       Kind = "native_backup_resolve"
-	ModulePublishApply        Kind = "module_publish_apply"
-	ModulePublishResolve      Kind = "module_publish_resolve"
-	NativeLiveRestore         Kind = "native_live_restore"
-	NativeLiveRestoreResolve  Kind = "native_live_restore_resolve"
-	NativeRetire              Kind = "native_retire"
-	NativeRetireResolve       Kind = "native_retire_resolve"
 	ArchiveMaintenanceApply   Kind = "archive_maintenance_apply"
 	ArchiveMaintenanceResolve Kind = "archive_maintenance_resolve"
 	SQLiteRetire              Kind = "sqlite_retire"
@@ -65,26 +49,22 @@ func ValidIntent(i Intent) bool {
 		return false
 	}
 	switch i.Kind {
-	case ModulePublishApply, NativeLiveRestore, NativeRetire, ArchiveMaintenanceApply:
+	case ArchiveMaintenanceApply:
 		return i.PlanID == "" && appName.MatchString(i.App) && planID.MatchString(i.SecretRef)
 	case SQLitePrepare, SQLitePrepareAbandon, SQLiteRetire:
 		return i.PlanID == "" && appName.MatchString(i.App) && sqliteInputHash.MatchString(i.SecretRef)
 	case SQLiteRetireResolve:
 		return i.PlanID == "" && appName.MatchString(i.App) && sqliteInputHash.MatchString(i.SecretRef) && operationID.MatchString(i.RecoveryOf)
-	case NativeBackupResolve:
-		return i.PlanID == "" && appName.MatchString(i.App) && regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(i.SecretRef) && operationID.MatchString(i.RecoveryOf)
-	case ModulePublishResolve, NativeLiveRestoreResolve, NativeRetireResolve, ArchiveMaintenanceResolve:
+	case ArchiveMaintenanceResolve:
 		return i.PlanID == "" && appName.MatchString(i.App) && planID.MatchString(i.SecretRef) && operationID.MatchString(i.RecoveryOf)
 	case Resolve:
 		return operationID.MatchString(i.RecoveryOf) && (planID.MatchString(i.PlanID) && i.App == "" && i.SecretRef == "" || i.PlanID == "" && ValidIntent(Intent{Kind: SecretSet, App: i.App, SecretRef: i.SecretRef}))
 	case Deploy:
 		return planID.MatchString(i.PlanID) && i.App == "" && i.SecretRef == ""
-	case RestoreTest, CredentialActivation, DataInitApply, NativeCapture, NativeRestoreTest, NativePrepare, NativePrepareAbandon, NativeRecoverySet, NativeBackupActivate:
+	case RestoreTest, CredentialActivation, DataInitApply:
 		return i.PlanID == "" && appName.MatchString(i.App) && (operationID.MatchString(i.SecretRef) || planID.MatchString(i.SecretRef))
 	case Reconcile:
 		return i.PlanID == "" && i.App == "" && i.SecretRef == ""
-	case NativeMaterialSet, CDN:
-		return i.PlanID == "" && appName.MatchString(i.App) && planID.MatchString(i.SecretRef)
 	case SecretSet:
 		return i.PlanID == "" && appName.MatchString(i.App) && secretRef.MatchString(i.SecretRef) && len("brine."+i.App+"."+i.SecretRef+".v18446744073709551615") <= 253
 	default:
@@ -116,9 +96,9 @@ func TransitionsFor(kind Kind) map[State][]State {
 	switch kind {
 	case Deploy, Resolve:
 		return Transitions()
-	case NativeBackupResolve, Reconcile, RestoreTest, CredentialActivation, DataInitApply, NativeCapture, NativeRestoreTest, NativePrepare, NativePrepareAbandon, NativeRecoverySet, NativeBackupActivate, ModulePublishApply, ModulePublishResolve, NativeLiveRestore, NativeLiveRestoreResolve, NativeRetire, NativeRetireResolve, ArchiveMaintenanceApply, ArchiveMaintenanceResolve, SQLitePrepare, SQLitePrepareAbandon, SQLiteRetire, SQLiteRetireResolve:
+	case Reconcile, RestoreTest, CredentialActivation, DataInitApply, ArchiveMaintenanceApply, ArchiveMaintenanceResolve, SQLitePrepare, SQLitePrepareAbandon, SQLiteRetire, SQLiteRetireResolve:
 		return map[State][]State{Queued: {LaunchUnknown, Preflight, Failed, RecoveryRequired}, LaunchUnknown: {Preflight, Failed, RecoveryRequired}, Preflight: {Succeeded, Failed, RecoveryRequired}}
-	case SecretSet, NativeMaterialSet, CDN:
+	case SecretSet:
 		return map[State][]State{Queued: {Preparing}, Preparing: {Succeeded, Failed, RecoveryRequired}}
 	default:
 		return map[State][]State{}
@@ -180,30 +160,6 @@ func ValidateOperationEvent(op Operation, e Event) error {
 		}
 		return nil
 	}
-	if op.Kind == CDN {
-		if e.Kind != "state" && e.Kind != "cdn" {
-			return ErrInvalidEvent
-		}
-		if e.Kind == "cdn" {
-			var p CDNPayload
-			if json.Unmarshal(e.Payload, &p) != nil || p.PlanID != op.SecretRef {
-				return ErrInvalidEvent
-			}
-		}
-		return nil
-	}
-	if op.Kind == NativeMaterialSet {
-		if e.Kind != "state" && e.Kind != "failure" && e.Kind != "native_material" {
-			return ErrInvalidEvent
-		}
-		if e.Kind == "native_material" {
-			receipt, err := nativematerial.DecodeReceipt(e.Payload)
-			if err != nil || receipt.OperationID != op.ID || receipt.App != op.App || receipt.PreparationPlanID != op.SecretRef || receipt.Outcome == "recovery_required" {
-				return ErrInvalidEvent
-			}
-		}
-		return nil
-	}
 	if op.Kind != SecretSet || e.Kind != "secret_version" && e.Kind != "state" && e.Kind != "failure" {
 		return ErrInvalidEvent
 	}
@@ -218,12 +174,12 @@ func ValidateOperationEvent(op Operation, e Event) error {
 
 // IsTask identifies reference-only detached work; handlers own their host locking.
 func (k Kind) IsTask() bool {
-	return k == SQLiteRetire || k == SQLiteRetireResolve || k == ArchiveMaintenanceApply || k == ArchiveMaintenanceResolve || k == NativeBackupResolve || k == RestoreTest || k == CredentialActivation || k == DataInitApply || k == NativeCapture || k == NativeRestoreTest || k == NativePrepare || k == NativePrepareAbandon || k == NativeRecoverySet || k == NativeBackupActivate || k == ModulePublishApply || k == ModulePublishResolve || k == NativeLiveRestore || k == NativeLiveRestoreResolve || k == NativeRetire || k == NativeRetireResolve || k == SQLitePrepare || k == SQLitePrepareAbandon
+	return k == SQLiteRetire || k == SQLiteRetireResolve || k == ArchiveMaintenanceApply || k == ArchiveMaintenanceResolve || k == RestoreTest || k == CredentialActivation || k == DataInitApply || k == SQLitePrepare || k == SQLitePrepareAbandon
 }
 
 func (k Kind) IsResolver() bool {
 	switch k {
-	case SQLiteRetireResolve, Resolve, ModulePublishResolve, NativeLiveRestoreResolve, NativeRetireResolve, NativeBackupResolve, ArchiveMaintenanceResolve:
+	case SQLiteRetireResolve, Resolve, ArchiveMaintenanceResolve:
 		return true
 	default:
 		return false

@@ -42,7 +42,6 @@ type SchemaCompatibility = data.SQLiteSchemaCompatibility
 type SchemaDefinition = data.SQLiteSchemaDefinition
 
 type App struct {
-	SpacetimeDB         *SpacetimeDB
 	UDP                 *UDP
 	RestoreInvariants   []data.RestoreInvariant
 	Runtime             *RuntimeIdentity
@@ -157,18 +156,14 @@ func Parse(data []byte) (App, error) {
 }
 
 var schemaFields = map[string][]string{
-	"$":                                 {"schema_version", "name", "image", "container_port", "domains", "health", "resources", "environment", "secrets", "runtime", "databases", "schema_compatibility", "restore_invariants", "udp"},
-	"$.udp":                             {"container_port", "exposure"},
-	"$.databases.spacetimedb":           {"image", "version", "database", "module", "runtime", "resources", "publisher", "signing_private", "signing_public", "auth"},
-	"$.databases.spacetimedb.module":    {"file", "schema", "marker"},
-	"$.databases.spacetimedb.runtime":   {"uid", "gid"},
-	"$.databases.spacetimedb.resources": {"memory_mb", "pids_limit", "page_pool_mb", "stop_timeout_seconds"},
-	"$.restore_invariants":              {"database", "kind", "table", "column", "count", "minimum", "maximum"},
-	"$.runtime":                         {"uid", "gid"},
-	"$.databases":                       {"engine", "name", "persistent_root", "mount_path", "filename", "backup_destination", "recovery_password_ref", "sync_interval", "schema", "marker", "spacetimedb"},
-	"$.schema_compatibility":            {"database", "accepts", "startup"},
-	"$.health":                          {"path", "expected_status", "startup_deadline_seconds", "timeout_seconds"},
-	"$.resources":                       {"memory_mb", "pids_limit"},
+	"$":                      {"schema_version", "name", "image", "container_port", "domains", "health", "resources", "environment", "secrets", "runtime", "databases", "schema_compatibility", "restore_invariants", "udp"},
+	"$.udp":                  {"container_port", "exposure"},
+	"$.restore_invariants":   {"database", "kind", "table", "column", "count", "minimum", "maximum"},
+	"$.runtime":              {"uid", "gid"},
+	"$.databases":            {"engine", "name", "persistent_root", "mount_path", "filename", "backup_destination", "sync_interval", "schema", "marker"},
+	"$.schema_compatibility": {"database", "accepts", "startup"},
+	"$.health":               {"path", "expected_status", "startup_deadline_seconds", "timeout_seconds"},
+	"$.resources":            {"memory_mb", "pids_limit"},
 }
 
 func exactFields(fields map[string]any, prefix string) error {
@@ -408,9 +403,6 @@ func validate(raw rawApp) (App, error) {
 		if exposure != string(UDPPublic) && exposure != string(UDPTailnet) {
 			return App{}, refusal("spec.invalid_udp", "udp.exposure", "exposure must be public or tailnet")
 		}
-		if app.SpacetimeDB != nil {
-			return App{}, refusal("spec.udp_managed_unsupported", "udp", "UDP is not supported for managed SpacetimeDB apps")
-		}
 		app.UDP = &UDP{ContainerPort: Port(port), Exposure: UDPExposure(exposure)}
 	}
 	return app, nil
@@ -498,3 +490,23 @@ func validHealthPath(s string) bool {
 
 // ValidEnvironmentName validates edit keys even when an unset removes them.
 func ValidEnvironmentName(name string) bool { return envName.MatchString(name) }
+
+func validateAppContainer(raw rawApp, app *App) error {
+	image, err := text(raw.Image, "image")
+	if err != nil {
+		return err
+	}
+	normalized, ok := imageReference(image)
+	if !ok {
+		return refusal("spec.invalid_image", "image", "expected an explicit OCI registry and repository pinned to a sha256 digest")
+	}
+	port, err := integer(raw.ContainerPort, "container_port")
+	if err != nil {
+		return err
+	}
+	if port < 1024 || port > 65535 {
+		return refusal("spec.invalid_port", "container_port", "port must be between 1024 and 65535")
+	}
+	app.Image, app.ContainerPort = ImageReference(normalized), Port(port)
+	return nil
+}

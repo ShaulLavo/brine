@@ -139,7 +139,7 @@ func (r readinessControl) Routes(ctx context.Context, observed target.Snapshot, 
 	if err != nil {
 		return nil, err
 	}
-	files, err := readinessRouteFiles(ctx, snapshot.Store, state, observed, policyHash)
+	files, err := readinessRouteFiles(state, observed, policyHash)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +160,7 @@ func (r readinessControl) Routes(ctx context.Context, observed target.Snapshot, 
 	return domains, nil
 }
 
-func readinessRouteFiles(ctx context.Context, snapshot *store.Store, state plan.BrineState, observed target.Snapshot, policyHash string) (map[string]string, error) {
+func readinessRouteFiles(state plan.BrineState, observed target.Snapshot, policyHash string) (map[string]string, error) {
 	routing := caddy.State{Files: map[string]string{}}
 	if len(state.Releases) == 0 {
 		return routing.Files, nil
@@ -168,24 +168,12 @@ func readinessRouteFiles(ctx context.Context, snapshot *store.Store, state plan.
 	if observed.CaddyConfig.Status != target.KnownStatus || observed.CaddyConfig.Value == nil || policyHash == "" {
 		return nil, store.ErrNotFound
 	}
-	heads := []store.ManagedRouteState{}
 	for _, release := range state.Releases {
-		head, hash, err := readinessRouteHead(ctx, snapshot, release)
-		if err != nil {
-			return nil, err
-		}
-		if hash == "" {
-			continue
-		}
-		routing.Files[release.CaddyFile.Name] = hash
-		if head != nil {
-			heads = append(heads, *head)
-		}
+		routing.Files[release.CaddyFile.Name] = release.CaddyFile.Hash
 	}
 	selected := *observed.CaddyConfig.Value
-	routing, err := managedWithdrawnRouting(ctx, routing, heads, selected, policyHash, snapshot)
-	if err != nil || len(routing.Files) != len(selected.Files) {
-		return nil, errors.Join(store.ErrConflict, err)
+	if len(routing.Files) != len(selected.Files) {
+		return nil, store.ErrConflict
 	}
 	for _, file := range selected.Files {
 		if routing.Files[file.Name] != file.Hash {
@@ -193,18 +181,4 @@ func readinessRouteFiles(ctx context.Context, snapshot *store.Store, state plan.
 		}
 	}
 	return routing.Files, nil
-}
-
-func readinessRouteHead(ctx context.Context, snapshot *store.Store, release plan.CurrentRelease) (*store.ManagedRouteState, string, error) {
-	if release.Managed == nil {
-		return nil, release.CaddyFile.Hash, nil
-	}
-	head, err := snapshot.ReadManagedRouteState(ctx, release.App)
-	if err != nil || !head.Valid() || head.BindingID != release.Managed.Database.BindingID {
-		return nil, "", errors.Join(store.ErrConflict, err)
-	}
-	if !head.Present {
-		return nil, "", nil
-	}
-	return &head, head.FileHash, nil
 }

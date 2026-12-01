@@ -14,7 +14,6 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/dispatch"
-	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/transport"
 )
@@ -22,7 +21,6 @@ import (
 func TestDeploymentInputCommandParity(t *testing.T) {
 	t.Run("stateless request and raw resume identity", func(t *testing.T) { testCLIReleaseInput(t, true) })
 	t.Run("schema request and raw resume identity", func(t *testing.T) { testCLIReleaseInput(t, false) })
-	t.Run("managed module resolution", testCLIManagedInput)
 	t.Run("invalid input redaction", testCLIInputRefusal)
 }
 
@@ -133,36 +131,6 @@ func deploymentResumePath(t *testing.T, configDir string, request dispatch.PlanA
 	}
 	sum := sha256.Sum256(identity)
 	return filepath.Join(configDir, "deploys", hex.EncodeToString(sum[:]))
-}
-
-func testCLIManagedInput(t *testing.T) {
-	path := managedValidateSpec(t, false)
-	expected := expectedDeploymentRequest(t, path)
-	if expected.ManagedModule == nil {
-		t.Fatal("managed module not resolved")
-	}
-	var out, diagnostics bytes.Buffer
-	deps := testDependencies(t, &out, &diagnostics)
-	deps.LoadOperationTarget = func(string, string) (transport.Target, error) { return transport.Target{Name: "fixture"}, nil }
-	calls := 0
-	deps.OperationClient = callFunc(func(_ context.Context, _ transport.Target, req dispatch.Request) (result.Envelope, error) {
-		calls++
-		if req.Op != "plan" {
-			t.Fatalf("managed refusal attempted %s", req.Op)
-		}
-		checkDeploymentRequest(t, req, expected)
-		return result.Success("brine host plan", dispatch.Planned{PlanID: lifecyclePlanID, Kind: plan.Conflict, Conflicts: []plan.Diagnostic{{Code: plan.ManagedEngineUnsupported, Field: "databases.spacetimedb"}}}), nil
-	})
-	if err := Execute(deps, []string{"plan", path, "--target", "fixture", "--json"}); err != nil {
-		t.Fatal(err)
-	}
-	out.Reset()
-	if err := Execute(deps, []string{"deploy", path, "--target", "fixture", "--yes", "--json"}); result.Classify(err).Code() != result.Conflict {
-		t.Fatalf("managed command behavior changed: %v", err)
-	}
-	if calls != 2 {
-		t.Fatal("managed command paths not executed")
-	}
 }
 
 func testCLIInputRefusal(t *testing.T) {

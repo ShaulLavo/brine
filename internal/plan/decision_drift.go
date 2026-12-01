@@ -1,7 +1,6 @@
 package plan
 
 import (
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -30,18 +29,6 @@ type decisionDocument struct {
 	Plan     Plan           `json:"plan"`
 }
 
-type managedDecisionFacts struct {
-	Snapshot decisionFacts `json:"snapshot"`
-	Managed  ManagedFacts  `json:"managed"`
-}
-
-type managedDecisionDocument struct {
-	Desired  policy.Desired       `json:"desired"`
-	Snapshot managedDecisionFacts `json:"snapshot"`
-	State    BrineState           `json:"brine_state"`
-	Plan     Plan                 `json:"plan"`
-}
-
 func (p Plan) DecisionInput() []byte { return slices.Clone(p.decisionInput) }
 
 func (p Plan) WithDecisionInput(raw []byte) (Plan, error) {
@@ -62,22 +49,6 @@ func decodeDecisionInput(raw []byte) (decisionDocument, error) {
 }
 
 func decisionInputValue(raw []byte) (reflect.Value, error) {
-	if len(raw) == 0 || len(raw) > MaxDecisionInputBytes {
-		return reflect.Value{}, fmt.Errorf("invalid decision input size")
-	}
-	var shape struct {
-		Snapshot struct {
-			Managed json.RawMessage `json:"managed"`
-		} `json:"snapshot"`
-	}
-	if err := json.Unmarshal(raw, &shape); err != nil {
-		return reflect.Value{}, err
-	}
-	if len(shape.Snapshot.Managed) != 0 {
-		var d managedDecisionDocument
-		err := decodeDecisionDocument(raw, &d)
-		return reflect.ValueOf(d), err
-	}
 	d, err := decodeDecisionInput(raw)
 	return reflect.ValueOf(d), err
 }
@@ -172,7 +143,7 @@ func (d DecisionDrift) Valid() bool {
 }
 
 func validDecisionPath(path string) bool {
-	return validDecisionPathFor(path, reflect.TypeFor[decisionDocument]()) || validDecisionPathFor(path, reflect.TypeFor[managedDecisionDocument]())
+	return validDecisionPathFor(path, reflect.TypeFor[decisionDocument]())
 }
 
 func validDecisionPathFor(path string, typ reflect.Type) bool {

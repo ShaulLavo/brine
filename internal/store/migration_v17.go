@@ -94,7 +94,7 @@ UPDATE schema_version SET version=17;
 	if _, err := tx.ExecContext(ctx, migration); err != nil {
 		return err
 	}
-	for _, kind := range []ops.Kind{ops.NativeCapture, ops.NativeRestoreTest, ops.NativePrepare} {
+	for _, kind := range []ops.Kind{"native_capture", "native_restore_test", "native_prepare"} {
 		if err := insertNativeTaskTransitions(ctx, tx, kind); err != nil {
 			return err
 		}
@@ -103,7 +103,7 @@ UPDATE schema_version SET version=17;
 }
 
 func insertNativeTaskTransitions(ctx context.Context, tx *sql.Tx, kind ops.Kind) error {
-	for from, targets := range ops.TransitionsFor(kind) {
+	for from, targets := range ops.TransitionsFor(ops.RestoreTest) {
 		for _, to := range targets {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO transitions VALUES(?,?,?)", kind, from, to); err != nil {
 				return err

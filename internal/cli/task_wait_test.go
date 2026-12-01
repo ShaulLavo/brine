@@ -63,17 +63,17 @@ func TestWaitTaskFixedTerminalErrorAndCancellation(t *testing.T) {
 func TestAcceptedTaskFailureRetainsOnlyValidatedLocatorAndTypedCause(t *testing.T) {
 	accepted := jobs.Accepted{Status: "accepted", OperationID: "accepted-op"}
 	cause := result.New(result.PolicyRefused, errors.New("PRIVATE_DIAGNOSTIC"))
-	_, err := waitAcceptedTask(context.Background(), accepted, ops.NativeBackupResolve, false, func(context.Context, dispatch.OperationArgs) (jobs.Status, error) { return jobs.Status{}, cause })
+	_, err := waitAcceptedTask(context.Background(), accepted, ops.SQLitePrepareAbandon, false, func(context.Context, dispatch.OperationArgs) (jobs.Status, error) { return jobs.Status{}, cause })
 	var failure *acceptedTaskFailure
 	if !errors.As(err, &failure) || failure.accepted != accepted || !errors.Is(err, cause) || result.Classify(err).Code() != result.PolicyRefused || result.ExitCode(err) != result.ExitCode(cause) || strings.Contains(err.Error(), "PRIVATE_DIAGNOSTIC") {
 		t.Fatal("acceptance lost typed cause or leaked diagnostics", err)
 	}
-	_, err = waitAcceptedTask(context.Background(), jobs.Accepted{Status: "accepted", OperationID: "../PRIVATE_ID"}, ops.NativeBackupResolve, false, nil)
+	_, err = waitAcceptedTask(context.Background(), jobs.Accepted{Status: "accepted", OperationID: "../PRIVATE_ID"}, ops.SQLitePrepareAbandon, false, nil)
 	if errors.As(err, &failure) {
 		t.Fatal("invalid acceptance exposed locator")
 	}
-	_, err = waitAcceptedTask(context.Background(), accepted, ops.NativeBackupResolve, false, func(context.Context, dispatch.OperationArgs) (jobs.Status, error) {
-		return jobs.Status{Operation: ops.Operation{ID: "foreign-status-op", Kind: ops.NativeBackupResolve, State: ops.RecoveryRequired}}, nil
+	_, err = waitAcceptedTask(context.Background(), accepted, ops.SQLitePrepareAbandon, false, func(context.Context, dispatch.OperationArgs) (jobs.Status, error) {
+		return jobs.Status{Operation: ops.Operation{ID: "foreign-status-op", Kind: ops.SQLitePrepareAbandon, State: ops.RecoveryRequired}}, nil
 	})
 	if !errors.As(err, &failure) || failure.accepted.OperationID != accepted.OperationID || result.Classify(err).Code() != result.TransportInvalidResponse {
 		t.Fatal("crossed status changed original accepted locator")
@@ -88,12 +88,12 @@ func TestTaskWaitFailureEnvelopeKeepsAcceptedOperationID(t *testing.T) {
 	deps.OperationClient = callFunc(func(_ context.Context, _ transport.Target, request dispatch.Request) (result.Envelope, error) {
 		if request.Op != "operation" {
 			submitted++
-			return result.Success("brine host native_backup_resolve", jobs.Accepted{Status: "accepted", OperationID: "accepted-resolver"}), nil
+			return result.Success("brine host sqlite_prepare_abandon", jobs.Accepted{Status: "accepted", OperationID: "accepted-resolver"}), nil
 		}
 		polls++
-		return result.Success("brine host operation", jobs.Status{Operation: ops.Operation{ID: "accepted-resolver", Kind: ops.NativeBackupResolve, State: ops.RecoveryRequired}, Outcome: &ops.TaskOutcome{Error: result.InternalError}}), nil
+		return result.Success("brine host operation", jobs.Status{Operation: ops.Operation{ID: "accepted-resolver", Kind: ops.SQLitePrepareAbandon, State: ops.RecoveryRequired}, Outcome: &ops.TaskOutcome{Error: result.InternalError}}), nil
 	})
-	err := Execute(deps, []string{"backup", "recovery", "resolve", strings.Repeat("b", 64), "--target", "fixture", "--idempotency-key", strings.Repeat("a", 32), "--json"})
+	err := Execute(deps, []string{"restore", "abandon", strings.Repeat("b", 32), "--target", "fixture", "--idempotency-key", strings.Repeat("a", 32), "--json"})
 	var envelope result.Envelope
 	if json.Unmarshal(out.Bytes(), &envelope) != nil || envelope.OK || envelope.Error == nil || envelope.Error.Code != result.InternalError {
 		t.Fatal("terminal failure changed success/code")

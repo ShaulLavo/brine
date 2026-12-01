@@ -144,14 +144,8 @@ func (h archiveHost) archiveBindingHealth(ctx context.Context, p archive.Plan, b
 }
 
 func (h archiveHost) archiveMaintenanceDatabase(ctx context.Context, p archive.Plan, m archive.Manifest, d archive.Database, pol policy.Policy) (bool, error) {
-	if native, ok := d.Native(); ok {
-		return h.nativeArchiveMaintenanceAdmission(ctx, p, m, native, pol)
-	}
 	return h.sqliteArchiveMaintenanceAdmission(ctx, p, m, d, pol)
 }
 func (h archiveHost) archiveDatabaseHealth(ctx context.Context, p archive.Plan, d archive.Database) ([]archive.CredentialHealth, error) {
-	if native, ok := d.Native(); ok {
-		return h.nativeArchiveCredentialHealth(ctx, p, native)
-	}
 	return h.sqliteArchiveCredentialHealth(ctx, p, d)
 }

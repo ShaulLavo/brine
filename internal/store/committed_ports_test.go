@@ -4,23 +4,21 @@ package store
 
 import (
 	"context"
-	"os"
 	"reflect"
 	"testing"
 
 	"github.com/ShaulLavo/brine/internal/caddy"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
-	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/quadlet"
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
-func TestManagedPortsReserveCommittedHeadWithoutInventingRuntimeAbsence(t *testing.T) {
+func TestPortsReserveCommittedHeadWithoutInventingRuntimeAbsence(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
-	collector, runner, _, _, _ := inventoryLifecycleFixture(t, s)
+	collector, runner, _, write, read := inventoryLifecycleFixture(t, s)
 	in := fixture(t)
 	observed, err := collector.Collect(ctx)
 	if err != nil {
@@ -61,44 +59,30 @@ func TestManagedPortsReserveCommittedHeadWithoutInventingRuntimeAbsence(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner["caddy version"] = "2.10.2"
+	write("/etc/caddy/brine/current/hello.caddy", string(route))
+	adapted := read("../inventory/testdata/import-global.json")
+	runner["caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile"] = adapted
+	runner["curl --disable --noproxy * --silent --fail --max-time 2 http://127.0.0.1:2019/config/"] = adapted
+	runner["caddy adapt --config /etc/caddy/brine/current/hello.caddy --adapter caddyfile"] = read("../inventory/testdata/import-site.json")
 	in.Snapshot, err = collector.Collect(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	old := (*in.Snapshot.Apps.Value)[0]
-	if old.AllocatedHostPort.Status != target.Unknown || !old.UnitsAbsent() || old.RuntimeAbsent() {
+	if old.AllocatedHostPort.Status != target.Unknown || old.CommittedPortReservation == nil || !old.UnitsAbsent() || old.RuntimeAbsent() {
 		t.Fatal("retained owner was called absent", old)
 	}
 	in.State, err = s.LoadBrineState(ctx, in.Snapshot.Identity, *in.Snapshot.Generation.Value)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile("../spec/testdata/managed.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	app, err := spec.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err = os.ReadFile("../policy/testdata/managed-operator.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pol, err := policy.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	in.Desired, err = policy.Normalize(app, pol)
-	if err != nil {
-		t.Fatal(err)
-	}
+	in.Desired.Name = "new-app"
+	in.Desired.Domains = []spec.Domain{"new.example.com"}
 	preview, err := plan.Build(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if preview.ManagedPreview == nil || preview.ManagedPreview.EngineHostPort != created.HostPort+1 {
+	if preview.Kind != plan.Create || preview.HostPort != created.HostPort+1 {
 		t.Fatalf("retained head did not reserve its port for fresh allocation: %+v", preview.Conflicts)
 	}
 	after, err := s.CurrentRelease(ctx, "hello")
@@ -130,9 +114,12 @@ func TestManagedPortsReserveCommittedHeadWithoutInventingRuntimeAbsence(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		blocked, err := plan.Build(in)
-		if err != nil || blocked.ManagedPreview == nil || blocked.ManagedPreview.EngineHostPort != 0 {
-			t.Fatal("pending or unknown mutation lost its reservation refusal", state, err)
+		if (*in.Snapshot.Apps.Value)[0].CommittedPortReservation != nil {
+			t.Fatal("pending or unknown mutation still supplied observation proof", state)
+		}
+		planned, err := plan.Build(in)
+		if err != nil || planned.Kind != plan.Create || planned.HostPort != created.HostPort+1 {
+			t.Fatal("pending operation changed the committed port allocation", state, planned.Conflicts, err)
 		}
 	}
 

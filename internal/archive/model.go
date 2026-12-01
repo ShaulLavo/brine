@@ -98,9 +98,6 @@ func (p Plan) Valid() bool {
 }
 
 func validPlanDatabase(p Plan, variant Database, trees map[data.PersistentRoot]data.ArchiveTree, epochs map[data.ReplicaEpochID]bool) bool {
-	if native, initialized := variant.Native(); initialized {
-		return native.valid(p, trees[variant.Reference().Root]) && recordNativeEpochs(native, epochs)
-	}
 	database, sqlite := variant.SQLite()
 	if !sqlite {
 		return false

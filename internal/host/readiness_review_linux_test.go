@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -220,38 +218,6 @@ func TestReviewPreparedDatabaseBesideStatelessReleaseIsNotEmpty(t *testing.T) {
 	}
 }
 
-func TestReviewWithdrawnManagedRouteIsNotCommittedTLSRoute(t *testing.T) {
-	r := newNativeWithdrawalRig(t)
-	route, err := r.state.ReadManagedRouteState(t.Context(), r.original.App)
-	if err != nil {
-		t.Fatal(err)
-	}
-	facts, err := r.facts(t)
-	if err != nil || len(facts.Routing.Files) != 0 {
-		t.Fatal("fixture does not prove effective withdrawal", facts.Routing, err)
-	}
-	var seq int
-	var name, file string
-	if err := r.db.QueryRowContext(t.Context(), "PRAGMA database_list").Scan(&seq, &name, &file); err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Dir(file)
-	before := diagnosticFiles(t, dir)
-	domains, err := (readinessControl{dir: dir}).Routes(t.Context(), r.snapshot, r.policy.Hash())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(before, diagnosticFiles(t, dir)) {
-		t.Fatal("readiness mutated withdrawal fixture")
-	}
-	t.Logf("release_route_record_present=%t effective_route_files=%d committed_tls_domains=%v", route.Present, len(facts.Routing.Files), domains)
-	for _, domain := range r.desired.Domains {
-		if slices.Contains(domains, string(domain)) {
-			t.Error("protected withdrawn route still selected for TLS")
-		}
-	}
-}
-
 func readinessReviewPolicy(t testing.TB) policy.Policy {
 	t.Helper()
 	raw, err := os.ReadFile("../policy/testdata/operator.toml")
@@ -296,36 +262,6 @@ func assertReadinessIdentityRefused(t *testing.T, reader readinessControl, obser
 	}
 	if backups, err := reader.Backups(t.Context(), identity); err == nil || backups != nil {
 		t.Fatal("unmeasured or crossed identity authorized backups", backups, err)
-	}
-}
-
-func TestReadinessWithdrawalRequiresExactProtectedEvidence(t *testing.T) {
-	r := newNativeWithdrawalRig(t)
-	head, err := r.state.ReadManagedRouteState(t.Context(), r.original.App)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var seq int
-	var name, file string
-	if err := r.db.QueryRowContext(t.Context(), "PRAGMA database_list").Scan(&seq, &name, &file); err != nil {
-		t.Fatal(err)
-	}
-	reader := readinessControl{dir: filepath.Dir(file)}
-	present := r.snapshot
-	present.CaddyConfig = target.Known(target.CaddyConfigSet{Generation: head.Generation, Files: []target.CaddyFile{{Name: head.App + ".caddy", Hash: head.FileHash}}})
-	domains, err := reader.Routes(t.Context(), present, r.policy.Hash())
-	if err != nil || len(domains) != len(r.desired.Domains) {
-		t.Fatal("present committed route lost", domains, err)
-	}
-	unproved := r.snapshot
-	unproved.CaddyConfig = target.Known(target.CaddyConfigSet{Generation: r.snapshot.CaddyConfig.Value.Generation + 1, Files: []target.CaddyFile{}})
-	if domains, err := reader.Routes(t.Context(), unproved, r.policy.Hash()); err == nil || domains != nil {
-		t.Fatal("disk absence substituted for protected withdrawal", domains, err)
-	}
-	unknown := r.snapshot
-	unknown.CaddyConfig = target.Observation[target.CaddyConfigSet]{Status: target.Unknown}
-	if domains, err := reader.Routes(t.Context(), unknown, r.policy.Hash()); err == nil || domains != nil {
-		t.Fatal("unknown route observation claimed known domains", domains, err)
 	}
 }
 

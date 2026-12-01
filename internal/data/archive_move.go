@@ -62,13 +62,6 @@ func VerifyArchivedAllocation(b SQLiteDatabaseBinding, a AllocationReceipt, id A
 	return verifyArchivedAllocationIdentity(b.Root, b.IncarnationID, b.DatabaseID, b.RelativeDirectory, a, id)
 }
 
-func VerifyNativeArchivedAllocation(b SpacetimeDBBinding, a AllocationReceipt, id ArchiveID) error {
-	if b.Validate() != nil {
-		return ErrInvalid
-	}
-	return verifyArchivedAllocationIdentity(b.Root, b.IncarnationID, b.DatabaseID, b.RelativeDirectory, a, id)
-}
-
 func verifyArchivedAllocationIdentity(root PersistentRoot, incarnation AppIncarnationID, database DatabaseID, directoryName string, a AllocationReceipt, id ArchiveID) error {
 	if !ValidID(string(id)) || !a.Valid() || a.DatabaseID != database || a.IncarnationID != incarnation {
 		return ErrInvalid

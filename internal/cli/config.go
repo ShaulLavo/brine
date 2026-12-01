@@ -64,31 +64,17 @@ func newConfigCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 	return parent
 }
 func newLifecycleCmd(deps Dependencies, modes *machineModes, verb string, action plan.ChangeKind) *cobra.Command {
-	var includeEngine bool
 	var flags operationFlags
 	cmd := &cobra.Command{Use: verb + " APP --target NAME", Short: "Plan to " + verb + " the app's owned unit", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		return lifecycleOutput(cmd, deps, flags, args[0], action, includeEngine, *modes)
+		return lifecycleOutput(cmd, deps, flags, args[0], action, *modes)
 	}}
 	flags.register(cmd)
 	if action == plan.RemoveApp {
 		cmd.Long = "Plan removal without deleting local or remote data. SQLite removal consumes reviewed preparation points, starts nothing and retains its archive for 30 days after commit. Early purge requires a separate reviewed plan."
 	}
-	if action == plan.StopApp {
-		cmd.Flags().BoolVar(&includeEngine, "engine", false, "Include the managed engine in the reviewed stop for material reload")
-	}
 	return cmd
 }
-func lifecycleOutput(cmd *cobra.Command, deps Dependencies, flags operationFlags, app string, action plan.ChangeKind, includeEngine bool, modes machineModes) error {
-	if includeEngine {
-		if !dispatch.ValidApp(app) {
-			return result.New(result.InvalidUsage, nil)
-		}
-		response, err := flags.call(cmd.Context(), deps, "engine_stop", dispatch.EngineStopArgs{App: app})
-		if err != nil {
-			return err
-		}
-		return configOutput(cmd, response, modes, flags)
-	}
+func lifecycleOutput(cmd *cobra.Command, deps Dependencies, flags operationFlags, app string, action plan.ChangeKind, modes machineModes) error {
 	p, err := planLifecycle(cmd.Context(), deps, flags, app, action)
 	if err != nil {
 		return err
@@ -136,11 +122,6 @@ func configPlanOutput(cmd *cobra.Command, p apps.ConfigPlan, modes machineModes,
 		}
 	} else if p.Lifecycle != "" {
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Action: %s. Releases and app data stay unchanged.\n", p.Lifecycle); err != nil {
-			return err
-		}
-	}
-	if p.ManagedLifecycle != nil {
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Managed components: engine=%t frontend=%t ingress=%t.\n", p.ManagedLifecycle.Engine, p.ManagedLifecycle.Frontend, p.ManagedLifecycle.Ingress); err != nil {
 			return err
 		}
 	}

@@ -292,7 +292,7 @@ func (g *sqliteHostGuard) StopReplica(ctx context.Context, _ sqliteprep.Intent) 
 		return errSQLitePrepareHost
 	}
 	unit, err := systemd.ParseUnit(g.replicaUnit())
-	if err != nil || verifyEngineLoadedService(ctx, g.host.session, g.host.home, unit) != nil {
+	if err != nil || verifySQLiteReplicaUnitLoaded(ctx, g.host.session, g.host.home, unit) != nil {
 		return errSQLitePrepareHost
 	}
 	observed, err := g.Observe(ctx)

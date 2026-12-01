@@ -9,10 +9,8 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/ShaulLavo/brine/internal/cdnoperator"
 	"github.com/ShaulLavo/brine/internal/datainit"
 	"github.com/ShaulLavo/brine/internal/diagnose"
-	"github.com/ShaulLavo/brine/internal/liverestore"
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/logs"
 	"github.com/ShaulLavo/brine/internal/result"
@@ -57,80 +55,41 @@ type operation struct {
 }
 
 var operations = map[string]operation{
-	"cdn_context":                           {ReadOnly, decodeCDNContext},
-	"cdn_plan":                              {Mutating, decodeCDNPlan},
-	"cdn_apply":                             {Mutating, decodeCDNApply},
-	"cdn_next":                              {ReadOnly, decodeCDNNext},
-	"cdn_seal":                              {Mutating, decodeCDNSeal},
-	"cdn_result":                            {Mutating, decodeCDNResult},
-	"cdn_inspect":                           {Mutating, decodeCDNInspection},
-	"cdn_proof":                             {Mutating, decodeCDNProof},
-	"cdn_status":                            {ReadOnly, decodeCDNStatus},
-	"archive_maintenance_plan":              {Mutating, decodeArchiveMaintenancePlan},
-	"archive_maintenance_apply":             {Mutating, decodeArchiveMaintenanceApply},
-	"archive_maintenance_resolve":           {Mutating, decodeArchiveMaintenanceResolve},
-	"archive_status":                        {ReadOnly, decodeArchiveMaintenanceStatus},
-	"archive_credentials_plan":              {Mutating, decodeArchiveCredentialPlan},
-	"archive_credentials_set":               {Mutating, decodeArchiveCredentialSet},
-	"module_publish_plan":                   {Mutating, decodeModulePlan},
-	"module_publish_apply":                  {Mutating, decodeModuleApply},
-	"module_publish_inspect":                {ReadOnly, decodeModuleInspect},
-	"module_publish_resolve":                {Mutating, decodeModuleResolve},
-	"deploy_checkpoint":                     {ReadOnly, decodeDeploymentCheckpointArgs},
-	"native_point":                          {ReadOnly, decodeNativePoint},
-	"native_backup_inspect":                 {ReadOnly, decodeNativeBackupInspect},
-	"native_backup_review":                  {Mutating, decodeNativeBackupReview},
-	"native_backup_resolve":                 {Mutating, decodeNativeBackupResolve},
-	"sqlite_backup_status":                  {ReadOnly, decodeSQLiteBackupStatus},
-	"native_backup_status":                  {ReadOnly, decodeNativeBackupStatus},
-	"native_backup_policy_plan":             {Mutating, decodeNativeBackupPolicyPlan},
-	"native_backup_activate":                {Mutating, decodeNativeBackupPolicyActivate},
-	"engine_stop":                           {Mutating, decodeEngineStop},
-	"native_material_plan":                  {Mutating, decodeNativeMaterialPlan},
-	"native_material_activate":              {Mutating, decodeNativeMaterialActivate},
-	"native_material_set":                   {Mutating, decodeNativeMaterial},
-	"native_material_status":                {ReadOnly, decodeNativeMaterialInspect},
-	"native_recovery_set":                   {Mutating, decodeNativeRecovery},
-	"native_capture":                        {Mutating, decodeNativeCapture},
-	"native_prepare":                        {Mutating, decodeNativePrepare},
-	"native_prepare_abandon":                {Mutating, decodeNativeAbandon},
-	"sqlite_prepare":                        {Mutating, decodeSQLitePrepare},
-	"sqlite_prepare_abandon":                {Mutating, decodeSQLiteAbandon},
-	"native_restore_test":                   {ReadOnly, decodeNativeRestoreTest},
-	"deploy_operation":                      {ReadOnly, decodeDeploymentOperationQuery},
-	"deploy_state":                          {ReadOnly, decodeDeployment},
-	"data_init_plan":                        {Mutating, decodeDataInitPlan},
-	"data_init_apply":                       {Mutating, decodeDataInitApply},
-	"restore_test":                          {ReadOnly, decodeRestoreTest},
-	"backup_credentials_plan":               {Mutating, decodeBackupCredentialPlan},
-	"backup_credentials_set":                {Mutating, decodeBackupCredentialSet},
-	"config_set":                            {Mutating, decodeConfig},
-	"lifecycle":                             {Mutating, decodeLifecycle},
-	"secret_set":                            {Mutating, decodeSecret},
-	"reconcile":                             {Mutating, decodeReconcile},
-	"resolve":                               {Mutating, decodeResolve},
-	"readiness":                             {ReadOnly, decodeReadiness},
-	"diagnose":                              {ReadOnly, func(raw json.RawMessage) (any, error) { return diagnose.DecodeRequest(raw) }},
-	"status":                                {ReadOnly, decodeAppStatus},
-	"rollback":                              {Mutating, decodeRollback},
-	"logs":                                  {ReadOnly, func(raw json.RawMessage) (any, error) { return logs.DecodeRequest(raw) }},
-	"ping":                                  {ReadOnly, func(raw json.RawMessage) (any, error) { _, err := strictjson.Object(raw); return PingArgs{}, err }},
-	"inventory":                             {ReadOnly, func(raw json.RawMessage) (any, error) { _, err := strictjson.Object(raw); return InventoryArgs{}, err }},
-	"apply":                                 {Mutating, decodeApply},
-	"plan":                                  {Mutating, decodePlan},
-	"data_prepare_plan":                     {Mutating, decodePreparation},
-	"operation":                             {ReadOnly, decodeOperation},
-	"sqlite_retire_inspect":                 {ReadOnly, decodeSQLiteRetireInspect},
-	"sqlite_retire_resolve":                 {Mutating, decodeSQLiteRetireResolve},
-	"native_retire_plan":                    {Mutating, decodeNativeRetirePlan},
-	"native_retire":                         {Mutating, decodeNativeRetireApply},
-	"native_retire_inspect":                 {ReadOnly, decodeNativeRetireInspect},
-	"native_retire_resolve":                 {Mutating, decodeNativeRetireResolve},
-	"native_live_restore_review_resolution": {Mutating, decodeNativeRestoreResolutionReview},
-	"native_live_restore_resolve":           {Mutating, decodeNativeRestoreResolve},
-	"native_live_restore_plan":              {Mutating, decodeNativeLiveRestorePlan},
-	"native_live_restore":                   {Mutating, decodeNativeLiveRestoreApply},
-	"native_live_restore_inspect":           {ReadOnly, decodeNativeLiveRestoreInspect},
+	"archive_maintenance_plan":    {Mutating, decodeArchiveMaintenancePlan},
+	"archive_maintenance_apply":   {Mutating, decodeArchiveMaintenanceApply},
+	"archive_maintenance_resolve": {Mutating, decodeArchiveMaintenanceResolve},
+	"archive_status":              {ReadOnly, decodeArchiveMaintenanceStatus},
+	"archive_credentials_plan":    {Mutating, decodeArchiveCredentialPlan},
+	"archive_credentials_set":     {Mutating, decodeArchiveCredentialSet},
+	"deploy_checkpoint":           {ReadOnly, decodeDeploymentCheckpointArgs},
+	"sqlite_backup_status":        {ReadOnly, decodeSQLiteBackupStatus},
+	"sqlite_prepare":              {Mutating, decodeSQLitePrepare},
+	"sqlite_prepare_abandon":      {Mutating, decodeSQLiteAbandon},
+	"deploy_operation":            {ReadOnly, decodeDeploymentOperationQuery},
+	"deploy_state":                {ReadOnly, decodeDeployment},
+	"data_init_plan":              {Mutating, decodeDataInitPlan},
+	"data_init_apply":             {Mutating, decodeDataInitApply},
+	"restore_test":                {ReadOnly, decodeRestoreTest},
+	"backup_credentials_plan":     {Mutating, decodeBackupCredentialPlan},
+	"backup_credentials_set":      {Mutating, decodeBackupCredentialSet},
+	"config_set":                  {Mutating, decodeConfig},
+	"lifecycle":                   {Mutating, decodeLifecycle},
+	"secret_set":                  {Mutating, decodeSecret},
+	"reconcile":                   {Mutating, decodeReconcile},
+	"resolve":                     {Mutating, decodeResolve},
+	"readiness":                   {ReadOnly, decodeReadiness},
+	"diagnose":                    {ReadOnly, func(raw json.RawMessage) (any, error) { return diagnose.DecodeRequest(raw) }},
+	"status":                      {ReadOnly, decodeAppStatus},
+	"rollback":                    {Mutating, decodeRollback},
+	"logs":                        {ReadOnly, func(raw json.RawMessage) (any, error) { return logs.DecodeRequest(raw) }},
+	"ping":                        {ReadOnly, func(raw json.RawMessage) (any, error) { _, err := strictjson.Object(raw); return PingArgs{}, err }},
+	"inventory":                   {ReadOnly, func(raw json.RawMessage) (any, error) { _, err := strictjson.Object(raw); return InventoryArgs{}, err }},
+	"apply":                       {Mutating, decodeApply},
+	"plan":                        {Mutating, decodePlan},
+	"data_prepare_plan":           {Mutating, decodePreparation},
+	"operation":                   {ReadOnly, decodeOperation},
+	"sqlite_retire_inspect":       {ReadOnly, decodeSQLiteRetireInspect},
+	"sqlite_retire_resolve":       {Mutating, decodeSQLiteRetireResolve},
 }
 
 func ClassOf(op string) (Class, bool) { entry, ok := operations[op]; return entry.class, ok }
@@ -213,37 +172,26 @@ func IsReconcilePreview(ctx context.Context) bool {
 type Factory func(context.Context, string) (*Server, error)
 
 type Server struct {
-	Readiness              ReadinessReader
-	SQLiteBackupStatus     SQLiteBackupStatusReader
-	SQLitePreparation      SQLitePreparationOperations
-	CDN                    cdnoperator.Host
-	ModulePublications     ModulePublicationOperations
-	DataInitialization     DataInitializationOperations
-	BackupCredentials      BackupCredentialOperations
-	Config                 ConfigurationOperations
-	Secrets                SecretOperations
-	Reconciler             ReconcileOperations
-	Factory                Factory
-	Planner                Planner
-	Diagnose               DiagnosticReader
-	Apps                   AppOperations
-	Logs                   LogReader
-	version                string
-	inventory              Inventory
-	jobs                   JobOperations
-	authorize              Authorization
-	RestoreTests           RestoreTestOperations
-	NativePoints           NativePointInspector
-	NativeBackupStatus     NativeBackupStatusOperations
-	NativeBackupPolicy     NativeBackupPolicyOperations
-	NativeRecovery         NativeRecoveryOperations
-	NativeMaterial         NativeMaterialOperations
-	NativeBackups          NativeBackupOperations
-	NativeLiveRestore      NativeLiveRestoreOperations
-	SQLiteRetire           SQLiteRetireOperations
-	NativeRetire           NativeRetireOperations
-	NativeBackupResolution NativeBackupResolutionOperations
-	ArchiveMaintenance     ArchiveMaintenanceOperations
+	Readiness          ReadinessReader
+	SQLiteBackupStatus SQLiteBackupStatusReader
+	SQLitePreparation  SQLitePreparationOperations
+	DataInitialization DataInitializationOperations
+	BackupCredentials  BackupCredentialOperations
+	Config             ConfigurationOperations
+	Secrets            SecretOperations
+	Reconciler         ReconcileOperations
+	Factory            Factory
+	Planner            Planner
+	Diagnose           DiagnosticReader
+	Apps               AppOperations
+	Logs               LogReader
+	version            string
+	inventory          Inventory
+	jobs               JobOperations
+	authorize          Authorization
+	RestoreTests       RestoreTestOperations
+	SQLiteRetire       SQLiteRetireOperations
+	ArchiveMaintenance ArchiveMaintenanceOperations
 }
 
 func NewServer(version string, inventory Inventory) *Server {
@@ -312,29 +260,12 @@ func (s *Server) Handle(ctx context.Context, stdin io.Reader) (result.Envelope, 
 	}
 	var value any
 	switch args := args.(type) {
-	case cdnoperator.PlanRequest, CDNSavePlanArgs, cdnoperator.ApplyRequest, cdnoperator.OperationRequest, cdnoperator.SealRequest, cdnoperator.ResultRequest, cdnoperator.InspectionRequest, cdnoperator.ProofRequest, cdnoperator.StatusRequest:
-		value, err = s.cdnOperation(ctx, args)
-		if err != nil {
-			return fail(CDNError(err))
-		}
 	case ArchiveMaintenancePlanArgs, ArchiveMaintenanceApplyArgs, ArchiveMaintenanceResolveArgs, ArchiveMaintenanceStatusArgs, ArchiveCredentialPlanArgs, ArchiveCredentialSetArgs:
 		checked, err := s.archiveMaintenance(ctx, args)
 		if err != nil {
 			return fail(archiveMaintenanceError(err))
 		}
 		value = checked
-	case ModulePlanArgs, ModuleApplyArgs, ModuleInspectArgs, ModuleResolveArgs:
-		publication, err := s.plannedNativeDataOperation(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-		value = publication
-	case NativeBackupInspectArgs, NativeBackupReviewArgs, NativeBackupResolveArgs:
-		next, err := s.nativeBackupResolution(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-		value = next
 	case SQLiteBackupStatusArgs:
 		if s.SQLiteBackupStatus == nil {
 			return fail(result.New(result.DependencyMissing, nil))
@@ -346,108 +277,17 @@ func (s *Server) Handle(ctx context.Context, stdin io.Reader) (result.Envelope, 
 		if err != nil {
 			return fail(result.Classify(err))
 		}
-	case NativeBackupStatusArgs:
-		if s.NativeBackupStatus == nil {
-			return fail(result.New(result.DependencyMissing, nil))
-		}
-		status, err := s.NativeBackupStatus.BackupStatus(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-		value = status
-	case NativeBackupPolicyPlanArgs:
-		if s.NativeBackupPolicy == nil {
-			return fail(result.New(result.DependencyMissing, nil))
-		}
-		view, err := s.NativeBackupPolicy.PlanPolicy(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-		value = view
-	case NativeBackupPolicyActivateArgs:
-		if s.NativeBackupPolicy == nil {
-			return fail(result.New(result.DependencyMissing, nil))
-		}
-		accepted, err := s.NativeBackupPolicy.ActivatePolicy(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-		value = accepted
 	case SQLiteRetireInspectArgs, SQLiteRetireResolveArgs:
 		value, err = s.sqliteRetire(ctx, args)
 		if err != nil {
 			return fail(result.Classify(err))
 		}
-	case NativeRetirePlanArgs, NativeRetireApplyArgs, NativeRetireInspectArgs, NativeRetireResolveArgs:
-		value, err = s.plannedNativeDataOperation(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-	case liverestore.PlanRequest, liverestore.ApplyRequest, liverestore.InspectRequest, liverestore.ResolveRequest, NativeRestoreResolutionReviewArgs:
-		value, err = s.nativeLiveRestore(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-	case EngineStopArgs:
-		value, err = s.engineStop(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-	case NativeMaterialPlanArgs, NativeMaterialActivateArgs:
-		value, err = s.materialActivation(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-
-	case NativeMaterialArgs:
-		if s.NativeMaterial == nil {
-			return fail(result.New(result.DependencyMissing, nil))
-		}
-		receipt, err := s.NativeMaterial.DeliverMaterial(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-		value = receipt
-	case NativeMaterialInspectArgs:
-		if s.NativeMaterial == nil {
-			return fail(result.New(result.DependencyMissing, nil))
-		}
-		receipt, err := s.NativeMaterial.InspectMaterial(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-		value = receipt
-	case NativeRecoveryArgs:
-		defer args.Clear()
-		if s.NativeRecovery == nil {
-			return fail(result.New(result.DependencyMissing, nil))
-		}
-		accepted, err := s.NativeRecovery.SetRecovery(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-		value = accepted
 	case SQLitePrepareArgs, SQLiteAbandonArgs:
 		accepted, err := s.submitSQLitePreparation(ctx, args)
 		if err != nil {
 			return fail(result.Classify(err))
 		}
 		value = accepted
-	case NativeCaptureArgs, NativePrepareArgs, NativeRestoreTestArgs, NativeAbandonArgs:
-		accepted, err := s.submitNativeBackup(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-		value = accepted
-	case NativePointArgs:
-		if s.NativePoints == nil {
-			return fail(result.New(result.DependencyMissing, nil))
-		}
-		point, err := s.NativePoints.InspectNativePoint(ctx, args)
-		if err != nil {
-			return fail(result.Classify(err))
-		}
-		value = point
 	case DataInitPlanArgs:
 		if s.DataInitialization == nil {
 			return fail(result.New(result.DependencyMissing, nil))

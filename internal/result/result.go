@@ -32,7 +32,6 @@ const (
 	PersistentArchiveRequired    Code = "persistent_archive_required"
 	AppNotFound                  Code = "app_not_found"
 	ReleaseNotFound              Code = "release_not_found"
-	NativePointNotFound          Code = "native_point_not_found"
 	RollbackNoOp                 Code = "rollback_no_op"
 	LogsOwnershipRefused         Code = "logs_ownership_refused"
 	LogsTruncated                Code = "logs_truncated"
@@ -68,21 +67,6 @@ const (
 	TransportInvalidResponse     Code = "transport_invalid_response"
 )
 
-const (
-	NativeCaptureVerifyRefused    Code = "native_capture_verification_refused"
-	NativeCaptureSourceRefused    Code = "native_capture_source_refused"
-	NativeCaptureLiveRefused      Code = "native_capture_live_refused"
-	NativeCaptureCandidateRefused Code = "native_capture_candidate_refused"
-	NativeCaptureCommitRefused    Code = "native_capture_commit_refused"
-)
-
-const NativeModuleSchemaRefused Code = "native_module_schema_refused"
-
-const NativeSchemaMarkerConflict Code = "native_schema_marker_conflict"
-
-const NativeMaterialRequiresStop Code = "native_material_requires_stop"
-const NativeMaterialLeaseExpired Code = "native_material_lease_expired"
-
 const BackupAdmissionRefreshRequired Code = "backup_admission_refresh_required"
 
 type description struct {
@@ -98,15 +82,10 @@ var descriptions = map[Code]description{
 	ContinueUnavailable:            {Recovery, "This archive preparation cannot continue. Inspect it and use brine archive sqlite resolve with --abandon when safe.", false},
 	PlanStale:                      {StateConflict, "The removal plan expired. Prepare again if needed and review a new removal plan.", false},
 	RemovalBoundsRequired:          {Policy, "SQLite removal requires explicit sqlite_archive_removal policy bounds.", false},
-	NativeModuleSchemaRefused:      {Policy, "Managed publication cannot remove or change existing schema definitions. Use an additive module or a separate operator procedure.", false},
-	NativeSchemaMarkerConflict:     {StateConflict, "The schema marker already names a different schema. Use a distinct marker and a compatible recovery release.", false},
-	NativeMaterialRequiresStop:     {StateConflict, "Material activation requires a reviewed full stop. Plan and apply stop --engine, then review material activation again.", false},
-	NativeMaterialLeaseExpired:     {Policy, "The selected native material lease cannot cover the operation. Deliver renewed material and review its activation.", false},
 	BackupAdmissionRefreshRequired: {Policy, "Backup credential delivery refused: the operator policy changed. An explicit approved admission refresh is required before continuing.", false},
-	PersistentArchiveRequired:      {Policy, "Removal refused. Unsupported or mixed persistent engines need brine archive native plan for the native archive path. No data will be deleted.", false},
+	PersistentArchiveRequired:      {Policy, "Removal refused. The archive workflow requires supported SQLite bindings.", false},
 	AppNotFound:                    {Validation, "The app has no committed Brine release.", false},
 	ReleaseNotFound:                {Validation, "The rollback release is not known for this app.", false},
-	NativePointNotFound:            {Validation, "The native point reference is not known on this target.", false},
 	RollbackNoOp:                   {StateConflict, "The rollback target is already current or requires no changes.", false},
 	LogsTruncated:                  {Operational, "The log output was truncated; request a smaller tail.", false},
 	LogsOwnershipRefused:           {Policy, "Logs are readable only for an observed Brine-owned app unit.", false},
@@ -129,11 +108,6 @@ var descriptions = map[Code]description{
 	TransportFailure:               {Operational, "The SSH transport failed; reconcile before retrying any mutation.", false},
 	TransportInvalidResponse:       {Operational, "The SSH dispatcher response is invalid.", false},
 	OfflineRequired:                {Validation, "Choose --target NAME for connected planning, or use --offline with --snapshot and --policy.", false},
-	NativeCaptureVerifyRefused:     {Operational, "Native capture remote verification refused.", false},
-	NativeCaptureSourceRefused:     {Operational, "Native capture source recheck refused.", false},
-	NativeCaptureLiveRefused:       {Operational, "Native capture live engine recheck refused.", false},
-	NativeCaptureCandidateRefused:  {Operational, "Native capture module recheck refused.", false},
-	NativeCaptureCommitRefused:     {Operational, "Native capture verified point commit refused.", false},
 	InternalError:                  {Operational, "The operation failed.", false},
 	InvalidUsage:                   {Validation, "Invalid command or arguments. Use --help for usage.", false},
 	DependencyMissing:              {Dependency, "A required dependency is missing or incompatible.", false},

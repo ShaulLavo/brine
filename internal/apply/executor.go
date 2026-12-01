@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/caddy"
-	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
@@ -40,22 +39,20 @@ import (
 )
 
 type Executor struct {
-	UDPReservations    UDPReservations
-	UDPChecks          UDPChecks
-	Journal            Journal
-	Releases           ReleaseStore
-	Plans              PlanLoader
-	Facts              FactsReader
-	Podman             podman.Adapter
-	Systemd            systemd.Adapter
-	Units              Units
-	Routes             Routes
-	Health             Health
-	Compatibility      Compatibility
-	WriterStarts       WriterStarts
-	PersistentData     PersistentData
-	ManagedPreparation ManagedPreparation
-	Managed            ManagedRuntime
+	UDPReservations UDPReservations
+	UDPChecks       UDPChecks
+	Journal         Journal
+	Releases        ReleaseStore
+	Plans           PlanLoader
+	Facts           FactsReader
+	Podman          podman.Adapter
+	Systemd         systemd.Adapter
+	Units           Units
+	Routes          Routes
+	Health          Health
+	Compatibility   Compatibility
+	WriterStarts    WriterStarts
+	PersistentData  PersistentData
 	// EffectTimeout bounds individual non-health steps. Zero uses one minute,
 	// except deployment image pulls, which use podman.PullTimeout.
 	EffectTimeout time.Duration
@@ -63,12 +60,6 @@ type Executor struct {
 
 type execution struct {
 	udpPreparationIntent                    bool
-	managedFrontendWake                     bool
-	managedFrontendStopped                  bool
-	managedFrontendStart                    ops.StepPayload
-	managedRouteOwner                       string
-	managedRouteReceipt                     ops.StepPayload
-	managedAttachmentOwner                  string
 	executor                                *Executor
 	id                                      string
 	plan                                    plan.Plan
@@ -112,12 +103,6 @@ func (e *Executor) run(ctx context.Context, opID string, p plan.Plan, d policy.D
 	}
 	if p.Lifecycle == plan.RemoveApp {
 		return e.runRemove(ctx, opID, p, d)
-	}
-	if p.Managed != nil && p.Managed.State == data.EngineUnpublished {
-		return e.runManagedPreparation(ctx, opID, p, d)
-	}
-	if p.Managed != nil {
-		return e.runManagedDeployment(ctx, opID, p, d)
 	}
 	x := &execution{executor: e, id: opID, plan: p, desired: d}
 	if recovery != nil {
@@ -467,10 +452,10 @@ func (x *execution) step(ctx context.Context, name string, state State, code str
 		x.udpPreparationIntent = true
 	}
 	timeout := x.executor.effectTimeout()
-	if x.executor.EffectTimeout <= 0 && (name == "pull_image" || name == "frontend_pull") {
+	if x.executor.EffectTimeout <= 0 && name == "pull_image" {
 		timeout = podman.PullTimeout
 	}
-	if name == "check_udp" || name == "check_udp_retired" || name == "check_direct" || name == "check_routed" || managedHealthStep(x.plan, name) {
+	if name == "check_udp" || name == "check_udp_retired" || name == "check_direct" || name == "check_routed" {
 		timeout = time.Duration(x.desired.Health.StartupDeadlineSeconds) * time.Second
 	}
 	if name == "rollback_udp_check" || name == "rollback_check" {

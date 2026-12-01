@@ -15,7 +15,6 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/admission"
 	"github.com/ShaulLavo/brine/internal/diagnose"
-	"github.com/ShaulLavo/brine/internal/dispatch"
 	"golang.org/x/sys/unix"
 )
 
@@ -242,9 +241,6 @@ func TestAdmissionClosedMetadataAndDiagnosticComposition(t *testing.T) {
 	if _, err := (metadataStatus{dir: dir}).Operation(t.Context(), strings.Repeat("b", 32), 0); !errors.Is(err, admission.ErrClosed) {
 		t.Fatal(err)
 	}
-	if _, err := (nativeBackupStatusReader{stateDir: dir}).BackupStatus(t.Context(), dispatch.NativeBackupStatusArgs{App: "example", Database: "main"}); !errors.Is(err, admission.ErrClosed) {
-		t.Fatal(err)
-	}
 	diagnostic, _ := diagnosticReaders(dir, nil)
 	reader := diagnostic.(diagnose.Reader)
 	if _, err := reader.Store.AppNames(t.Context()); !errors.Is(err, admission.ErrClosed) {
@@ -464,35 +460,4 @@ func gateExecSelector(t *testing.T, directory *admission.Directory) admission.Ex
 		t.Fatal(err)
 	}
 	return selector
-}
-
-func TestAdmissionEngineSupervisorReleasesAfterProof(t *testing.T) {
-	directory := gateDirectory(t)
-	runtime, binding := engineRefusalFixture(t)
-	if err := runtime.state.Close(); err != nil {
-		t.Fatal(err)
-	}
-	state, err := openState(t.Context(), runtime.stateRoot, stateReadOnly, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime.state, runtime.closeState = state.Store, state.Close
-	assertGateLock(t, "lock", true)
-	if err := runtime.releaseStartupState(t.Context(), binding); err != nil {
-		t.Fatal(err)
-	}
-	if runtime.state != nil {
-		t.Fatal("supervisor retained SQLite")
-	}
-	drain := gateDrain(t, directory)
-	runtime.recordEngineRefusal(t.Context(), binding, engineRefusal(engineRefusalNativeExit, errors.New("fixture")))
-	if _, err := os.Stat(refusalFile(runtime.stateRoot, binding)); err != nil {
-		t.Fatal("lost post-start refusal receipt", err)
-	}
-	if err := runtime.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := drain.Close(); err != nil {
-		t.Fatal(err)
-	}
 }

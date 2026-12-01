@@ -7,7 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ShaulLavo/brine/internal/nativematerial"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/strictjson"
 	"github.com/ShaulLavo/brine/internal/target"
@@ -89,7 +88,6 @@ type Release struct {
 	Units           []target.Unit        `json:"units"`
 	CaddyFile       target.CaddyFile     `json:"caddy_file"`
 	CaddyGeneration uint64               `json:"caddy_generation"`
-	Managed         *ManagedRelease      `json:"managed,omitempty"`
 }
 
 const MaxEventBytes = 4096
@@ -139,11 +137,6 @@ func ValidateEvent(e Event) error {
 	}
 	outcome := func(s string) bool { return slices.Contains([]string{"intent", "completed", "unknown"}, s) }
 	switch e.Kind {
-	case "cdn":
-		var p CDNPayload
-		if decode(&p, "plan_id", "effect", "stage", "evidence") != nil || !planID.MatchString(p.PlanID) || p.Effect != "" && !planID.MatchString(p.Effect) || p.Evidence != "" && !planID.MatchString(p.Evidence) || !slices.Contains([]string{"admitted", "issued", "accepted", "indeterminate", "confirmed", "rejected", "qualified", "superseded"}, p.Stage) {
-			return ErrInvalidEvent
-		}
 	case "plan_drift":
 		fields, err := strictjson.Object(e.Payload, "paths", "changed", "truncated")
 		if err != nil {
@@ -161,10 +154,6 @@ func ValidateEvent(e Event) error {
 		if decode(&p, "operation_id") != nil || !operationID.MatchString(p.OperationID) {
 			return ErrInvalidEvent
 		}
-	case "native_material":
-		if _, err := nativematerial.DecodeReceipt(e.Payload); err != nil {
-			return ErrInvalidEvent
-		}
 	case "secret_version":
 		var p SecretVersionPayload
 		if decode(&p, "name", "outcome") != nil || !ValidSecretVersionName(p.Name) || !outcome(p.Outcome) {
@@ -176,7 +165,7 @@ func ValidateEvent(e Event) error {
 		}
 	case "step":
 		var p StepPayload
-		if decode(&p, "step", "outcome") != nil && decode(&p, "step", "outcome", "code") != nil || !slices.Contains([]string{"prepare_udp", "check_udp", "check_udp_retired", "revert_udp", "rollback_udp_check", "rollback_udp", "preflight", "pull_image", "verify_image", "ensure_secrets", "prepare_data", "prepare_managed_engine", "managed_desired", "managed_restore_desired", "frontend_remove", "frontend_remove_reload", "managed_restore_removed_frontend", "managed_pause", "managed_resume", "managed_withdraw", "managed_frontend_stop", "managed_frontend_start", "managed_frontend_check", "managed_engine_stop", "managed_engine_start", "managed_engine_check", "managed_route_receipt", "engine_stage", "engine_install", "engine_reload", "engine_start", "engine_check", "frontend_pull", "frontend_verify", "frontend_secrets", "frontend_stage", "frontend_stop", "frontend_install", "frontend_reload", "frontend_bind", "managed_frontend_restore_permit", "frontend_start", "frontend_check", "managed_route", "managed_route_check", "managed_recovery_frontend_start", "managed_commit", "stage_unit", "quiesce_old", "install_unit", "reload_units", "stop_unit", "withdraw_route", "remove_unit", "retire_app", "start_unit", "check_direct", "publish_route", "check_routed", "commit", "rollback_quiesce", "rollback_unit", "rollback_reload", "rollback_route", "check_compatibility", "rollback_start", "rollback_check"}, p.Step) || !slices.Contains([]string{"intent", "completed", "failed", "unknown"}, p.Outcome) {
+		if decode(&p, "step", "outcome") != nil && decode(&p, "step", "outcome", "code") != nil || !slices.Contains([]string{"prepare_udp", "check_udp", "check_udp_retired", "revert_udp", "rollback_udp_check", "rollback_udp", "preflight", "pull_image", "verify_image", "ensure_secrets", "prepare_data", "stage_unit", "quiesce_old", "install_unit", "reload_units", "stop_unit", "withdraw_route", "remove_unit", "retire_app", "start_unit", "check_direct", "publish_route", "check_routed", "commit", "rollback_quiesce", "rollback_unit", "rollback_reload", "rollback_route", "check_compatibility", "rollback_start", "rollback_check"}, p.Step) || !slices.Contains([]string{"intent", "completed", "failed", "unknown"}, p.Outcome) {
 			return ErrInvalidEvent
 		}
 		if p.Code != "" {

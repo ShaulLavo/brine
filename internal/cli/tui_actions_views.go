@@ -101,10 +101,6 @@ func (m tuiModel) reviewLines() []string {
 
 func lifecycleReviewLines(p apps.ConfigPlan) []string {
 	lines := []string{fmt.Sprintf("Action: %s. Releases and app data stay unchanged.", p.Lifecycle)}
-	if p.ManagedLifecycle != nil {
-		v := p.ManagedLifecycle
-		lines = append(lines, fmt.Sprintf("Managed components: engine=%t frontend=%t ingress=%t.", v.Engine, v.Frontend, v.Ingress))
-	}
 	lines = append(lines, planview.DiffLines(p.Diff)...)
 	return append(lines, conflictLines(p.Conflicts)...)
 }

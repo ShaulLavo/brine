@@ -12,7 +12,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
 	"github.com/ShaulLavo/brine/internal/dispatch"
-	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/reconcile"
 	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/result"
@@ -37,7 +36,6 @@ func ExecuteWithRuntime(deps Dependencies, args []string, lifecycle RuntimeLifec
 			deps.HostOperationRunner = lazyOperationRunner{&runtime}
 		}
 		deps.HostReconciler = lazyReconciler{&runtime}
-		deps.HostNativeCapture = lazyNativeCapture{&runtime}.Capture
 		deps.HostArchives = lazyArchives{&runtime}
 		deps.HostArchiveMaintenance = lazyArchiveMaintenance{&runtime}
 		deps.HostArchiveCredentials = lazyArchiveCredentials{&runtime}
@@ -47,22 +45,6 @@ func ExecuteWithRuntime(deps Dependencies, args []string, lifecycle RuntimeLifec
 	}
 	if lifecycle.OpenWriterAttempt != nil {
 		deps.HostWriterAttempt = lazyWriterAttempt{&runtime}.WriterAttempt
-	}
-	if lifecycle.OpenEngineStartup != nil {
-		deps.HostEngineExec = lazyEngineStartup{&runtime}.EngineExec
-		deps.HostEngineStop = lazyEngineStartup{&runtime}.EngineStop
-	}
-	if lifecycle.OpenManagedFrontendPermit != nil {
-		deps.HostManagedFrontendPermit = lazyManagedFrontend{&runtime}.Permit
-	}
-	foregroundCompleted := false
-	if deps.HostEngineExec != nil {
-		execute := deps.HostEngineExec
-		deps.HostEngineExec = func(ctx context.Context, binding string) error {
-			err := execute(ctx, binding)
-			foregroundCompleted = err == nil
-			return err
-		}
 	}
 	// Forced-command requests cannot select presentation or options through argv.
 	if HostServeRequested(args) {
@@ -99,7 +81,7 @@ func ExecuteWithRuntime(deps Dependencies, args []string, lifecycle RuntimeLifec
 			err = result.New(result.InvalidUsage, err)
 		}
 	}
-	if err == nil && deps.Context.Err() != nil && !foregroundCompleted {
+	if err == nil && deps.Context.Err() != nil {
 		err = deps.Context.Err()
 	}
 	// Local recovery emits an envelope even without a presentation flag.
@@ -173,28 +155,22 @@ func validEnvelopeStream(data []byte, command string) bool {
 }
 
 type RuntimeServices struct {
-	NativeCapture         func(context.Context, string) (jobs.Accepted, error)
-	Archives              archive.Service
-	ArchiveMaintenance    archive.MaintenanceService
-	ArchiveCredentials    backupcredentials.ArchiveService
-	Permits               replication.LaunchReader
-	WriterAttempt         func(context.Context, string) error
-	EngineExec            func(context.Context, string) error
-	EngineStop            func(context.Context, string) error
-	ManagedFrontendPermit func(context.Context, string, string) error
-	Runner                OperationRunner
-	Reconciler            dispatch.ReconcileOperations
-	Close                 func() error
+	Archives           archive.Service
+	ArchiveMaintenance archive.MaintenanceService
+	ArchiveCredentials backupcredentials.ArchiveService
+	Permits            replication.LaunchReader
+	WriterAttempt      func(context.Context, string) error
+	Runner             OperationRunner
+	Reconciler         dispatch.ReconcileOperations
+	Close              func() error
 }
 type RuntimeLifecycle struct {
-	ControlMigrate            func(context.Context, admission.Exemption) error
-	UDPGrantHeld              func(context.Context, string) (bool, error)
-	OpenPermits               func(context.Context) (RuntimeServices, error)
-	OpenWriterAttempt         func(context.Context) (RuntimeServices, error)
-	OpenEngineStartup         func(context.Context) (RuntimeServices, error)
-	OpenManagedFrontendPermit func(context.Context) (RuntimeServices, error)
-	Open                      func(context.Context, bool) (RuntimeServices, error)
-	Close                     func() error
+	ControlMigrate    func(context.Context, admission.Exemption) error
+	UDPGrantHeld      func(context.Context, string) (bool, error)
+	OpenPermits       func(context.Context) (RuntimeServices, error)
+	OpenWriterAttempt func(context.Context) (RuntimeServices, error)
+	Open              func(context.Context, bool) (RuntimeServices, error)
+	Close             func() error
 }
 
 type invocationRuntime struct {
@@ -286,28 +262,6 @@ func (a lazyWriterAttempt) WriterAttempt(ctx context.Context, id string) error {
 }
 
 type lazyHostPermits struct{ runtime *invocationRuntime }
-
-type lazyEngineStartup struct{ runtime *invocationRuntime }
-
-func (e lazyEngineStartup) EngineExec(ctx context.Context, binding string) error {
-	if err := e.runtime.initializeStartup(ctx, e.runtime.lifecycle.OpenEngineStartup); err != nil {
-		return err
-	}
-	if e.runtime.services.EngineExec == nil {
-		return replication.ErrPermit
-	}
-	return e.runtime.services.EngineExec(ctx, binding)
-}
-
-func (e lazyEngineStartup) EngineStop(ctx context.Context, binding string) error {
-	if err := e.runtime.initializeStartup(ctx, e.runtime.lifecycle.OpenEngineStartup); err != nil {
-		return err
-	}
-	if e.runtime.services.EngineStop == nil {
-		return replication.ErrPermit
-	}
-	return e.runtime.services.EngineStop(ctx, binding)
-}
 
 func (p lazyHostPermits) reader(ctx context.Context) (replication.LaunchReader, error) {
 	if err := p.runtime.initializeStartup(ctx, p.runtime.lifecycle.OpenPermits); err != nil {

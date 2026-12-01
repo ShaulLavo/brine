@@ -67,7 +67,7 @@ func newPublicArchiveMaintainCmd(deps Dependencies, modes *machineModes) *cobra.
 	return root
 }
 func newPublicArchiveMaintenanceApplyCmd(deps Dependencies, modes *machineModes, resolve bool) *cobra.Command {
-	var flags nativeTaskFlags
+	var flags taskFlags
 	var planID string
 	use, short := "apply ARCHIVE_ID --plan ID --target NAME", "Apply one exact reviewed maintenance plan in a detached operation"
 	kind := ops.ArchiveMaintenanceApply

@@ -63,7 +63,7 @@ func (h *host) verifyEnrollment(ctx context.Context, req HostRequest) error {
 	for _, asset := range []struct {
 		name  string
 		check func(context.Context) (bool, error)
-	}{{"litestream", h.checkLitestream}, {"restic", h.checkRestic}, {"native-reader", h.checkNativeReader}, {"workspace-observer", h.checkWorkspaceObserver}} {
+	}{{"litestream", h.checkLitestream}} {
 		ok, err := asset.check(ctx)
 		if err != nil || !ok {
 			return errors.Join(err, fmt.Errorf("enrollment asset verification refused: %s", asset.name))

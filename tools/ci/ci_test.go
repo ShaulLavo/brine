@@ -339,24 +339,6 @@ func TestPureHelperWorkflow(t *testing.T) {
 	}
 }
 
-func TestWorkerSemanticRuntime(t *testing.T) {
-	data, err := os.ReadFile("../../.github/workflows/ci.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var workflow struct{ Jobs map[string]job }
-	if err := yaml.Unmarshal(data, &workflow); err != nil {
-		t.Fatal(err)
-	}
-	steps := workflow.Jobs["test"].Steps
-	setup := step{Uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", With: map[string]string{"node-version": "26.12.1", "package-manager-cache": "false"}}
-	setupIndex := workflowStepIndex(t, steps, step{Uses: setup.Uses})
-	normalIndex := workflowStepIndex(t, steps, step{Run: "./scripts/check.sh test-normal"})
-	if setupIndex >= normalIndex || !reflect.DeepEqual(steps[setupIndex], setup) {
-		t.Fatal("normal tests must explicitly set up pinned Node before running Worker semantics")
-	}
-}
-
 func workflowStepIndex(t *testing.T, steps []step, wanted step) int {
 	t.Helper()
 	found := -1

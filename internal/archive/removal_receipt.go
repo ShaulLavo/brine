@@ -20,7 +20,7 @@ type RemovalReceipt struct {
 }
 
 func (r RemovalReceipt) Valid() bool {
-	if r.Format != "brine-sqlite-archive-receipt-v1" || !nativeArchiveOperationID.MatchString(r.OperationID) || !nativeArchiveOperationID.MatchString(r.AttemptOperationID) || !digest.MatchString(r.PlanID) || !data.ValidID(string(r.ArchiveID)) || !data.ValidCatalogHash(r.CompletionSHA256) || r.ManifestSHA256 != "" && !data.ValidCatalogHash(r.ManifestSHA256) {
+	if r.Format != "brine-sqlite-archive-receipt-v1" || !archiveOperationID.MatchString(r.OperationID) || !archiveOperationID.MatchString(r.AttemptOperationID) || !digest.MatchString(r.PlanID) || !data.ValidID(string(r.ArchiveID)) || !data.ValidCatalogHash(r.CompletionSHA256) || r.ManifestSHA256 != "" && !data.ValidCatalogHash(r.ManifestSHA256) {
 		return false
 	}
 	if r.Outcome == "retired" {

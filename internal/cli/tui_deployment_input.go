@@ -27,7 +27,7 @@ func readTUIDeploymentInput(ctx context.Context, path string) (tuiDeploymentInpu
 	if err != nil {
 		return tuiDeploymentInput{}, result.New(result.InvalidUsage, err)
 	}
-	if len(app.Databases) != 0 || app.SpacetimeDB != nil || app.UDP != nil {
+	if len(app.Databases) != 0 || app.UDP != nil {
 		return tuiDeploymentInput{}, result.New(result.InvalidUsage, nil)
 	}
 	request, err := dispatch.NewPlanArgs(string(raw), app)

@@ -6,7 +6,7 @@ These are the design decisions Brine follows. If a decision proves wrong on real
 
 The `brine` binary is installed on each enrolled host and runs as a dedicated, unprivileged **runner user** (rootless Podman, systemd user services, lingering enabled). All durable state lives there: the control SQLite database (plans, releases, operations, events, the host mutation lock) sits in the runner's state directory, separate from app databases.
 
-The client (`brine` on a laptop or in an agent sandbox) holds target configuration: SSH destination and pinned host key. D14 also permits private CDN provider profiles and local credential sources. Plans, releases and operation state remain authoritative on the host, so a human and an agent on different machines see the same plan IDs and operations.
+The client (`brine` on a laptop or in an agent sandbox) holds target configuration: SSH destination and pinned host key. Plans, releases and operation state remain authoritative on the host, so a human and an agent on different machines see the same plan IDs and operations.
 
 - **Transport:** the client runs the system OpenSSH binary with typed arguments, so `~/.ssh/config`, the SSH agent, `known_hosts` and Tailscale addressing work unchanged. No shell strings are built.
 - **Restricted dispatcher:** the runner's deploy key is installed with `restrict,command="/usr/local/bin/brine host serve"` (an absolute, operator-owned path) in `authorized_keys`. `brine host serve` ignores `SSH_ORIGINAL_COMMAND` for dispatch. It reads one bounded, versioned JSON request from stdin, checks it against an allowlist of operations and the operator policy, and writes one JSON response (or a JSONL event stream). That key cannot open a shell, forward ports or run Podman, systemd or Caddy directly. The binary, the policy file and `authorized_keys` are owned by root or the operator, and D7 says how they stay that way. This is the authorization boundary.
@@ -14,13 +14,6 @@ The client (`brine` on a laptop or in an agent sandbox) holds target configurati
 - **App services** are Quadlet units with `[Install] WantedBy=default.target`, so the runner's user manager starts them at boot through lingering. Generated Quadlet services can't be `systemctl enable`d like ordinary units.
 - **Enrollment and upgrades** use the operator's own admin SSH access, not the deploy key. `brine enroll` runs a read-only inventory, shows the complete list of changes, and applies only that list after the operator confirms. The list is fixed: the runner user and lingering, Brine's directories, the binary, the restricted deploy key, the Caddy polkit rule and import line (D4), and, if missing, the Debian `podman` and `caddy` packages. It never removes software.
 - **Offline plans** (`plan --offline`) run locally against a snapshot file and produce a plan file marked not applyable. They never enter the host's database.
-
-**CDN.** D14 provider calls run in the operator process.
-The host records their canonical plan, each native write claim, results,
-observations and qualification. A disconnected client leaves durable pending
-work. The host reconciler never starts a deployment unit to replay a CDN write.
-The host lock covers local transactions, while app and hostname reservations
-remain held across unsettled provider work. Unrelated apps can continue.
 
 ## D2. Reference OS: Debian 13 (trixie)
 
@@ -72,13 +65,6 @@ Limits: Podman's default `file` driver stores values unencrypted with owner-only
 
 Other credentials follow the same rule. Registry pulls use the runner's Podman auth file (mode 0600). Litestream's S3-compatible storage credentials live in a runner-owned 0600 file loaded by the Litestream user unit, scoped per destination. Brine never mounts credential directories, the Podman socket or other runtime sockets into app containers.
 
-**CDN.** Provider management credentials stay in the
-operator process. Private profiles select an explicit environment variable or
-an existing 0600 token file. Profile fingerprints bind provider scope, excluding
-the local credential source and value. Credential rotation therefore needs no
-CDN scope change. The host runner, app, browser, plans and logs receive no provider
-credential values. Brine neither mints credentials nor broadens their scopes.
-
 ## D6. Host ports for apps
 
 Containers publish only on `127.0.0.1`. Brine allocates each app a host port from a range set in target policy (default `20000-20999`), records it in the control database and keeps it stable across releases so a rollback doesn't need a route change. Inventory reports ports already in use, and allocation skips them.
@@ -118,10 +104,7 @@ The dispatcher's allowlist (D1) grows to cover:
 
 - **App lifecycle:** deploy, update config (environment, resources, domains, health), set and rotate secrets, restart, stop and start, roll back, remove.
 - **Diagnostics,** all read-only: status, logs, health, operation history and diffs, inventory, Caddy routing state, disk and memory use, and a `diagnose` report that gathers these for one app or the host.
-- **Backups:** status and test restores; live restores as a planned operation, gated by policy like purge.
-- **CDN adjuncts:** plan, admit, resume and inspect D14 attachments through closed
-  edge and exact-hostname traffic actions. The operator executes each provider
-  write only after the host acknowledges its durable claim.
+- **Backups:** SQLite backup status, isolated restore tests and fenced preparation.
 - **Host operations:** updating the packages Brine manages (Podman, passt, Caddy, Litestream), restarting Caddy, cleaning Brine-owned leftovers such as old images, generations and releases, and rebooting. These are implemented last, with the guarantees below.
 
 Rules for every mutating operation:
@@ -142,7 +125,9 @@ rechecks every retained source at commit, preserves live ownership and releases
 only the mapped fences. Task receipt and archive settlement commit atomically.
 No physical retention acceptance follows from this local implementation.
 
-**Live restore** replaces an app's database from a chosen backup. It is a planned operation with one operator-owned policy flag `allow_live_restore`, default false. It needs a fresh restore point of the current data first, quiesced writers and replicator, an integrity check of the restored copy before swap-in, and recovery after interruption. The same personal requester reviews and applies the operation. There is no engine-specific restore grant or separate agent role. Until its backend ships, live restore stays the operator runbook.
+**Live restore** is an operator procedure. It starts with a fresh recovery point
+for the current data and an integrity check of the isolated restored copy.
+Writers and replication must be quiescent before the data swap.
 
 **Host operations** run through a small root-owned helper. The runner has no root shell or sudo. Typed arguments alone don't make the helper safe: it would be a confused deputy if it trusted runner-writable state. So:
 
@@ -176,8 +161,7 @@ idempotent operations. The root helper serializes writers, records intent before
 atomic replacement and reconciles lost replies from actual file hashes. Unsettled
 operations fence another change. Rollback is a fresh inverse plan against current
 policy, not enrollment undo. This workflow changes registry prefixes and exact
-domain entries. D14 adds exact typed CDN binding grants and revocations through
-the same reviewed admin path. Exact per-app logical secret-reference grants and
+domain entries. Exact per-app logical secret-reference grants and
 revocations also use this path, with a separate typed app/reference pair. The
 command never receives secret values, and `secret set` cannot grant authority.
 Resource, disk, port and database authority remain outside its editable action
@@ -378,132 +362,14 @@ D8 still governs rollback. App rollback changes code, not schema or data. Planni
 
 Persistent declarations, observed schema compatibility gates and reviewed empty initialization are implemented. General migration execution remains disabled until its artifact, backup and restore gates ship. Persistent path allowlists are still not schema or recovery evidence.
 
-## D13. SpacetimeDB is a managed data engine alongside SQLite
+## D13. Brine manages SQLite backups
 
-**Managed commands are implemented; physical acceptance is incomplete.** The motivating use is a browser-served Bevy/Wasm game with a Rust server and potentially SpacetimeDB on enrolled Linux servers. This document does not ship another engine or authorize a production-host change.
+Brine deploys pinned OCI applications through Podman and Quadlet. Its managed
+database path uses SQLite and Litestream, as described in D11. Operators who
+run SpacetimeDB separately own its volumes, backup and recovery tooling.
 
-### Scope and engine boundary
+## D14. The operator manages CDN and DNS
 
-Keep SQLite/Litestream and add standalone SpacetimeDB as a first-class engine. Brine manages an engine service, not just an arbitrary container with a persistent mount. A game can have static browser assets, an optional separate Rust application container, and a managed SpacetimeDB service running its Rust-compiled Wasm module. SpacetimeDB itself can run game server logic; a second Rust server is not required. No managed-cloud SpacetimeDB API or cloud provisioning enters Brine.
-
-First extract a typed engine boundary from the existing SQLite implementation. Share incarnation/database/binding/epoch identities, secure allocation, destination reservation, externally supplied scoped S3 credentials, retention evidence, immutable restore receipts, durable fences, startup permits, journal/reconciliation, and archive/purge authority. Keep engine-specific declarations and restore sources as tagged variants. An unknown engine or mismatched evidence refuses, never falls back to SQLite. Change current callers together; no version-skew compatibility layer. SQLite's file/WAL observer, schema catalog serialization, Litestream unit, LTX barrier and SQLite snapshot verifier remain SQLite-only. SpacetimeDB owns its service configuration, native snapshot/log capture, module/schema observer, archive verifier and staged publish adapter. Do not emulate a continuous Litestream replicator for an engine that has none.
-
-The initial SpacetimeDB allocation is **one standalone server and one logical module database per app-owned engine binding**. All persistent server state shares that binding's fence and archive. Sharing a server between unrelated apps would couple their control DB, module authority and recovery; it is not in this delivery. Production admission also checks the license limit below. The server is a writer, including scheduled reducers and remote clients. Its startup permit is independent of the application permit. Stopping the browser/Rust app alone cannot quiesce it. Every engine start, boot, restart, credential activation and reconcile path checks committed identities and durable fences. A fenced private verification server is an operation-scoped staging exception, never permission to start the live server.
-
-Use rootless Podman/Quadlet with runner-owned 0700 directories, explicitly mapped container UID/GID, bounded resources and digest-pinned images. Do not mount S3 credentials, owner publish tokens or JWT signing keys into browser assets or unrelated app containers. The signing key is mounted read-only into its engine only. Backup status distinguishes scheduled native snapshot/log archives from SQLite streaming replication. Report the last verified point, capture/upload/test times, maintenance duration, missed cadence and credential age/expiry. Process health never means backup readiness.
-
-### Pinned upstream findings
-
-Research checked on **2026-10-10**. Moving docs describe current behavior, while these source links fix the examined implementation to **v2.11.0**, released **2026-10-07**.
-
-- [The stable release](https://github.com/clockworklabs/SpacetimeDB/releases/tag/v2.11.0) supplies Linux x86_64 and aarch64 archives. [Docker Hub's v2.11.0 record](https://hub.docker.com/v2/repositories/clockworklabs/spacetime/tags/v2.11.0) reports index `sha256:088aeefda7397bc265876e27fa254cbff64b8563dcc8d28db98423176c64af63`, amd64 `sha256:9fb3048daa9fa68ddfe6418ee680e0171761770caca6e0dff7595cda9366f462`, and arm64 `sha256:c4a7048f9ff3981980b97f0119c6221ac51c0a7b78e2d4447f0ee1ee22bae6fa`. Use `docker.io/clockworklabs/spacetime@sha256:088aeefda7397bc265876e27fa254cbff64b8563dcc8d28db98423176c64af63` only after independently checking the registry manifest and platform digests. These are observed registry metadata, not a pulled-image or Pi execution claim. The reported compressed platform images are about 952 MB and 907 MB. The [official Dockerfile](https://github.com/clockworklabs/SpacetimeDB/blob/v2.11.0/Dockerfile) also provides a pinned-source build path, builds standalone and CLI with Cargo, handles amd64/arm64, and uses an unprivileged `spacetime` user. Do not call the upstream image small.
-- [Self-hosting](https://spacetimedb.com/docs/how-to/deploy/self-hosting/) starts `spacetime start`, normally on TCP 3000 behind a reverse proxy. Brine uses its own Quadlet/Caddy integration instead of executing the guide's root install commands. HTTP and WebSocket subscriptions share this TCP endpoint; ordinary HTTPS/WSS is sufficient. QUIC (D10) is not a prerequisite. The default server allows database publishing unless ingress restricts it. Caddy must allow only the approved database's required client routes and deny management/publish/SQL routes by default. Publish uses a private runner-side endpoint. Do not expose the optional PostgreSQL wire listener.
-- The [versioned path documentation](https://github.com/clockworklabs/SpacetimeDB/blob/v2.11.0/crates/paths/src/lib.rs) explicitly says its hierarchy is not stable across versions. It includes `control-db` using Sled, `program-bytes`, `metadata.toml`, configuration, and `replicas/<id>/clog` plus `snapshots`. The [snapshot crate](https://github.com/clockworklabs/SpacetimeDB/blob/v2.11.0/crates/snapshot/src/lib.rs) captures committed state at a transaction offset and accelerates restart by replaying the commitlog suffix. This is not evidence of an atomic, exportable whole-server online backup.
-- The [FAQ](https://spacetimedb.com/docs/intro/faq/) describes in-memory data with durable commitlog replay. It promises managed replication/backups for Maincloud, not a standalone S3 backup service. The [local durability actor](https://github.com/clockworklabs/SpacetimeDB/blob/v2.11.0/crates/durability/src/imp/local.rs) commits queued transactions and flushes/syncs batches. The [durability interface](https://github.com/clockworklabs/SpacetimeDB/blob/v2.11.0/crates/durability/src/lib.rs) exposes durable offsets and queue-draining shutdown internally. The [subscription route](https://github.com/clockworklabs/SpacetimeDB/blob/v2.11.0/crates/client-api/src/routes/subscribe.rs) supports confirmed reads that wait for a durable transaction offset, defaulting on for WS v2/v3. Require explicit confirmed reads for fixture recovery markers rather than infer durability from any acknowledgement. The [database route](https://github.com/clockworklabs/SpacetimeDB/blob/v2.11.0/crates/client-api/src/routes/database.rs) also waits for durability on module updates and exposes schema metadata. These are useful local durability checks, not a backup barrier across module state, snapshots and control DB. Brine claims neither HA nor synchronous off-host durability.
-- [Startup source](https://github.com/clockworklabs/SpacetimeDB/blob/v2.11.0/crates/standalone/src/subcommands/start.rs) installs an HTTP graceful-shutdown handler for `tokio::signal::ctrl_c`, which means SIGINT on Linux. It does not establish a SIGTERM handler or an externally observable whole-engine fsync completion contract. Configure SIGINT for the container stop path, a bounded stop budget, and inspect the actual process exit. Timeout, forced kill, OOM or uncertain exit is not clean quiescence. The internal queue-drain API alone does not prove that the standalone shutdown path drains every database. Tests must cover acknowledged writes and replay rather than infer that guarantee.
-- [`/health`](https://github.com/clockworklabs/SpacetimeDB/blob/v2.11.0/crates/client-api/src/routes/health.rs) returns version, nodes and schedulability after consulting the control DB. It does not check module schema, committed markers, client subscriptions or backup durability. Readiness additionally checks the expected database identity, published module/schema and fixed read-only invariants. All data lives in RAM; no authoritative minimum RAM/CPU figure was found. The pinned startup flags describe a default page-pool maximum of 8 GiB, not a minimum or a measured resident-memory requirement. Configure that bound explicitly for the fixture. Measure fixture memory, replay time and disk growth on both architectures; size for dataset, runtime overhead and staging restore, not an invented minimum.
-- [Self-hosted key rotation](https://spacetimedb.com/docs/how-to/self-hosted-key-rotation/) uses persisted ES256 keys and a persisted CLI token. Database ownership belongs to the original publisher identity, not whoever can reach the port. Key rotation requires restart and invalidates old locally signed tokens; changing the token subject changes ownership. Brine accepts operator-provided owner credentials and signing material through private bounded delivery, records references only, and never silently creates a new owner or re-signs tokens. Module authorization still checks caller identity. Prefer operator-configured OIDC for game users. Development identity issuance is not a production auth policy, and an owner token is not a narrowly scoped generic admin token.
-
-### Backup and restore choice
-
-**Routine backups use online native snapshots and commitlog archival with existing encrypted backup tooling.** A bounded arm64 v2.11.0 pilot captured while the source kept writing, uploaded through restic 0.19.1 to scoped R2 storage, downloaded and replayed four private copies. Three completed-log captures omitted an observed tail. The fourth included a bounded active-head copy and recovered all 1,311 rows observed before capture. Fixed database/module/control metadata and signing material were recovered. This establishes feasibility, not general zero loss or an atomic whole-server live copy. See the scrubbed pilot evidence.
-
-Select a completed native snapshot, its required completed log suffix and a bounded active-head copy under the pinned engine's proven rules. Stage a private immutable capture and authenticate its member hashes, byte bounds, database/module/schema identity, epoch and protected recovery dependencies. Routine capture does not stop writers, close ingress or require LVM, ZFS or Btrfs snapshots. Tests must prove snapshot completeness and durable offsets, partial active-head records, concurrent rotation/compaction and metadata consistency before admission. Completed-segment archival does not provide a fixed wall-clock loss bound under sparse writes. A sealed segment path is not an immutable object: the engine may rewrite or compress it. Capture an owned file descriptor/content identity and prove replay of the captured bytes, rather than trusting its name.
-
-Coordinate module publication, database creation/deletion/renaming, signing-key/configuration changes and control metadata checkpoints separately from ordinary data archival. The pilot kept control-db and program bytes unchanged; it did not prove copying those files during mutations or Sled compaction. A changed or unverified metadata checkpoint invalidates the capture. Do not remove files using guessed internal-layout rules. Reject symlinks, device nodes, path traversal, foreign ownership, incomplete captures and unsupported archive features. Bound and fsync the staged bundle before completing capture.
-
-Use an existing authenticated encrypted backup tool such as the proven restic path for remote storage and signing-material protection, rather than building a custom S3 uploader or log shipper. Keep its operator-supplied recovery key outside the backup and independently recoverable. Never archive owner CLI tokens, plaintext private signing keys or the recovery key. An external immutable secret version needs an independently tested recovery procedure. Bind the exact tool/repository snapshot and verified member manifest to the reserved engine binding/epoch. Generic S3 settings and externally provisioned scoped credentials apply unchanged. No provider credential minting or administrative API is added. Interrupted uploads remain unverified and cannot yield a restore receipt.
-
-An admitted cadence has an explicit operator-approved capture interval, maximum capture duration, point freshness, remote-loss budget and isolated-test interval. Offer a **24-hour capture interval and seven-day verification-drill interval as displayed defaults**, not silent admission or a durability guarantee. A periodic point is not eligible for mutation merely because it is recent.
-
-Exact preparation for reviewed publish, live restore and retirement remains distinct. Journal a durable fence before closing ingress and stopping every writer, including the engine and scheduled reducers. Independently inspect processes, restart jobs and lifetime-lock holders. An unknown stop preserves the fence and `recovery_required`. Bind the exact quiesced source and metadata checkpoint to a fresh remotely verified point, preserve original data and retain the fence through the reviewed operation. Neither the routine online pilot nor a passing older drill establishes that exact coverage. Do not start a fenced live writer to obtain a publish endpoint.
-
-Restore downloads the exact recorded encrypted remote point into a new private directory, verifies every member and recovery-secret dependency, and starts the same pinned engine in a private disposable runtime. The verifier has no live mount, public route, source destination-write credentials or external egress. Startup replay and scheduled reducers can mutate this **disposable copy**. Verification must account for that, check module/database identity, canonical schema, explicitly confirmed committed sequence/marker/time and application invariants, then stop and remove only its runtime. Unsupported replay or invariant failures refuse a restore receipt. SQLite PRAGMAs and LTX TXIDs do not apply. Record capture boundaries, durable offsets when proven, tool/image/module versions, hashes, replay result and recovered evidence. Point-in-time selection initially chooses whole completed captures, not arbitrary commitlog offsets.
-
-The remote loss window is the interval since the last successfully uploaded and verified capture, plus any unproven local durability tail. Missed captures, failed uploads and failed verification enlarge it; the timer interval alone is not an RPO guarantee. Record known fixture commit times and otherwise report unknown. Never claim zero loss from `/health`, a reducer acknowledgement, a clean process exit or one successful active-head copy. Tests must establish what the pinned binary actually preserves. D8's 30-day archive retention, protected no-expiry evidence, original-bundle preservation, new epoch after live restore, and separate live-restore/purge policy grants remain mandatory. A restore never writes older data into the previous epoch.
-
-### Module publishing is a reviewed data operation
-
-Ordinary application deployment preserves the existing module and data. No startup publish, automatic module initialization or `--delete-data` is allowed. Bind a module's Wasm digest, engine image/version, canonical schema hash and application schema marker into immutable desired input. The engine-specific marker/observer must prove current schema independently; reusing SQLite's `brine_schema_marker` table or trusting a release's assertion alone is not sufficient. D12's compatibility and unknown-schema refusals apply to the app and engine permits.
-
-[Automatic migration documentation](https://spacetimedb.com/docs/databases/automatic-migrations/) admits new tables/indexes and some constraint changes. Appended defaulted columns can be allowed but client-breaking. Removing a nonempty table, changing existing columns, or adding uniqueness can require manual migration. `--delete-data`, including `on-conflict`, destroys data and is forbidden in routine operations. `--break-clients` does not authorize data deletion. Public/private changes affect access and require review even without data loss. Moving documentation and the [incremental migration guide](https://spacetimedb.com/docs/databases/incremental-migrations/) differ on column-addition examples; the pinned engine's preflight and acceptance tests decide, not a prose whitelist.
-
-The [v2.11.0 publish CLI](https://github.com/clockworklabs/SpacetimeDB/blob/v2.11.0/crates/cli/src/subcommands/publish.rs) calls `/v1/database/{name}/pre_publish`, receives an automatic/manual migration plan and token, and binds a token to publish. This is useful preflight evidence, not Brine's operator review receipt. Do not parse terminal prompts or pass unrestricted `--yes` as review. Publication uses bounded typed private requests or a demonstrated deterministic invocation and binds the exact reviewed plan/artifact/source state. Unknown token lifetime or stale-source behavior must refuse until tested.
-
-Initial create and every module update, even logic-only updates, use separate reviewed data plans with D12's one-identity reviewed-plan authority, exact restore coverage, source/destination schema, validation and designated compatible recovery releases. Start with publish on a restored **staging copy**, validate it, stop it and journal a same-filesystem bundle swap under the live fence. Preserve the original bundle and start a new backup epoch. This avoids needing to start a fenced live writer merely to publish. Review init/update reducers, scheduled reducers and external effects as part of the artifact; sandbox validation denies external egress. An unchanged schema does not prove unchanged data. A failed/unknown publish is reconciled by observed module digest and schema, never blindly retried. Breaking schema changes stay in a separately reviewed operator procedure. Do not implement old/new browser-client version negotiation to make updates work. Application rollback remains code-only and refuses incompatible schema.
-
-### License gate
-
-The [v2.11.0 license](https://github.com/clockworklabs/SpacetimeDB/blob/v2.11.0/LICENSE.txt) is BSL 1.1, not open source today. Its Additional Use Grant permits an application/service with **no more than one SpacetimeDB instance in production**, and excludes a commercial Database Service where third parties control schemas. Its stated change date is **2031-09-15**, with AGPLv3 and a linking exception as the change license. Record this actual tagged text, not the README's general four-year description.
-
-Hosting a game you wrote, with schemas you control, on one production instance fits that stated grant. It does not require publishing the game's source merely because it uses SpacetimeDB. Multiple production instances, HA or production sharding are not automatically licensed. Admission requires an operator license-use attestation covering the application/service across hosts, or recorded alternative license authority before permitting such a topology. Brine does not infer legal entitlement from a private hostname or a single enrolled host. Disposable fixture testing is not a second production instance. A staging restore must remain non-serving verification work, and license-use scope must cover it. This is an engineering reading of the pinned license, not legal advice.
-
-## D14. CDN attachments cache the enrolled app's origin
-
-Brine may manage a CDN attachment for an app on an enrolled
-host. Managed-platform application deployments remain outside Brine's scope.
-The exception covers typed CDN edge configuration and exact-hostname traffic
-changes that serve the existing origin. Cloudflare is the first provider.
-A local HTTP-origin fixture with two independent cache configurations proves
-the provider-neutral contract. It is not evidence for a second commercial vendor.
-
-The app keeps its full OCI origin and stable public asset URLs. Protected policy
-binds a reference, target, app, exact hostname, origin address and Host/TLS
-identity, immutable namespace, approved profile fingerprints and exact traffic
-authority. Binding references are unique. Alternate bindings may share one
-hostname only for the same target and app. Native `permissions plan` grants or
-revokes the exact typed binding through the existing root-admin channel.
-Enrollment gains no new permission or provider credential.
-
-CDN history is separate from app releases. Enable, switch, direct-origin disable
-and CDN rollback each create a new connected plan and revision. Ordinary deploy
-and app rollback keep CDN selection. An enabled attachment blocks app removal
-and loss of its public hostname until a reviewed disable settles. App removal
-retires a disabled attachment's incarnation, so a recreated app inherits nothing.
-The origin always serves the assets in its selected OCI. Components update
-together; no compatibility layer supports different running versions. No asset
-manifest, extracted asset store, object publication or pack copy is added.
-
-The enrolled host owns canonical plans, ordered step identities, resource IDs,
-ownership markers, native versions, before/desired fingerprints, claims, results,
-readback, reservations and committed revisions. Edge and traffic drivers are
-separate authorities. Provider-specific configuration and credential values stay
-in private operator profiles and adapters. No request supplies a generic URL,
-HTTP verb, executable payload or cloud resource graph.
-
-Each step seals fresh native state immediately before its first issue. A later
-step may depend on a confirmed earlier owned receipt. Issued actions never change.
-The host durably records one claim before acknowledging a permit, and each permit
-allows one native HTTP mutation. A lost permit or result acknowledgement never
-creates another writer. There is no lease expiry or automatic takeover.
-`NeedEffect`, `NeedObservation`, `Waiting` and `Finished` describe the next work.
-An acknowledgement needs independent exact readback. An unknown write needs real
-native completion evidence. A desired or absent GET alone cannot settle it.
-Cloudflare writes without such evidence can remain inspect-only.
-
-The host lock covers local transactions. An unsettled operation reserves its
-attachment, app and hostname across provider calls. Conflicting app operations
-refuse while unrelated apps continue. A new recovery plan may restore exact
-traffic after every issued write has a known outcome. Unknown cutover remains
-reserved and inspect-only. Even a zero-write plan requires fresh provider
-readback and public qualification before committing its revision.
-
-Before traffic activation, the operator verifies owned edge readiness and the
-healthy TLS origin. A DNS-only record with `workers_dev=false` is not proof of a
-public edge. After traffic acknowledgement and readback, enabled revision
-qualification requires two complete matching asset GETs and a later cache HIT.
-Direct-origin qualification requires matching origin bytes without edge cache
-markers. Both must pass before revision commit.
-The cache admits only declared public hash-named assets with a one-year immutable
-shared-cache policy. Browser Cache-Control and Pragma may be removed from the
-edge lookup only after all privacy and path checks. Requests with auth, cookies,
-Range or queries bypass caching. HTML, mutable indexes, redirects, errors and
-responses marked private/no-store, with Set-Cookie or with unsupported encodings
-also bypass caching.
-
-Operator HTTP proof and browser-network proof are distinct evidence methods.
-Live acceptance still requires an authorized provider run and a disposable
-browser issuing unchanged `fetch(..., {cache: "no-store"})` requests. Record the
-browser's emitted directives, complete-body hashes and a later HIT while bypassing
-any app-local object store. Enable, switch, eviction, disable and recovery need
-recorded evidence and cleanup. Local tests do not complete these live gates.
+Brine manages the enrolled host's Caddy origin configuration. The operator
+uses the CDN and DNS provider's tooling for edge configuration and traffic
+changes.

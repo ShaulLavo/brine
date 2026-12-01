@@ -78,13 +78,7 @@ jobs:
         with:
           role: test
       - run: bash scripts/test-ci.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26.12.1"
-          package-manager-cache: false
       - run: ./scripts/check.sh test-normal
-      - name: Check optional SpacetimeDB runtime probe
-        run: bash scripts/check-spacetime-runtime.sh
 
   race:
     needs: changes
