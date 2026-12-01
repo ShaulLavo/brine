@@ -55,7 +55,7 @@ func (r *initRegistryTransport) RoundTrip(request *http.Request) (*http.Response
 func initFixtureHash(raw []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(raw)) }
 
 func TestInitGeneratedSpecPlans(t *testing.T) {
-	state, err := store.OpenContext(t.Context(), t.TempDir())
+	state, err := store.OpenReadWrite(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

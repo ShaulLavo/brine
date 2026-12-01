@@ -1,46 +1,74 @@
 package store
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/strictjson"
 )
 
-func (s *Store) SaveRestoreTaskInput(ctx context.Context, requester string, input ops.RestoreTaskInput) (string, error) {
-	if s.readOnly || requester == "" || len(requester) > 256 || !input.Valid() {
-		return "", ErrInvalid
+func (s *Store) CreateRestoreTestOperation(ctx context.Context, requester, key string, input ops.RestoreTaskInput) (Operation, bool, error) {
+	if requester == "" || len(requester) > 256 || key == "" || len(key) > 256 || !input.Valid() {
+		return Operation{}, false, ErrInvalid
 	}
 	canonical, err := json.Marshal(input)
 	if err != nil || len(canonical) > 4096 {
-		return "", ErrInvalid
+		return Operation{}, false, ErrInvalid
 	}
-	digest := sha256.Sum256(append([]byte(requester+"\x00"), canonical...))
-	id := hex.EncodeToString(digest[:])
-	_, err = s.db.ExecContext(ctx, "INSERT INTO restore_task_inputs VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", id, requester, canonical)
-	return id, err
+	intent := ops.Intent{Kind: ops.RestoreTest, App: input.App, SecretRef: restoreTaskFingerprint(requester, canonical)}
+	var op Operation
+	var replay bool
+	err = s.withWrite(ctx, func(tx *sql.Tx) error {
+		var err error
+		op, replay, err = createOperationTx(ctx, tx, intent, requester, key, canonical)
+		return err
+	})
+	if err != nil {
+		return Operation{}, false, err
+	}
+	return op, replay, nil
 }
-func (s *Store) LoadRestoreTaskInput(ctx context.Context, id, requester string) (ops.RestoreTaskInput, error) {
-	var canonical []byte
-	if err := s.db.QueryRowContext(ctx, "SELECT canonical FROM restore_task_inputs WHERE id=? AND requester=?", id, requester).Scan(&canonical); err != nil {
+
+func restoreTaskFingerprint(requester string, input []byte) string {
+	return sqliteHash(append([]byte(requester+"\x00"), input...))
+}
+
+func (s *Store) LoadRestoreTaskInput(ctx context.Context, operationID, requester string) (ops.RestoreTaskInput, error) {
+	var raw []byte
+	var hash, reference string
+	err := s.db.QueryRowContext(ctx, `SELECT o.input,o.input_hash,o.secret_ref FROM operations o
+		JOIN apps a ON a.id=o.app_id AND a.name=o.app AND a.retired_at IS NULL
+		WHERE o.id=? AND o.requester=? AND o.kind=?`, operationID, requester, ops.RestoreTest).Scan(&raw, &hash, &reference)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ops.RestoreTaskInput{}, ErrNotFound
+	}
+	if err != nil {
 		return ops.RestoreTaskInput{}, err
 	}
-	if len(canonical) > 4096 {
-		return ops.RestoreTaskInput{}, ErrInvalid
+	if digest(raw) != hash {
+		return ops.RestoreTaskInput{}, &IntegrityError{}
 	}
-	if _, err := strictjson.Object(canonical, "app", "database", "txid", "point"); err != nil {
-		return ops.RestoreTaskInput{}, ErrInvalid
+	return decodeRestoreTaskInput(raw, requester, reference)
+}
+
+func decodeRestoreTaskInput(raw []byte, requester, reference string) (ops.RestoreTaskInput, error) {
+	var input ops.RestoreTaskInput
+	if len(raw) == 0 || len(raw) > 4096 || restoreTaskFingerprint(requester, raw) != reference {
+		return input, &IntegrityError{}
 	}
-	input, err := strictjson.Value[ops.RestoreTaskInput](canonical)
-	if err != nil || !input.Valid() {
-		return ops.RestoreTaskInput{}, ErrInvalid
+	if _, err := strictjson.Object(raw, "app", "database", "txid", "point"); err != nil {
+		return input, &IntegrityError{}
 	}
-	digest := sha256.Sum256(append([]byte(requester+"\x00"), canonical...))
-	if hex.EncodeToString(digest[:]) != id {
-		return ops.RestoreTaskInput{}, ErrInvalid
+	if json.Unmarshal(raw, &input) != nil || !input.Valid() {
+		return input, &IntegrityError{}
+	}
+	canonical, err := json.Marshal(input)
+	if err != nil || !bytes.Equal(canonical, raw) {
+		return input, &IntegrityError{}
 	}
 	return input, nil
 }

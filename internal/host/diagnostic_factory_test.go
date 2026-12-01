@@ -116,7 +116,7 @@ func diagnosticFiles(t *testing.T, dir string) map[string][]byte {
 
 func TestProductionFactoryDiagnosisDoesNotTakeMutationLock(t *testing.T) {
 	dir := t.TempDir()
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func seedProductionDiagnosticState(t *testing.T, kind, dir string) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

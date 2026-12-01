@@ -275,7 +275,7 @@ func newRemovalSources(t *testing.T, two bool) ([]*sqlitePrepRig, policy.Policy)
 	pol := removalPolicy(t, desired.Databases[0].PersistentRoot, desired.BackupRetention[0])
 	desired.PolicyHash = pol.Hash()
 	r := &sqlitePrepRig{t: t, root: shortReplicaStateRoot(t), proc: t.TempDir(), home: privateRemovalDirectory(t)}
-	state, err := store.OpenContext(t.Context(), r.root)
+	state, err := store.OpenReadWrite(t.Context(), r.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +474,7 @@ func newUnclaimedEmptyRemovalHostRig(t *testing.T, two bool) *removalHostRig {
 	t.Helper()
 	_, desired, facts := persistentHostFixture(t)
 	root := shortReplicaStateRoot(t)
-	state, err := store.OpenContext(t.Context(), root)
+	state, err := store.OpenReadWrite(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}

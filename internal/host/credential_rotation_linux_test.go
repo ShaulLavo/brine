@@ -38,7 +38,7 @@ func TestHostRotationReplacesOnlySelectedReplicaCredential(t *testing.T) {
 	ctx := context.Background()
 	_, desired, facts := persistentHostFixture(t)
 	root := shortReplicaStateRoot(t)
-	state, err := store.OpenContext(t.Context(), root)
+	state, err := store.OpenReadWrite(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}

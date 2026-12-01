@@ -28,7 +28,7 @@ func OpenWriterAttempt(ctx context.Context) (*WriterAttemptRuntime, error) {
 	if err != nil || identity.Username != "brine" || identity.HomeDir != "/home/brine" {
 		return nil, replication.ErrPermit
 	}
-	state, err := openState(ctx, filepath.Join(identity.HomeDir, ".local/state/brine"), stateMutating, nil)
+	state, err := openState(ctx, filepath.Join(identity.HomeDir, ".local/state/brine"), stateMutating)
 	if err != nil {
 		return nil, replication.ErrPermit
 	}

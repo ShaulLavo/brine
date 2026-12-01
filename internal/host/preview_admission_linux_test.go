@@ -20,7 +20,7 @@ func previewMissingAdmission(t *testing.T, name string) {
 	t.Helper()
 	gateDirectory(t)
 	dir := gateStateDir(t)
-	state, err := openState(t.Context(), dir, stateMutating, nil)
+	state, err := openState(t.Context(), dir, stateMutating)
 	if err != nil {
 		t.Fatal(err)
 	}

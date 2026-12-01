@@ -4,7 +4,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/spec"
@@ -155,47 +154,6 @@ func TestArchiveRetirementPreservesEvidenceAndRecreatesFreshIdentities(t *testin
 		}
 	}
 }
-func TestArchiveMigrationTwelvePreservesPreparedManifestAndFences(t *testing.T) {
-	s := openTest(t)
-	p, o, m := preparedStoredArchive(t, s)
-	ctx := context.Background()
-	dropEngineMigrationFixture(t, ctx, s)
-	for _, table := range []string{"data_archive_credential_receipts", "data_archive_credential_plans", "data_archive_retention_proofs", "data_archive_deletions", "data_archive_maintenance_plans", "data_archive_retirements", "data_archive_dispositions"} {
-		if _, err := s.db.ExecContext(ctx, "DROP TABLE "+table); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := s.db.ExecContext(ctx, "UPDATE schema_version SET version=12"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	actual, err := s.ReadArchiveManifest(ctx, p.ArchiveID)
-	if err != nil || !reflect.DeepEqual(actual, m) {
-		t.Fatal("migration replaced immutable manifest", err)
-	}
-	read, exists, err := s.ReadArchiveOperation(ctx, p.ID)
-	if err != nil || !exists || !reflect.DeepEqual(read, o) {
-		t.Fatal("migration lost operation/fence history", err)
-	}
-	var violations int
-	rows, err := s.db.QueryContext(ctx, "PRAGMA foreign_key_check")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		violations++
-	}
-	if err = rows.Close(); err != nil || violations != 0 {
-		t.Fatal("migration damaged references", violations, err)
-	}
-	raw, err := json.Marshal(actual)
-	if err != nil || len(raw) == 0 {
-		t.Fatal(err)
-	}
-}
-
 func publishedStoredArchive(t *testing.T, s *Store, domains ...spec.Domain) archive.Plan {
 	t.Helper()
 	ctx := context.Background()

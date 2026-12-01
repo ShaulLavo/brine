@@ -357,3 +357,10 @@ func (r *removalFixture) clearSourceBundle() {
 		database.bundle = sqliteprep.StoppedBundle{Location: database.location, DB: sqliteprep.Member{Presence: sqliteprep.Absent}, WAL: sqliteprep.Member{Presence: sqliteprep.Absent}, SHM: sqliteprep.Member{Presence: sqliteprep.Absent}, Journal: sqliteprep.Member{Presence: sqliteprep.Absent}}
 	}
 }
+
+func execRemovalFixture(t *testing.T, s *Store, statement string) {
+	t.Helper()
+	if _, err := s.db.ExecContext(t.Context(), statement); err != nil {
+		t.Fatal(statement, err)
+	}
+}

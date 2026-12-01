@@ -53,7 +53,7 @@ func TestUDPTestSchemaMatchesFreshInitialization(t *testing.T) {
 		t.Fatal("seed integrity", integrity, err)
 	}
 	freshDirectory := t.TempDir()
-	fresh, err := store.OpenContext(t.Context(), freshDirectory)
+	fresh, err := store.OpenReadWrite(t.Context(), freshDirectory)
 	if err != nil {
 		t.Fatal(err)
 	}

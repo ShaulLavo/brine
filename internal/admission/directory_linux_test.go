@@ -22,7 +22,7 @@ func fixture(t *testing.T) (*Directory, string) {
 	if err := os.Chmod(path, 0755); err != nil { // #nosec G302 -- Required admission metadata inside the private fixture root.
 		t.Fatal(err)
 	}
-	for _, name := range []string{"state.json", "lock", "stage.lock"} {
+	for _, name := range []string{"state.json", "lock"} {
 		writeFixture(t, path, name, []byte(`{"version":1,"open":true}`))
 	}
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -69,7 +69,7 @@ func assertOpen(t *testing.T, d *Directory, open bool) State {
 }
 
 func TestProtectedArtifacts(t *testing.T) {
-	for _, name := range []string{"state.json", "lock", "stage.lock"} {
+	for _, name := range []string{"state.json", "lock"} {
 		t.Run(name, func(t *testing.T) { testBadArtifact(t, name) })
 	}
 }
@@ -177,48 +177,6 @@ func TestProtectedDirectoryConstructor(t *testing.T) {
 	}
 }
 
-func TestDurableWriteFaults(t *testing.T) {
-	for _, fault := range []string{"file-sync", "rename", "directory-sync"} {
-		t.Run(fault, func(t *testing.T) { testWriteFault(t, fault) })
-	}
-}
-
-func testWriteFault(t *testing.T, fault string) {
-	d, path := fixture(t)
-	injected := errors.New("injected IO failure")
-	d.syncFile = func(f *os.File) error {
-		if fault == "file-sync" && f != d.dir || fault == "directory-sync" && f == d.dir {
-			return injected
-		}
-		return f.Sync()
-	}
-	if fault == "rename" {
-		d.rename = func(int, string, int, string) error { return injected }
-	}
-	r, err := d.CloseAdmission(context.Background(), pendingFixture())
-	if r != nil || !errors.Is(err, injected) {
-		t.Fatalf("%v %v", r, err)
-	}
-	assertOpen(t, d, fault != "directory-sync")
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 3 {
-		t.Fatalf("temporary leaked: %v", entries)
-	}
-}
-
-func TestWriterChecksOwnerAndTarget(t *testing.T) {
-	for _, fault := range []string{"wrong-writer", "symlink", "missing"} {
-		d, path := fixture(t)
-		changeWriterFault(t, d, path, fault)
-		if err := d.save(context.Background(), State{Version: 1, Open: true}); !errors.Is(err, ErrUnavailable) {
-			t.Fatal(err)
-		}
-	}
-}
-
 func TestChildDirectoryWalkRefusesSymlinksAndUnsafeParents(t *testing.T) {
 	d, path := fixture(t)
 	if err := os.Mkdir(filepath.Join(path, "child"), 0755); err != nil { // #nosec G301 -- Admission directories are intentionally public-readable; outer test root is private.
@@ -267,23 +225,8 @@ func fixtureOwner(t *testing.T, f *os.File) uint32 {
 	return st.Uid
 }
 
-func changeWriterFault(t *testing.T, d *Directory, path, fault string) {
-	t.Helper()
-	switch fault {
-	case "wrong-writer":
-		d.owner++
-	case "symlink":
-		mustRemove(t, filepath.Join(path, "state.json"))
-		if err := os.Symlink("lock", filepath.Join(path, "state.json")); err != nil {
-			t.Fatal(err)
-		}
-	case "missing":
-		mustRemove(t, filepath.Join(path, "state.json"))
-	}
-}
-
 func TestFileOwnerCheckIndependentlyOfDirectoryOwner(t *testing.T) {
-	for _, name := range []string{"state.json", "lock", "stage.lock"} {
+	for _, name := range []string{"state.json", "lock"} {
 		d, _ := fixture(t)
 		f, err := d.openFile(name)
 		if err != nil {

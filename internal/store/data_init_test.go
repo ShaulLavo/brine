@@ -184,47 +184,6 @@ func TestDataInitializationReceiptRemainsImmutableAndReopens(t *testing.T) {
 	}
 }
 
-func TestDataInitializationMigrationFromTaskSchemaSevenPreservesJobs(t *testing.T) {
-	dir := stateDir(t)
-	state, err := OpenContext(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	job, _, err := state.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: "example", SecretRef: "sha256:" + strings.Repeat("a", 64)}, "local-operator", "migration-fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Construct the released task-only v7 shape; initialization is the v8 addition.
-	dropArchiveMigrationFixture(t, ctx, state)
-	for _, statement := range []string{"DROP TABLE data_init_reviews", "DROP TABLE data_init_artifacts", "DROP TABLE plan_inputs", "DROP TABLE data_replica_revisions", "DROP TABLE data_init_events", "DROP TABLE data_init_operations", "DROP TABLE data_init_plans", "UPDATE schema_version SET version=7"} {
-		if _, err = state.db.ExecContext(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err = state.Close(); err != nil {
-		t.Fatal(err)
-	}
-	migrated, err := OpenContext(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := migrated.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
-	var version int
-	if err = migrated.db.QueryRowContext(ctx, "SELECT version FROM schema_version").Scan(&version); err != nil || version != SchemaVersion {
-		t.Fatal("missing init migration", version, err)
-	}
-	retained, err := migrated.GetOperation(ctx, job.ID)
-	if err != nil || retained.Requester != job.Requester || retained.SecretRef != job.SecretRef || retained.State != ops.Queued {
-		t.Fatal("v7 task changed during migration", err)
-	}
-	storeInitPlan(t, migrated)
-}
-
 func TestInitializationArtifactPublicationIsFencedAndDigestIdempotent(t *testing.T) {
 	s := openTest(t)
 	p, _ := storeInitPlan(t, s)

@@ -120,12 +120,8 @@ func reviewU4RunPoint(r *sqlitePrepRig, point, database string) ops.State {
 
 func reviewU4RunRestore(r *sqlitePrepRig, args dispatch.RestoreTestArgs) ops.State {
 	r.t.Helper()
-	ref, err := r.state.SaveRestoreTaskInput(context.Background(), sqlitePrepRequester, args)
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	service := jobs.Service{Store: r.state, Requester: sqlitePrepRequester, Launcher: credentialTestLauncher{}}
-	accepted, err := service.Submit(context.Background(), ops.Intent{Kind: ops.RestoreTest, App: "hello", SecretRef: ref}, r.key())
+	accepted, err := service.SubmitRestoreTest(context.Background(), args, r.key())
 	if err != nil {
 		r.t.Fatal(err)
 	}

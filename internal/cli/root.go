@@ -11,6 +11,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/transport"
 	"github.com/spf13/cobra"
 )
@@ -47,6 +48,9 @@ type Dependencies struct {
 	HostReadiness          dispatch.ReadinessReader
 	HostConfig             dispatch.ConfigurationOperations
 	HostSecrets            dispatch.SecretOperations
+	HostInitializeStore    func(context.Context, bool) error
+	HostInspectStore       func(context.Context) (*store.BootstrapProof, error)
+	HostUndoStore          func(context.Context, store.BootstrapProof) error
 	HostWriterAttempt      func(context.Context, string) error
 	HostBackupCredentials  dispatch.BackupCredentialOperations
 	HostArchives           ArchiveOperations

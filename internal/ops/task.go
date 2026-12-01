@@ -51,7 +51,7 @@ func DecodeTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
 			return nil, strictjson.ErrObject
 		}
 		var receipt datainit.Operation
-		if json.Unmarshal(raw, &receipt) != nil || !initializationReceiptID.MatchString(receipt.ID) || !initializationReceiptID.MatchString(string(receipt.Fence)) || receipt.PlanID != op.SecretRef || !initializationPlanID.MatchString(receipt.PlanID) || receipt.State != "succeeded" {
+		if json.Unmarshal(raw, &receipt) != nil || receipt.ID != op.ID || !initializationReceiptID.MatchString(string(receipt.Fence)) || receipt.PlanID != op.SecretRef || !initializationPlanID.MatchString(receipt.PlanID) || receipt.State != "succeeded" {
 			return nil, strictjson.ErrObject
 		}
 		return receipt, nil

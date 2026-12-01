@@ -44,7 +44,7 @@ func candidateSchema(ctx context.Context, tx *sql.Tx, s *Store, id data.AppIncar
 		return WriterSchema{}, ErrConflict
 	}
 	var app string
-	if err := tx.QueryRowContext(ctx, "SELECT app FROM data_active_incarnations WHERE incarnation_id=?", id).Scan(&app); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT name FROM apps WHERE id=? AND retired_at IS NULL", id).Scan(&app); err != nil {
 		return WriterSchema{}, err
 	}
 	if app != string(desired.Name) {
@@ -66,7 +66,7 @@ func candidateSchema(ctx context.Context, tx *sql.Tx, s *Store, id data.AppIncar
 		}
 	}
 	var count int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM data_databases WHERE incarnation_id=?", id).Scan(&count); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM databases WHERE app_id=?", id).Scan(&count); err != nil {
 		return WriterSchema{}, err
 	}
 	if count != len(desired.Databases) {
@@ -79,7 +79,7 @@ func candidateSchema(ctx context.Context, tx *sql.Tx, s *Store, id data.AppIncar
 		}
 		seen[declaration.Name] = true
 		var database data.DatabaseID
-		if err = tx.QueryRowContext(ctx, "SELECT id FROM data_databases WHERE incarnation_id=? AND name=?", id, declaration.Name).Scan(&database); err != nil {
+		if err = tx.QueryRowContext(ctx, "SELECT id FROM databases WHERE app_id=? AND name=?", id, declaration.Name).Scan(&database); err != nil {
 			return WriterSchema{}, ErrConflict
 		}
 		permit, err := readReplicaPermit(ctx, tx, database)

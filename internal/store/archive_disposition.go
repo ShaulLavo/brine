@@ -12,40 +12,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/data"
 )
 
-func migrateArchiveDispositions(ctx context.Context, tx *sql.Tx) error {
-	// Rebuild only the archive operation family to replace lifetime-exclusive
-	// incarnation ownership with held-fence exclusivity. Abandonment permits a
-	// later independent archive attempt without rewriting any retained evidence.
-	_, err := tx.ExecContext(ctx, `
- CREATE TABLE data_archive_operations_v13(id TEXT PRIMARY KEY,plan_id TEXT NOT NULL UNIQUE REFERENCES data_archive_plans(id),incarnation_id TEXT NOT NULL REFERENCES data_incarnations(id));
- CREATE TABLE data_archive_fences_v13(operation_id TEXT NOT NULL REFERENCES data_archive_operations_v13(id),database_id TEXT NOT NULL REFERENCES data_databases(id),fence_id TEXT NOT NULL UNIQUE REFERENCES data_fences(id),PRIMARY KEY(operation_id,database_id));
- CREATE TABLE data_archive_events_v13(operation_id TEXT NOT NULL REFERENCES data_archive_operations_v13(id),sequence INTEGER NOT NULL CHECK(sequence>0),stage TEXT NOT NULL,created_at TEXT NOT NULL,coverage BLOB CHECK(coverage IS NULL OR length(coverage)<=1048576),PRIMARY KEY(operation_id,sequence));
- CREATE TABLE data_archive_manifests_v13(archive_id TEXT PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE REFERENCES data_archive_operations_v13(id),canonical BLOB NOT NULL CHECK(length(canonical)<=1048576));
- INSERT INTO data_archive_operations_v13 SELECT * FROM data_archive_operations;
- INSERT INTO data_archive_fences_v13 SELECT * FROM data_archive_fences;
- INSERT INTO data_archive_events_v13 SELECT * FROM data_archive_events;
- INSERT INTO data_archive_manifests_v13 SELECT * FROM data_archive_manifests;
- DROP TABLE data_archive_manifests; DROP TABLE data_archive_events; DROP TABLE data_archive_fences; DROP TABLE data_archive_operations;
- ALTER TABLE data_archive_operations_v13 RENAME TO data_archive_operations;
- ALTER TABLE data_archive_fences_v13 RENAME TO data_archive_fences;
- ALTER TABLE data_archive_events_v13 RENAME TO data_archive_events;
- ALTER TABLE data_archive_manifests_v13 RENAME TO data_archive_manifests;
- CREATE TABLE data_archive_dispositions(archive_id TEXT NOT NULL REFERENCES data_archive_plans(archive_id),sequence INTEGER NOT NULL CHECK(sequence>0),canonical BLOB NOT NULL CHECK(length(canonical)<=4096),PRIMARY KEY(archive_id,sequence));
- CREATE TABLE data_archive_retirements(archive_id TEXT PRIMARY KEY REFERENCES data_archive_plans(archive_id),incarnation_id TEXT NOT NULL UNIQUE REFERENCES data_incarnations(id),app TEXT NOT NULL,release_id TEXT NOT NULL,canonical BLOB NOT NULL CHECK(length(canonical)<=4096));
- UPDATE schema_version SET version=13;
- `)
-	if err != nil {
-		return err
-	}
-	for _, table := range []string{"data_archive_operations", "data_archive_fences", "data_archive_events", "data_archive_manifests", "data_archive_dispositions", "data_archive_retirements"} {
-		for _, action := range []string{"UPDATE", "DELETE"} {
-			if _, err = tx.ExecContext(ctx, "CREATE TRIGGER "+table+"_no_"+action+" BEFORE "+action+" ON "+table+" BEGIN SELECT RAISE(ABORT,'immutable archive history'); END;"); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
 func readArchiveDisposition(ctx context.Context, q dataQuerier, id data.ArchiveID) (out archive.Disposition, exists bool, err error) {
 	p, err := loadArchivePlanByArchive(ctx, q, id)
 	if err != nil {

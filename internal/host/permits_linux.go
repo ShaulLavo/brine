@@ -36,7 +36,7 @@ func OpenPermits(ctx context.Context) (*PermitRuntime, error) {
 	if err != nil || identity.Username != "brine" || identity.HomeDir != "/home/brine" {
 		return nil, replication.ErrPermit
 	}
-	state, err := openState(ctx, filepath.Join(identity.HomeDir, ".local/state/brine"), stateReadOnly, nil)
+	state, err := openState(ctx, filepath.Join(identity.HomeDir, ".local/state/brine"), stateReadOnly)
 	if err != nil {
 		return nil, replication.ErrPermit
 	}

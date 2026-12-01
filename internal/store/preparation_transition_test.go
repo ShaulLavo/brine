@@ -31,7 +31,7 @@ func TestPreparationCompletionTransitionRefreshIsWritableOnly(t *testing.T) {
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	writer, err := OpenContext(ctx, dir)
+	writer, err := OpenReadWrite(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

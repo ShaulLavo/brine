@@ -38,7 +38,7 @@ func TestStoreReplacementConnectionKeepsPragmas(t *testing.T) {
 
 func TestStoreWriteTransactionWaitsBeforeReading(t *testing.T) {
 	a := openTest(t)
-	b, err := OpenContext(t.Context(), a.dir)
+	b, err := OpenReadWrite(t.Context(), a.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func assertContendedJournalWriteWaits(t *testing.T, transition bool) {
 	t.Helper()
 	a := openTest(t)
 	id := operation(t, a)
-	b, err := OpenContext(t.Context(), a.dir)
+	b, err := OpenReadWrite(t.Context(), a.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func assertContendedJournalWriteWaits(t *testing.T, transition bool) {
 func TestStoreBusyBudgetRefusesWithoutJournalEffect(t *testing.T) {
 	a := openTest(t)
 	id := operation(t, a)
-	b, err := OpenContext(t.Context(), a.dir)
+	b, err := OpenReadWrite(t.Context(), a.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestStoreBusyBudgetRefusesWithoutJournalEffect(t *testing.T) {
 func TestStoreWriteAdmissionRetriesRefusedBegin(t *testing.T) {
 	a := openTest(t)
 	id := operation(t, a)
-	b, err := OpenContext(t.Context(), a.dir)
+	b, err := OpenReadWrite(t.Context(), a.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestStoreWriteAdmissionRetriesRefusedBegin(t *testing.T) {
 func TestStoreWriteAdmissionRespectsCancellation(t *testing.T) {
 	a := openTest(t)
 	id := operation(t, a)
-	b, err := OpenContext(t.Context(), a.dir)
+	b, err := OpenReadWrite(t.Context(), a.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestConcurrentRuntimeStoresShareJournal(t *testing.T) {
 	planID, _ := saved(t, dispatcher)
 	stores := []*Store{dispatcher}
 	for i := 0; i < 4; i++ {
-		s, err := OpenContext(t.Context(), dispatcher.dir)
+		s, err := OpenReadWrite(t.Context(), dispatcher.dir)
 		if err != nil {
 			t.Fatal(err)
 		}

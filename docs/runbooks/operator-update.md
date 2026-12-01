@@ -1,52 +1,31 @@
-# Update an enrolled host
+# Update the Brine host binary
 
-Use this procedure through the operator's existing admin SSH access. The deploy
-key is restricted and cannot perform an update. Keep the finished private target
-configuration and identity-key file from enrollment.
+Use the enrolled server's administrator connection. The restricted deploy key
+can send Brine operations only.
 
-1. Build or obtain the reviewed Linux candidate for the host's architecture.
-2. Run the update and inspect its artifact hashes, schema change and quiescence.
+1. Build the Linux binary for the enrolled host's architecture, or obtain it
+   from a verified release. Verify its SHA-256 and version before installing it.
+2. Inspect active operations and settle pending host effects. Wait for accepted
+   jobs before closing admission.
+3. Atomically set `open` to `false` in
+   `/var/lib/brine-admission/state.json`. Keep the marker root-owned with mode
+   `0644`, and keep the existing `lock` file in place.
+4. Acquire an exclusive flock on `/var/lib/brine-admission/lock` to drain the
+   admitted requests and workers. Hold it through the replacement.
+5. Stage the verified, root-owned executable beside `/usr/local/bin/brine`
+   and atomically replace it. Verify the installed bytes and run
+   `brine host init-store --check` as the enrolled `brine` runner.
+6. Confirm the enrolled SSH key still names the fixed `brine host serve`
+   forced command. Reopen the marker and release the lock. Check a restricted
+   status request from the client.
 
-   ~~~sh
-   brine enroll operator@host --target-name staging --update --host-binary /absolute/brine-linux
-   ~~~
+If a step fails after admission closes, leave it closed while you inspect the
+installed binary, control-store version, and journal. A same-schema rollback
+uses the same process with the previously verified artifact. A schema mismatch
+requires an explicit operator decision before any control data is removed.
 
-3. Type the displayed target name. Store quiescence avoids app restarts unless
-   the plan reports a drain blocker. To accept full-runner downtime explicitly,
-   add `--quiesce=runner`. A pre-gate installation always needs this downtime.
-4. After an interruption, rerun the same command with the same candidate.
-   The host resumes its retained manifest. Do not replace admission locks or
-   clear its state by hand. Unknown activation waits for native inspection,
-   not another restart.
-5. To roll back an unfinished update, supply the same candidate and replace
-   `--update` with `--update-abort`. This restores the captured raw control DB
-   and WAL, or original absence. A terminal forward commit cannot be aborted.
-   An approved unrecorded binary replacement has no supported abort unless its
-   recorded rollback bytes are available. Continue that transaction forward.
+The private startup marker accepts the exact fields below.
 
-A different installed binary hash normally refuses. If you intentionally made
-a manual replacement, review the observed hash and use
-`--replace-unrecorded-binary` with that exact hash. Other artifact drift cannot
-be overridden. A manual binary-only replacement with a gated candidate fails
-closed until this update path installs admission.
-
-After commit, Brine checks ping, rejected shell commands and inventory through
-the existing deploy key. `update_committed_verification_failed` means the update
-committed but that connection check failed. Inspect it without automatic rollback.
-Never use `--finish` as an update verification command on a used host.
-
-The result names retained recovery staging. Successful updates keep only their current committed staging. An abort retains
-the latest committed point and its own recovery staging until the next completed
-update supersedes it. Raw abort quarantine is retained separately in the
-runner state directory for inspection. Remove it only after the operator has
-accepted recovery and no pending transaction references it.
-
-After enrollment undo verifies that its resources are absent, it retires the
-recorded committed and aborted staging before removing the enrollment journal.
-Retirement checks the saved manifest and file identities. Unknown entries or
-changed files refuse and leave the journal available for inspection. This does
-not remove raw abort quarantine from the runner state directory.
-
-These commands are not permission to deploy an unreviewed binary or change a
-real host. Physical PAM, reboot, observer-listener and systemd qualification
-belong to the separately authorized host drill.
+```json
+{"version":1,"open":false}
+```

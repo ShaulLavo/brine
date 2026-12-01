@@ -92,7 +92,7 @@ func assertArchiveFinalRechecksUDP(t *testing.T, state string) {
 		}
 	}
 	// A separate SQLite handle installs a claim after retirement admission.
-	other, err := OpenContext(t.Context(), s.dir)
+	other, err := OpenReadWrite(t.Context(), s.dir)
 	if err != nil {
 		t.Fatal(err)
 	}

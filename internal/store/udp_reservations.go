@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/ShaulLavo/brine/internal/data"
 
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/target"
@@ -12,7 +13,7 @@ import (
 
 func readUDPState(ctx context.Context, tx *sql.Tx) (*plan.UDPState, error) {
 	state := &plan.UDPState{Incarnations: []plan.AppIncarnation{}, Reservations: []plan.UDPReservation{}}
-	rows, err := tx.QueryContext(ctx, "SELECT app,incarnation_id FROM release_heads ORDER BY app")
+	rows, err := tx.QueryContext(ctx, "SELECT name,id FROM apps WHERE retired_at IS NULL AND current_release_id IS NOT NULL ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -21,7 +22,7 @@ func readUDPState(ctx context.Context, tx *sql.Tx) (*plan.UDPState, error) {
 		if err = rows.Scan(&i.App, &i.ID); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
-		if !digestPattern.MatchString(i.ID) {
+		if !data.ValidID(i.ID) {
 			return nil, errors.Join(&IntegrityError{}, rows.Close())
 		}
 		state.Incarnations = append(state.Incarnations, i)
@@ -40,7 +41,7 @@ func readUDPState(ctx context.Context, tx *sql.Tx) (*plan.UDPState, error) {
 			return nil, errors.Join(err, rows.Close())
 		}
 		var identity plan.UDPReservation
-		if json.Unmarshal(raw, &identity) != nil || identity.ID != r.ID || identity.App != r.App || identity.Incarnation != r.Incarnation || identity.Endpoint != r.Endpoint || r.Endpoint.Validate() != nil || !digestPattern.MatchString(r.Incarnation) {
+		if json.Unmarshal(raw, &identity) != nil || identity.ID != r.ID || identity.App != r.App || identity.Incarnation != r.Incarnation || identity.Endpoint != r.Endpoint || r.Endpoint.Validate() != nil || !data.ValidID(r.Incarnation) {
 			return nil, errors.Join(&IntegrityError{}, rows.Close())
 		}
 		state.Reservations = append(state.Reservations, r)

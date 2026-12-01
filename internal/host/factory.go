@@ -112,7 +112,7 @@ func diagnosticReaders(dir string, collector dispatch.Inventory) (dispatch.Diagn
 	}
 	logReader := logs.Reader{Inventory: collector, Executor: localexec.ExecRunner{}}
 	reader := diagnose.Reader{Inventory: collector, Store: diagnose.DiskStore{Open: func(ctx context.Context) (diagnose.OpenedStore, error) {
-		return openState(ctx, dir, stateReadOnly, nil)
+		return openState(ctx, dir, stateReadOnly)
 	}}, Logs: logReader, Runner: localexec.ExecRunner{}, FS: inventory.HostFS{}, MinimumFreeDiskBytes: diagnosticMinimumFreeDiskBytes}
 	return reader, logReader
 }

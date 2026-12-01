@@ -2,9 +2,8 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"net/url"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -20,40 +19,50 @@ func OpenReadOnly(ctx context.Context, stateDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, path := range []string{dir, filepath.Join(dir, "control.db")} {
-		if e := readOnlyOwner(path); e != nil {
-			return nil, e
-		}
-		info, e := os.Lstat(path)
-		if e != nil {
-			return nil, e
-		}
-		if info.Mode()&os.ModeSymlink != 0 || (path == dir && !info.IsDir()) || (path != dir && !info.Mode().IsRegular()) || info.Mode().Perm()&0077 != 0 {
-			return nil, ErrInvalid
+	if err := readOnlyDirectory(dir); err != nil {
+		return nil, err
+	}
+	if err := privateRegularFile(filepath.Join(dir, controlFilename)); err != nil {
+		return nil, err
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := privateRegularFile(filepath.Join(dir, controlFilename+suffix)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
 	}
-	u := url.URL{Scheme: "file", Path: filepath.Join(dir, "control.db")}
-	q := u.Query()
-	q.Set("mode", "ro")
-	q.Add("_pragma", "query_only(ON)")
-	q.Add("_pragma", "busy_timeout(100)")
-	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite", u.String())
+	db, err := openControlDB(dir, false)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	var count, version int
-	err = db.QueryRowContext(ctx, "SELECT count(*), COALESCE(max(version),-1) FROM schema_version").Scan(&count, &version)
-	if err != nil || count != 1 || version != SchemaVersion {
-		db.Close()
-		if err != nil {
-			return nil, err
-		}
-		return nil, &SchemaError{version}
+	version, err := controlCatalogVersion(ctx, db)
+	if err == nil && version != SchemaVersion {
+		err = &SchemaError{Version: version}
+	}
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
 	}
 	return &Store{db: db, dir: dir, readOnly: true}, nil
+}
+
+func OpenReadWrite(ctx context.Context, stateDir string) (*Store, error) {
+	read, err := OpenReadOnly(ctx, stateDir)
+	if err != nil {
+		return nil, err
+	}
+	dir := read.dir
+	if err := read.Close(); err != nil {
+		return nil, err
+	}
+	for _, name := range bootstrapLocks {
+		if err := privateRegularFile(filepath.Join(dir, name)); err != nil {
+			return nil, err
+		}
+	}
+	db, err := openControlDB(dir, true)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{db: db, dir: dir}, nil
 }
 
 // AppNames includes committed apps and apps with pending or failed operations.

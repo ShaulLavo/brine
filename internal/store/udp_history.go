@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/ShaulLavo/brine/internal/data"
 
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/target"
@@ -52,7 +53,7 @@ func readUDPHistory(ctx context.Context, q udpHistoryQuery, app string) (UDPHist
 			break
 		}
 		var identity plan.UDPReservation
-		if len(raw) > 4096 || json.Unmarshal(raw, &identity) != nil || identity.ID != id || identity.App != app || identity.Incarnation != incarnation || identity.Endpoint != endpoint || endpoint.Validate() != nil || !digestPattern.MatchString(incarnation) {
+		if len(raw) > 4096 || json.Unmarshal(raw, &identity) != nil || identity.ID != id || identity.App != app || identity.Incarnation != incarnation || identity.Endpoint != endpoint || endpoint.Validate() != nil || !data.ValidID(incarnation) {
 			return UDPHistory{}, &IntegrityError{}
 		}
 		if seen[endpoint] {

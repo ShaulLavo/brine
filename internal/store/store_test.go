@@ -5,7 +5,6 @@ package store
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,7 +69,10 @@ func newPristineTestControlDB(ctx context.Context) (data []byte, err error) {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	s, err := OpenContext(ctx, dir)
+	if err := Initialize(ctx, dir); err != nil {
+		return nil, err
+	}
+	s, err := OpenReadWrite(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +97,12 @@ func openTest(t testing.TB) *Store {
 	if e := os.WriteFile(filepath.Join(dir, "control.db"), data, 0600); e != nil {
 		t.Fatal(e)
 	}
-	s, e := OpenContext(t.Context(), dir)
+	for _, name := range bootstrapLocks {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, e := OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -127,33 +134,6 @@ func operation(t testing.TB, s *Store) OpID {
 		t.Fatal(e)
 	}
 	return op.ID
-}
-func TestMigrationsAndPragmas(t *testing.T) {
-	dir := stateDir(t)
-	s, e := OpenContext(t.Context(), dir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer s.Close()
-	for k, want := range map[string]string{"journal_mode": "wal", "synchronous": "2", "foreign_keys": "1", "busy_timeout": "5000"} {
-		var got string
-		if e = s.db.QueryRow("PRAGMA " + k).Scan(&got); e != nil || got != want {
-			t.Fatalf("%s = %s, %v", k, got, e)
-		}
-	}
-	info, e := os.Stat(filepath.Join(dir, "control.db"))
-	if e != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("mode %v %v", info, e)
-	}
-	if _, e = s.db.Exec("UPDATE schema_version SET version=999"); e != nil {
-		t.Fatal(e)
-	}
-	s.Close()
-	_, e = OpenContext(t.Context(), dir)
-	var schema *SchemaError
-	if !errors.As(e, &schema) {
-		t.Fatalf("downgrade: %v", e)
-	}
 }
 func TestPlansVerifiedAndTamperRefused(t *testing.T) {
 	s := openTest(t)
@@ -362,12 +342,12 @@ func TestIdempotencyConflictAcrossPlans(t *testing.T) {
 func TestConcurrentStoresShareIdempotencyAndEventSequence(t *testing.T) {
 	ctx := context.Background()
 	dir := stateDir(t)
-	a, e := OpenContext(t.Context(), dir)
+	a, e := OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer a.Close()
-	b, e := OpenContext(t.Context(), dir)
+	b, e := OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -414,7 +394,7 @@ func TestPrivateFilesAndSymlinks(t *testing.T) {
 	if e := os.Symlink(other, filepath.Join(dir, "control.db")); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := OpenContext(t.Context(), dir); e == nil {
+	if _, e := OpenReadWrite(t.Context(), dir); e == nil {
 		t.Fatal("followed database symlink")
 	}
 	b, e := os.ReadFile(other)
@@ -423,45 +403,6 @@ func TestPrivateFilesAndSymlinks(t *testing.T) {
 	}
 }
 
-func TestSQLBoundaryAndMigrationRollback(t *testing.T) {
-	ctx := context.Background()
-	s := openTest(t)
-	op := operation(t, s)
-	if _, e := s.db.Exec("UPDATE operations SET state='checking' WHERE id=?", op); e == nil {
-		t.Fatal("SQL bypassed legal transition")
-	}
-	if _, e := s.db.Exec("INSERT INTO events VALUES(?,2,'launch','',?,?)", op, []byte(`{"outcome":"intent"}`), timestamp()); e == nil {
-		t.Fatal("SQL skipped sequence")
-	}
-	if _, e := s.AppendEvent(ctx, "missing", Event{Kind: "launch", Payload: []byte(`{"outcome":"intent"}`)}); !errors.Is(e, ErrNotFound) {
-		t.Fatalf("missing op %v", e)
-	}
-	if _, _, e := s.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: "sha256:" + strings.Repeat("f", 64)}, "requester", "other"); !errors.Is(e, ErrNotFound) {
-		t.Fatalf("missing plan %v", e)
-	}
-	dir := stateDir(t)
-	db, e := sql.Open("sqlite", filepath.Join(dir, "control.db"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, e = db.Exec("CREATE TABLE plans (id TEXT)"); e != nil {
-		t.Fatal(e)
-	}
-	db.Close()
-	if store, e := OpenContext(t.Context(), dir); e == nil {
-		store.Close()
-		t.Fatal("accepted interrupted incompatible schema")
-	}
-	db, e = sql.Open("sqlite", filepath.Join(dir, "control.db"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer db.Close()
-	var count int
-	if e = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name IN ('schema_version','operations','events')").Scan(&count); e != nil || count != 0 {
-		t.Fatalf("migration not transactional %d %v", count, e)
-	}
-}
 func TestSecretReferenceOnlyJournalAndDBPermissions(t *testing.T) {
 	s := openTest(t)
 	op := operation(t, s)
@@ -485,12 +426,12 @@ var _ interface {
 func TestConditionalTransitionsRaceWithoutOverwritingWinner(t *testing.T) {
 	ctx := context.Background()
 	dir := stateDir(t)
-	a, e := OpenContext(t.Context(), dir)
+	a, e := OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer a.Close()
-	b, e := OpenContext(t.Context(), dir)
+	b, e := OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -547,46 +488,6 @@ func TestPublicAppendCannotForgeState(t *testing.T) {
 		}
 	}
 }
-func TestOpenSecuresExistingFilesAndDirectory(t *testing.T) {
-	dir := stateDir(t)
-	for _, name := range []string{"control.db", "control.db-wal", "control.db-shm"} {
-		if e := os.WriteFile(filepath.Join(dir, name), nil, 0644); e != nil {
-			t.Fatal(e)
-		}
-	}
-	s, e := OpenContext(t.Context(), dir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer s.Close()
-	for _, name := range []string{"control.db", "control.db-wal", "control.db-shm"} {
-		info, e := os.Stat(filepath.Join(dir, name))
-		if e != nil || info.Mode().Perm() != 0600 {
-			t.Fatalf("insecure restored %s %v %v", name, info, e)
-		}
-		if e = os.Chmod(filepath.Join(dir, name), 0644); e != nil {
-			t.Fatal(e)
-		}
-	}
-	if e = os.Chmod(dir, 0755); e != nil {
-		t.Fatal(e)
-	}
-	second, e := OpenContext(t.Context(), dir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer second.Close()
-	info, e := os.Stat(dir)
-	if e != nil || info.Mode().Perm() != 0700 {
-		t.Fatalf("insecure directory %v %v", info, e)
-	}
-	for _, name := range []string{"control.db", "control.db-wal", "control.db-shm"} {
-		info, e := os.Stat(filepath.Join(dir, name))
-		if e != nil || info.Mode().Perm() != 0600 {
-			t.Fatalf("insecure reopened %s %v %v", name, info, e)
-		}
-	}
-}
 func TestOpenRefusesAuxiliaryFileSymlinks(t *testing.T) {
 	for _, name := range []string{"control.db-wal", "control.db-shm"} {
 		t.Run(name, func(t *testing.T) {
@@ -606,7 +507,7 @@ func assertOpenRefusesAuxiliarySymlink(t *testing.T, name string) {
 	if e := os.Symlink(victim, filepath.Join(dir, name)); e != nil {
 		t.Fatal(e)
 	}
-	if s, e := OpenContext(t.Context(), dir); e == nil {
+	if s, e := OpenReadWrite(t.Context(), dir); e == nil {
 		if err := s.Close(); err != nil {
 			t.Error(err)
 		}
@@ -615,31 +516,6 @@ func assertOpenRefusesAuxiliarySymlink(t *testing.T, name string) {
 	info, e := os.Stat(victim)
 	if e != nil || info.Mode().Perm() != 0644 {
 		t.Fatal("changed symlink target")
-	}
-}
-
-func TestOpenRepairsExistingSQLiteSidecars(t *testing.T) {
-	dir := stateDir(t)
-	first, e := OpenContext(t.Context(), dir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer first.Close()
-	for _, name := range []string{"control.db-wal", "control.db-shm"} {
-		if e = os.Chmod(filepath.Join(dir, name), 0644); e != nil {
-			t.Fatal(e)
-		}
-	}
-	second, e := OpenContext(t.Context(), dir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer second.Close()
-	for _, name := range []string{"control.db-wal", "control.db-shm"} {
-		info, e := os.Stat(filepath.Join(dir, name))
-		if e != nil || info.Mode().Perm() != 0600 {
-			t.Fatalf("insecure existing sidecar %s %v %v", name, info, e)
-		}
 	}
 }
 

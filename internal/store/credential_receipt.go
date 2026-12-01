@@ -3,50 +3,54 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 
 	"github.com/ShaulLavo/brine/internal/data"
 )
 
-// CredentialReceipt reads reference-only delivery metadata. Version zero selects
-// the newest delivered version; startup selects the exact committed version.
 func (s *Store) CredentialReceipt(ctx context.Context, binding data.ReplicaBindingID, version uint64) (CredentialRecord, error) {
+	return readCredentialReceipt(ctx, s.db, binding, version)
+}
+
+func readCredentialReceipt(ctx context.Context, q catalogQuery, binding data.ReplicaBindingID, version uint64) (CredentialRecord, error) {
 	if !data.ValidID(string(binding)) {
 		return CredentialRecord{}, ErrInvalid
 	}
-	var raw []byte
-	err := s.db.QueryRowContext(ctx, "SELECT canonical FROM data_credential_records WHERE binding_id=? AND kind='receipt' AND (?=0 OR json_extract(canonical,'$.version')=?) ORDER BY json_extract(canonical,'$.version') DESC LIMIT 1", binding, version, version).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CredentialRecord{}, ErrNotFound
-	}
-	if err != nil {
-		return CredentialRecord{}, err
-	}
-	var record CredentialRecord
-	if len(raw) > 8192 || json.Unmarshal(raw, &record) != nil || record.Kind != "receipt" || record.BindingID != binding || record.Version == 0 || record.ReceivedAt.IsZero() || (version != 0 && record.Version != version) {
+	row := q.QueryRowContext(ctx, `SELECT s.id,s.name,s.version,s.artifact FROM secrets s
+		JOIN databases d ON d.id=s.database_id AND d.app_id=s.app_id
+		WHERE d.binding_id=? AND (?=0 OR s.version=?) ORDER BY s.version DESC LIMIT 1`, binding, version, version)
+	record, err := scanCredentialReceipt(row)
+	if err == nil && record.BindingID != binding {
 		return CredentialRecord{}, &IntegrityError{}
 	}
-	return record, nil
+	return record, err
 }
 
-// CredentialReceiptForReference is the reference-only expiry projection used
-// after the secure file reader has validated the exact immutable version path.
 func (s *Store) CredentialReceiptForReference(ctx context.Context, ref string, version uint64) (CredentialRecord, error) {
 	if ref == "" || version == 0 {
 		return CredentialRecord{}, ErrInvalid
 	}
-	var raw []byte
-	err := s.db.QueryRowContext(ctx, "SELECT canonical FROM data_credential_records WHERE kind='receipt' AND json_extract(canonical,'$.credential_ref')=? AND json_extract(canonical,'$.version')=? LIMIT 1", ref, version).Scan(&raw)
+	row := s.db.QueryRowContext(ctx, `SELECT id,name,version,artifact FROM secrets
+		WHERE database_id IS NOT NULL AND name=? AND version=? AND
+		  (SELECT count(*) FROM secrets WHERE database_id IS NOT NULL AND name=? AND version=?)=1`,
+		ref, version, ref, version)
+	return scanCredentialReceipt(row)
+}
+
+func scanCredentialReceipt(row *sql.Row) (CredentialRecord, error) {
+	var id, ref string
+	var version uint64
+	var body []byte
+	var record CredentialRecord
+	err := row.Scan(&id, &ref, &version, &body)
 	if errors.Is(err, sql.ErrNoRows) {
-		return CredentialRecord{}, ErrNotFound
+		return record, ErrNotFound
 	}
 	if err != nil {
-		return CredentialRecord{}, err
+		return record, err
 	}
-	var record CredentialRecord
-	if len(raw) > 8192 || json.Unmarshal(raw, &record) != nil || record.CredentialRef != ref || record.Version != version || record.Kind != "receipt" || record.ReceivedAt.IsZero() {
-		return CredentialRecord{}, &IntegrityError{}
+	if len(body) > 8192 || !decodePointRecord(body, &record) || record.Kind != "receipt" || !data.ValidID(id) || record.ID != id || record.CredentialRef != ref || record.Version != version || version == 0 || record.ReceivedAt.IsZero() {
+		return record, &IntegrityError{}
 	}
 	return record, nil
 }

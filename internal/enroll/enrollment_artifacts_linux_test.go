@@ -29,8 +29,6 @@ func TestEnrollmentArtifactRegistry(t *testing.T) {
 		{"/etc/brine/runner-storage.conf", 0644, artifactToolPin},
 		{admissionDir + "/state.json", 0644, artifactAdmission},
 		{admissionDir + "/lock", 0644, artifactAdmission},
-		{admissionDir + "/stage.lock", 0644, artifactAdmission},
-		{settleUnitPath, 0644, artifactUpdatable},
 	}
 	if len(artifacts) != len(want) {
 		t.Fatal("artifact set changed")

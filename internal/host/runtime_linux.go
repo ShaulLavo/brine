@@ -74,7 +74,7 @@ func openRuntime(ctx context.Context, authenticated string, preview bool) (_ *Ru
 		closeState = read.Close
 	} else {
 		var gated *gatedStore
-		gated, err = openState(ctx, stateDir, stateMutating, nil)
+		gated, err = openState(ctx, stateDir, stateMutating)
 		if err == nil {
 			state, closeState = gated.Store, gated.Close
 		}

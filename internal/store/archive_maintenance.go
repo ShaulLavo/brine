@@ -13,27 +13,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/data"
 )
 
-func migrateArchiveMaintenance(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `
-CREATE TABLE data_archive_maintenance_plans(id TEXT PRIMARY KEY,archive_id TEXT NOT NULL REFERENCES data_archive_retirements(archive_id),canonical BLOB NOT NULL CHECK(length(canonical)<=16384));
-CREATE TABLE data_archive_deletions(archive_id TEXT NOT NULL REFERENCES data_archive_retirements(archive_id),sequence INTEGER NOT NULL CHECK(sequence>0),plan_id TEXT NOT NULL REFERENCES data_archive_maintenance_plans(id),canonical BLOB NOT NULL CHECK(length(canonical)<=4096),PRIMARY KEY(archive_id,sequence));
-CREATE TABLE data_archive_retention_proofs(archive_id TEXT NOT NULL REFERENCES data_archive_retirements(archive_id),sequence INTEGER NOT NULL CHECK(sequence>0),canonical BLOB NOT NULL CHECK(length(canonical)<=1048576),PRIMARY KEY(archive_id,sequence));
-CREATE TABLE data_archive_credential_plans(id TEXT PRIMARY KEY,archive_id TEXT NOT NULL REFERENCES data_archive_retirements(archive_id),canonical BLOB NOT NULL CHECK(length(canonical)<=8192));
-CREATE TABLE data_archive_credential_receipts(plan_id TEXT PRIMARY KEY REFERENCES data_archive_credential_plans(id),archive_id TEXT NOT NULL REFERENCES data_archive_retirements(archive_id),binding_id TEXT NOT NULL,epoch_id TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>0),canonical BLOB NOT NULL CHECK(length(canonical)<=8192),UNIQUE(archive_id,binding_id,epoch_id,version));
-UPDATE schema_version SET version=14;`)
-	if err != nil {
-		return err
-	}
-	for _, table := range []string{"data_archive_maintenance_plans", "data_archive_deletions", "data_archive_retention_proofs", "data_archive_credential_plans", "data_archive_credential_receipts"} {
-		for _, action := range []string{"UPDATE", "DELETE"} {
-			if _, err = tx.ExecContext(ctx, "CREATE TRIGGER "+table+"_no_"+action+" BEFORE "+action+" ON "+table+" BEGIN SELECT RAISE(ABORT,'immutable archive maintenance history'); END;"); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func retiredArchive(ctx context.Context, q dataQuerier, id data.ArchiveID) (archive.Plan, archive.Disposition, error) {
 	p, err := loadArchivePlanByArchive(ctx, q, id)
 	if err != nil {

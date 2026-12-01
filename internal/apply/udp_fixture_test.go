@@ -29,7 +29,7 @@ func newUDPTestSchema(ctx context.Context) (data string, err error) {
 		return "", err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(directory)) }()
-	db, err := store.OpenContext(ctx, directory)
+	db, err := store.OpenReadWrite(ctx, directory)
 	if err != nil {
 		return "", err
 	}

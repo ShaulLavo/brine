@@ -47,7 +47,7 @@ func (r *sqliteBackupStatusReader) SQLiteBackupStatus(ctx context.Context, a dis
 	if r.mode == stateSnapshot {
 		mode = stateSnapshot
 	}
-	state, err := openState(ctx, r.stateDir, mode, nil)
+	state, err := openState(ctx, r.stateDir, mode)
 	if err != nil {
 		if ctx.Err() != nil {
 			return sqlitestatus.Status{}, ctx.Err()

@@ -146,7 +146,7 @@ func TestReviewSQLiteUnknownControls(t *testing.T) {
 func reviewStatelessStore(t *testing.T) (string, *store.Store, target.Snapshot) {
 	t.Helper()
 	dir := t.TempDir()
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func assertReadinessIdentityRefused(t *testing.T, reader readinessControl, obser
 
 func TestReadinessBindingCoverageIncludesEveryDatabase(t *testing.T) {
 	dir := t.TempDir()
-	state, err := store.OpenContext(t.Context(), dir)
+	state, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

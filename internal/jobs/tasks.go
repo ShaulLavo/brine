@@ -16,11 +16,32 @@ type TaskHandler func(context.Context, ops.Operation) (json.RawMessage, error)
 // Submit journals reference-only identity atomically before launching detached
 // work. It does not collect live inventory or acquire the host mutation lock.
 func (s Service) Submit(ctx context.Context, intent ops.Intent, key string) (accepted Accepted, err error) {
-	if s.Store == nil || s.Launcher == nil || s.Requester == "" {
-		return Accepted{}, result.New(result.DependencyMissing, nil)
-	}
 	if !intent.Kind.IsTask() || !ops.ValidIntent(intent) || !ValidID(key) {
 		return Accepted{}, result.New(result.DispatchInvalidRequest, nil)
+	}
+	return s.submitTask(ctx, func() (ops.Operation, bool, error) {
+		return s.Store.CreateOperation(ctx, intent, s.Requester, key)
+	})
+}
+
+func (s Service) SubmitRestoreTest(ctx context.Context, input ops.RestoreTaskInput, key string) (Accepted, error) {
+	state, ok := s.Store.(interface {
+		CreateRestoreTestOperation(context.Context, string, string, ops.RestoreTaskInput) (ops.Operation, bool, error)
+	})
+	if !ok {
+		return Accepted{}, result.New(result.DependencyMissing, nil)
+	}
+	if !input.Valid() || !ValidID(key) {
+		return Accepted{}, result.New(result.DispatchInvalidRequest, nil)
+	}
+	return s.submitTask(ctx, func() (ops.Operation, bool, error) {
+		return state.CreateRestoreTestOperation(ctx, s.Requester, key, input)
+	})
+}
+
+func (s Service) submitTask(ctx context.Context, record func() (ops.Operation, bool, error)) (_ Accepted, err error) {
+	if s.Store == nil || s.Launcher == nil || s.Requester == "" {
+		return Accepted{}, result.New(result.DependencyMissing, nil)
 	}
 	wait, stop := context.WithTimeout(ctx, LaunchLockWaitTimeout)
 	lock, err := s.Store.AcquireLaunchLock(wait)
@@ -29,7 +50,7 @@ func (s Service) Submit(ctx context.Context, intent ops.Intent, key string) (acc
 		return Accepted{}, err
 	}
 	defer func() { err = errors.Join(err, lock.Release()) }()
-	operation, existing, err := s.Store.CreateOperation(ctx, intent, s.Requester, key)
+	operation, existing, err := record()
 	if err != nil {
 		return Accepted{}, err
 	}

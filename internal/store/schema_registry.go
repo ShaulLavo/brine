@@ -3,96 +3,137 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
-	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/ShaulLavo/brine/internal/data"
 )
 
-// maxSchemaDefinitions bounds the complete incarnation registry, including the
-// empty marker reserved for each database. Writers and readers share the cap.
 const maxSchemaDefinitions = 16 * 128
 
-// RegisterSchemaDefinitions is append-only within an incarnation. The caller
-// holds the mutation lock; new releases cannot redefine an existing marker.
-func (s *Store) RegisterSchemaDefinitions(ctx context.Context, incarnation data.AppIncarnationID, definitions []data.SQLiteSchemaDefinition) (resultErr error) {
+// RegisterSchemaDefinitions preserves the first digest registered for a marker.
+func (s *Store) RegisterSchemaDefinitions(ctx context.Context, incarnation data.AppIncarnationID, definitions []data.SQLiteSchemaDefinition) error {
 	if !data.ValidID(string(incarnation)) || len(definitions) > maxSchemaDefinitions {
 		return ErrInvalid
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer rollbackOnExit(tx, &resultErr)
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		return registerSchemaDefinitions(ctx, tx, incarnation, definitions)
+	})
+}
+
+func registerSchemaDefinitions(ctx context.Context, tx *sql.Tx, incarnation data.AppIncarnationID, definitions []data.SQLiteSchemaDefinition) error {
 	seen := map[[2]string]bool{}
-	for _, definition := range definitions {
-		key := [2]string{string(definition.Database), definition.Marker}
-		if !data.ValidMarker(definition.Marker) || !data.ValidCatalogHash(definition.CatalogSHA256) || seen[key] || (definition.Marker == data.EmptyMarker && definition.CatalogSHA256 != data.EmptyCatalogSHA256) {
+	for _, d := range definitions {
+		key := [2]string{string(d.Database), d.Marker}
+		if !validDefinition(d.Marker, d.CatalogSHA256) || seen[key] {
 			return ErrInvalid
 		}
 		seen[key] = true
-		var database data.DatabaseID
-		err = tx.QueryRowContext(ctx, "SELECT id FROM data_databases WHERE incarnation_id=? AND name=?", incarnation, definition.Database).Scan(&database)
+		var id data.DatabaseID
+		err := tx.QueryRowContext(ctx, "SELECT id FROM databases WHERE app_id=? AND name=?", incarnation, d.Database).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if err = registerSchema(ctx, tx, database, definition.Marker, definition.CatalogSHA256); err != nil {
+		if err := registerSchema(ctx, tx, id, d.Marker, d.CatalogSHA256); err != nil {
 			return err
 		}
 	}
-	// Count the resulting registry inside the write transaction. Exact retries
-	// insert nothing; a batch that adds too many markers rolls back in full.
 	var count int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM data_schema_definitions s JOIN data_databases d ON d.id=s.database_id WHERE d.incarnation_id=?", incarnation).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM databases d,json_each(d.definitions) WHERE d.app_id=?`, incarnation).Scan(&count); err != nil {
 		return err
 	}
 	if count > maxSchemaDefinitions {
-		return fmt.Errorf("%w: schema registry cannot exceed %d definitions", ErrInvalid, maxSchemaDefinitions)
-	}
-	return tx.Commit()
-}
-func registerSchema(ctx context.Context, tx *sql.Tx, database data.DatabaseID, marker, hash string) error {
-	if _, err := tx.ExecContext(ctx, "INSERT INTO data_schema_definitions VALUES(?,?,?) ON CONFLICT(database_id,marker) DO NOTHING", database, marker, hash); err != nil {
-		return err
-	}
-	var existing string
-	if err := tx.QueryRowContext(ctx, "SELECT catalog_sha256 FROM data_schema_definitions WHERE database_id=? AND marker=?", database, marker).Scan(&existing); err != nil {
-		return err
-	}
-	if existing != hash {
-		return ErrConflict
+		return ErrInvalid
 	}
 	return nil
 }
-func readSchemaDefinitions(ctx context.Context, q dataQuerier, incarnation data.AppIncarnationID) (definitions []data.SQLiteSchemaDefinition, resultErr error) {
-	rows, err := q.QueryContext(ctx, "SELECT d.name,s.marker,s.catalog_sha256 FROM data_schema_definitions s JOIN data_databases d ON d.id=s.database_id WHERE d.incarnation_id=? ORDER BY d.name,s.marker", incarnation)
+
+func validDefinition(marker, hash string) bool {
+	return data.ValidMarker(marker) && data.ValidCatalogHash(hash) && (marker != data.EmptyMarker || hash == data.EmptyCatalogSHA256)
+}
+
+func registerSchema(ctx context.Context, tx *sql.Tx, database data.DatabaseID, marker, hash string) error {
+	var body []byte
+	if err := tx.QueryRowContext(ctx, "SELECT definitions FROM databases WHERE id=?", database).Scan(&body); err != nil {
+		return err
+	}
+	definitions, err := decodeSchemaRegistry(body)
+	if err != nil {
+		return err
+	}
+	if previous, exists := definitions[marker]; exists {
+		if previous != hash {
+			return ErrConflict
+		}
+		return nil
+	}
+	if !validDefinition(marker, hash) {
+		return ErrInvalid
+	}
+	definitions[marker] = hash
+	raw, err := json.Marshal(definitions)
+	if err != nil || len(raw) > 65536 {
+		return ErrInvalid
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE databases SET definitions=? WHERE id=?", raw, database)
+	return err
+}
+
+func decodeSchemaRegistry(raw []byte) (map[string]string, error) {
+	var definitions map[string]string
+	if !decodePointRecord(raw, &definitions) || definitions == nil || definitions[data.EmptyMarker] != data.EmptyCatalogSHA256 {
+		return nil, &IntegrityError{}
+	}
+	for marker, hash := range definitions {
+		if !validDefinition(marker, hash) {
+			return nil, &IntegrityError{}
+		}
+	}
+	return definitions, nil
+}
+
+func readSchemaDefinitions(ctx context.Context, q dataQuerier, incarnation data.AppIncarnationID) ([]data.SQLiteSchemaDefinition, error) {
+	rows, err := q.QueryContext(ctx, "SELECT name,definitions FROM databases WHERE app_id=? ORDER BY name", incarnation)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			definitions, resultErr = nil, errors.Join(resultErr, err)
-		}
-	}()
-	definitions = []data.SQLiteSchemaDefinition{}
+	defer func() { _ = rows.Close() }()
+	definitions := []data.SQLiteSchemaDefinition{}
 	for rows.Next() {
-		var d data.SQLiteSchemaDefinition
-		if err = rows.Scan(&d.Database, &d.Marker, &d.CatalogSHA256); err != nil {
+		scanned, err := scanSchemaDefinitions(rows)
+		if err != nil {
 			return nil, err
 		}
-		if !data.ValidMarker(d.Marker) || !data.ValidCatalogHash(d.CatalogSHA256) || (d.Marker == data.EmptyMarker && d.CatalogSHA256 != data.EmptyCatalogSHA256) {
-			return nil, &IntegrityError{}
-		}
-		definitions = append(definitions, d)
+		definitions = append(definitions, scanned...)
 		if len(definitions) > maxSchemaDefinitions {
 			return nil, &IntegrityError{}
 		}
 	}
 	return definitions, rows.Err()
 }
+
+func scanSchemaDefinitions(row interface{ Scan(...any) error }) ([]data.SQLiteSchemaDefinition, error) {
+	var name data.DatabaseName
+	var body []byte
+	if err := row.Scan(&name, &body); err != nil {
+		return nil, err
+	}
+	definitions, err := decodeSchemaRegistry(body)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]data.SQLiteSchemaDefinition, 0, len(definitions))
+	for _, marker := range slices.Sorted(maps.Keys(definitions)) {
+		result = append(result, data.SQLiteSchemaDefinition{Database: name, Marker: marker, CatalogSHA256: definitions[marker]})
+	}
+	return result, nil
+}
+
 func (s *Store) ReadSchemaDefinitions(ctx context.Context, incarnation data.AppIncarnationID) ([]data.SQLiteSchemaDefinition, error) {
 	if !data.ValidID(string(incarnation)) {
 		return nil, ErrInvalid
