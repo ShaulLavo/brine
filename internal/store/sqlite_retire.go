@@ -192,20 +192,31 @@ func readSQLiteRetireSuccess(ctx context.Context, q dataQuerier, op ops.Operatio
 }
 
 func (s *Store) FailUnclaimedSQLiteRetire(ctx context.Context, task ops.Operation, code string) error {
-	return s.settleSQLiteRetire(ctx, task, ops.Failed, code)
+	return s.settleSQLiteRetire(ctx, task, ops.Preflight, ops.Failed, code)
 }
 
 func (s *Store) MarkSQLiteRetireRecovery(ctx context.Context, task ops.Operation, code string) error {
-	return s.settleSQLiteRetire(ctx, task, ops.RecoveryRequired, code)
+	return s.settleSQLiteRetire(ctx, task, ops.Preflight, ops.RecoveryRequired, code)
 }
 
-func (s *Store) settleSQLiteRetire(ctx context.Context, task ops.Operation, state ops.State, code string) error {
-	if code == "" || len(code) > 128 || state != ops.Failed && state != ops.RecoveryRequired {
+func (s *Store) ReconcileSQLiteRetireRecovery(ctx context.Context, task ops.Operation, expected ops.State, code string) error {
+	return s.settleSQLiteRetire(ctx, task, expected, ops.RecoveryRequired, code)
+}
+
+func validSQLiteRetireExpectedState(expected, target ops.State) bool {
+	if target == ops.Failed {
+		return expected == ops.Preflight
+	}
+	return expected == ops.Preflight || expected == ops.Queued || expected == ops.LaunchUnknown
+}
+
+func (s *Store) settleSQLiteRetire(ctx context.Context, task ops.Operation, expected, state ops.State, code string) error {
+	if code == "" || len(code) > 128 || (state != ops.Failed && state != ops.RecoveryRequired) || !validSQLiteRetireExpectedState(expected, state) {
 		return ErrInvalid
 	}
 	return s.withWrite(ctx, func(tx *sql.Tx) error {
 		op, in, err := readSQLiteRetireOperation(ctx, tx, task.ID)
-		if err != nil || !sameSQLiteRetireTask(op, task) || op.State != ops.Preflight {
+		if err != nil || !sameSQLiteRetireTask(op, task) || op.State != expected {
 			return errors.Join(ErrConflict, err)
 		}
 		_, err = readArchiveAttemptByPlan(ctx, tx, in.PlanID)
@@ -223,7 +234,7 @@ func (s *Store) settleSQLiteRetire(ctx context.Context, task ops.Operation, stat
 		if state == ops.Failed {
 			failure = result.Conflict
 		}
-		return completeTaskTx(ctx, tx, op.ID, state, ops.TaskOutcome{Error: failure})
+		return completeTaskFromStateTx(ctx, tx, op.ID, expected, state, ops.TaskOutcome{Error: failure})
 	})
 }
 

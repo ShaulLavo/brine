@@ -5,15 +5,16 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"testing"
 
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/target"
-	"testing"
 )
 
 func TestInitializeBaseline(t *testing.T) {
@@ -723,4 +724,89 @@ func TestV38CommitPreservesReleaseAndPortOwnership(t *testing.T) {
 	if port == nil || port.ReleaseID != op.ID || port.Port != base.HostPort {
 		t.Fatalf("inventory lost port: %+v", port)
 	}
+}
+
+func TestCheckInitializedAcceptsLargeStoreAndWALCommittedV38(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("large_store_above_preview_limit", func(t *testing.T) {
+		dir := bootstrapTestDirectory(t)
+		if err := Initialize(ctx, dir); err != nil {
+			t.Fatal(err)
+		}
+		db, err := openControlDB(dir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash := strings.Repeat("a", 64)
+		for i := range 5 {
+			id := fmt.Sprintf("largeop%025d", i)
+			_, err := db.ExecContext(ctx,
+				`INSERT INTO operations(id,requester,idempotency_key,state,created_at,updated_at,kind,app,secret_ref,input,input_hash)
+				 VALUES(?,'fixture',?,'succeeded','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z','reconcile','','',zeroblob(14680064),?)`,
+				id, id, hash)
+			if err != nil {
+				_ = db.Close()
+				t.Fatal(err)
+			}
+		}
+		if err := checkpointTruncate(ctx, db); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := removeNamedFiles(dir, controlSidecars[:]); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(filepath.Join(dir, controlFilename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() <= maxPreviewBytes {
+			t.Fatalf("expected fixture > %d bytes, got %d", maxPreviewBytes, info.Size())
+		}
+		if err := CheckInitialized(ctx, dir); err != nil {
+			t.Fatalf("CheckInitialized rejected valid %d-byte v38 store: %v", info.Size(), err)
+		}
+		for _, sidecar := range controlSidecars {
+			if _, err := os.Lstat(filepath.Join(dir, sidecar)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("CheckInitialized created sidecar %s on large checkpointed store: %v", sidecar, err)
+			}
+		}
+	})
+
+	t.Run("uncheckpointed_wal_committed_v38", func(t *testing.T) {
+		dir := bootstrapTestDirectory(t)
+		// Create a fresh WAL-mode database where the entire v38 schema commit lives in control.db-wal
+		// (main control.db header user_version remains 0 until checkpointed).
+		if err := os.WriteFile(filepath.Join(dir, controlFilename), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		db, err := openControlFile(filepath.Join(dir, controlFilename), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "PRAGMA wal_autocheckpoint=0"); err != nil {
+			t.Fatal(err)
+		}
+		if err := installBaseline(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		if err := ensureBootstrapLocks(ctx, dir); err != nil {
+			t.Fatal(err)
+		}
+		walInfo, err := os.Lstat(filepath.Join(dir, controlFilename+"-wal"))
+		if err != nil || walInfo.Size() == 0 {
+			t.Fatalf("expected non-empty control.db-wal: %v", err)
+		}
+		if err := CheckInitialized(ctx, dir); err != nil {
+			t.Fatalf("CheckInitialized rejected valid uncheckpointed WAL v38 store: %v", err)
+		}
+	})
 }

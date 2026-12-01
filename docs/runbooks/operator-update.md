@@ -5,6 +5,8 @@ can send Brine operations only.
 
 1. Build the Linux binary for the enrolled host's architecture, or obtain it
    from a verified release. Verify its SHA-256 and version before installing it.
+   Confirm `sqlite3` is available on the host if you plan to run the step 5
+   closed-gate query (enrollment does not install the `sqlite3` CLI).
 2. Inspect active operations and wait for in-flight jobs before closing
    admission.
 3. Atomically set `open` to `false` in

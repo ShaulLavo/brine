@@ -5,6 +5,7 @@ package enroll
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"syscall"
 
@@ -119,11 +120,58 @@ func (h *host) installAdmission(ctx context.Context) error {
 	return h.Save(h.r.Journal)
 }
 
+func (h *host) acquireUndoAdmission(ctx context.Context) error {
+	if h.r.Admission == nil || h.undoLease != nil {
+		return nil
+	}
+	acquire := h.acquireAdmission
+	if acquire == nil {
+		acquire = h.acquireProductionUndoAdmission
+	}
+	lease, err := acquire(ctx)
+	if err != nil {
+		return err
+	}
+	h.undoLease = lease
+	return nil
+}
+
+func (h *host) acquireProductionUndoAdmission(ctx context.Context) (io.Closer, error) {
+	if err := h.bindAdmission(); err != nil {
+		return nil, err
+	}
+	directory, err := admission.OpenDirectory(admissionDir)
+	if err != nil {
+		return nil, err
+	}
+	lease, err := directory.AcquireExclusive(ctx)
+	closeErr := directory.Close()
+	if err != nil || closeErr != nil {
+		if lease != nil {
+			closeErr = errors.Join(closeErr, lease.Close())
+		}
+		return nil, errors.Join(err, closeErr)
+	}
+	return lease, nil
+}
+
+func (h *host) releaseUndoAdmission() error {
+	if h.undoLease == nil {
+		return nil
+	}
+	lease := h.undoLease
+	h.undoLease = nil
+	return lease.Close()
+}
+
 func (h *host) undoAdmission(context.Context) error {
 	if h.r.Admission != nil {
 		if err := h.bindAdmission(); err != nil {
 			return err
 		}
+	}
+	if err := h.releaseUndoAdmission(); err != nil {
+		return err
 	}
 	for _, name := range []string{"state.json", "lock"} {
 		if err := h.restoreFile(admissionDir + "/" + name); err != nil {

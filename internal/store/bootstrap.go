@@ -48,7 +48,8 @@ func Initialize(ctx context.Context, stateDir string) error {
 }
 
 // CheckInitialized verifies an enrolled v38 control store and its lock files
-// without mutating the state directory or creating WAL sidecars.
+// without mutating the state directory, creating WAL sidecars when no WAL exists,
+// or imposing the preview snapshot byte cap.
 func CheckInitialized(ctx context.Context, stateDir string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -63,8 +64,16 @@ func CheckInitialized(ctx context.Context, stateDir string) error {
 	if err := privateRegularFile(filepath.Join(dir, controlFilename)); err != nil {
 		return err
 	}
+	walExists := true
 	for _, name := range controlSidecars {
-		if err := privateRegularFile(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		err := privateRegularFile(filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			if name == controlFilename+"-wal" {
+				walExists = false
+			}
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -73,13 +82,46 @@ func CheckInitialized(ctx context.Context, stateDir string) error {
 			return err
 		}
 	}
-	snap, err := OpenSnapshotReadOnly(ctx, dir)
+	return verifyInitializedCatalog(ctx, dir, walExists)
+}
+
+func openInitializedCheckDB(dir string, walExists bool) (*sql.DB, error) {
+	if !walExists {
+		return openImmutableControlDB(dir)
+	}
+	if err := rejectLegacyWALHeader(dir); err != nil {
+		return nil, err
+	}
+	return openControlDB(dir, false)
+}
+
+func verifyInitializedCatalog(ctx context.Context, dir string, walExists bool) error {
+	db, err := openInitializedCheckDB(dir, walExists)
 	if err != nil {
 		return err
 	}
-	var generation, revision int64
-	err = snap.db.QueryRowContext(ctx, "SELECT generation,store_revision FROM target WHERE singleton=1").Scan(&generation, &revision)
-	return errors.Join(err, snap.Close())
+	version, err := controlCatalogVersion(ctx, db)
+	if err == nil && version != SchemaVersion {
+		err = &SchemaError{Version: version}
+	}
+	if err == nil {
+		var generation, revision int64
+		err = db.QueryRowContext(ctx, "SELECT generation,store_revision FROM target WHERE singleton=1").Scan(&generation, &revision)
+	}
+	return errors.Join(err, db.Close())
+}
+
+func rejectLegacyWALHeader(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	version, ok := headerUserVersion(root)
+	if ok && version != 0 && version != SchemaVersion {
+		return &SchemaError{Version: int(version)}
+	}
+	return nil
 }
 
 func inspectBootstrap(ctx context.Context, dir string) error {

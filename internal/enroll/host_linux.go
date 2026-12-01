@@ -74,11 +74,13 @@ type hostRecord struct {
 	CaddyEnabled     bool                   `json:"caddy_enabled"`
 }
 type host struct {
-	r           hostRecord
-	exec        localexec.Executor
-	source      []byte
-	identityKey []byte
-	save        func(Journal) error
+	r                hostRecord
+	exec             localexec.Executor
+	source           []byte
+	identityKey      []byte
+	save             func(Journal) error
+	undoLease        io.Closer
+	acquireAdmission func(context.Context) (io.Closer, error)
 }
 
 func hash(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
@@ -323,6 +325,10 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 		if h.r.ID == "" {
 			return nil, errors.New("no Brine enrollment record; nothing may be removed")
 		}
+		if err = h.acquireUndoAdmission(ctx); err != nil {
+			return nil, err
+		}
+		defer func() { _ = h.releaseUndoAdmission() }()
 		if err = h.undoPreflight(ctx); err != nil {
 			return nil, err
 		}

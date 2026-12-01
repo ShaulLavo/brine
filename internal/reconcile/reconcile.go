@@ -199,7 +199,7 @@ func (r Reconciler) reconcileUnderLocks(ctx context.Context, lock, launch ops.Lo
 					return report, err
 				}
 				outcome.After = current.State
-			} else if op.Kind.IsTask() && op.State == ops.Preflight {
+			} else if isSQLiteRetireReconcileRecovery(op, outcome) || (op.Kind.IsTask() && op.State == ops.Preflight) {
 				if err := r.completeTaskRecovery(ctx, op, outcome); err != nil {
 					return report, err
 				}
@@ -219,11 +219,22 @@ func (r Reconciler) reconcileUnderLocks(ctx context.Context, lock, launch ops.Lo
 }
 
 type sqliteRetireRecoveryStore interface {
-	MarkSQLiteRetireRecovery(context.Context, ops.Operation, string) error
+	ReconcileSQLiteRetireRecovery(context.Context, ops.Operation, ops.State, string) error
+}
+
+func isSQLiteRetireKind(kind ops.Kind) bool {
+	return kind == ops.SQLiteRetire || kind == ops.SQLiteRetireResolve
+}
+
+func isSQLiteRetireReconcileRecovery(op ops.Operation, outcome Outcome) bool {
+	if !isSQLiteRetireKind(op.Kind) || outcome.After != ops.RecoveryRequired {
+		return false
+	}
+	return op.State == ops.Queued || op.State == ops.LaunchUnknown || op.State == ops.Preflight
 }
 
 func (r Reconciler) completeTaskRecovery(ctx context.Context, op ops.Operation, outcome Outcome) error {
-	if op.Kind != ops.SQLiteRetire && op.Kind != ops.SQLiteRetireResolve {
+	if !isSQLiteRetireKind(op.Kind) {
 		return r.Store.CompleteTask(ctx, op.ID, outcome.After, ops.TaskOutcome{Error: result.RecoveryRequired})
 	}
 	retireStore, ok := r.Store.(sqliteRetireRecoveryStore)
@@ -234,7 +245,7 @@ func (r Reconciler) completeTaskRecovery(ctx context.Context, op ops.Operation, 
 	if code == "" {
 		code = "recovery_required"
 	}
-	return retireStore.MarkSQLiteRetireRecovery(ctx, op, code)
+	return retireStore.ReconcileSQLiteRetireRecovery(ctx, op, op.State, code)
 }
 
 type continuation struct {

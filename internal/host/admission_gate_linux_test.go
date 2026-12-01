@@ -233,3 +233,51 @@ func TestAdmissionClosedMetadataAndDiagnosticComposition(t *testing.T) {
 	}
 	assertEmptyGateState(t, dir)
 }
+
+func TestAdmissionExclusiveBlocksUndoUntilRestrictedReaderCloses(t *testing.T) {
+	ctx := t.Context()
+	directory := gateDirectory(t)
+	dir := gateStateDir(t)
+	if err := store.Initialize(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	proof, err := store.InspectInitializedStore(ctx, dir)
+	if err != nil || proof == nil || proof.Partial {
+		t.Fatalf("unexpected proof: %+v %v", proof, err)
+	}
+
+	// Open a real admitted restricted reader and hold a live SQLite read handle.
+	reader, err := openState(ctx, dir, stateReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	if _, err := reader.InventoryState(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// While the restricted reader holds its admission lease, undo's exclusive lease must refuse.
+	if exclusive, err := directory.AcquireExclusive(ctx); exclusive != nil || !errors.Is(err, admission.ErrClosed) {
+		if exclusive != nil {
+			_ = exclusive.Close()
+		}
+		t.Fatalf("AcquireExclusive succeeded while restricted reader was open: %v %v", exclusive, err)
+	}
+	// Reader remains fully operational on the intact store.
+	if _, err := reader.InventoryState(ctx); err != nil {
+		t.Fatalf("reader failed after refused exclusive drain: %v", err)
+	}
+
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	exclusive, err := directory.AcquireExclusive(ctx)
+	if err != nil {
+		t.Fatalf("AcquireExclusive failed after reader closed: %v", err)
+	}
+	defer func() { _ = exclusive.Close() }()
+	if err := store.RemoveInitializedStore(ctx, dir, *proof); err != nil {
+		t.Fatalf("RemoveInitializedStore failed under exclusive admission lease: %v", err)
+	}
+	assertEmptyGateState(t, dir)
+}

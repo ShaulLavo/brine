@@ -73,6 +73,12 @@ func (h *host) undoControlStore(ctx context.Context) error {
 	if h.r.ControlStore == nil {
 		return nil
 	}
+	if h.undoLease == nil && h.r.Admission != nil {
+		if err := h.acquireUndoAdmission(ctx); err != nil {
+			return err
+		}
+		defer func() { _ = h.releaseUndoAdmission() }()
+	}
 	proof, err := json.Marshal(h.r.ControlStore)
 	if err != nil {
 		return err

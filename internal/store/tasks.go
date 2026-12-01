@@ -39,11 +39,15 @@ func refuseGenericSQLiteCompletion(ctx context.Context, tx *sql.Tx, id string, s
 }
 
 func completeTaskTx(ctx context.Context, tx *sql.Tx, id string, state ops.State, outcome ops.TaskOutcome) error {
+	return completeTaskFromStateTx(ctx, tx, id, ops.Preflight, state, outcome)
+}
+
+func completeTaskFromStateTx(ctx context.Context, tx *sql.Tx, id string, expected, state ops.State, outcome ops.TaskOutcome) error {
 	op, err := scanOperation(tx.QueryRowContext(ctx, "SELECT id,COALESCE(plan_id,''),requester,idempotency_key,state,created_at,updated_at,kind,app,secret_ref,recovery_of FROM operations WHERE id=?", id))
 	if err != nil {
 		return err
 	}
-	if op.State != ops.Preflight || !ops.CanTransitionFor(op.Kind, op.State, state) {
+	if op.State != expected || !ops.CanTransitionFor(op.Kind, op.State, state) {
 		return &ops.StateConflictError{Current: op.State}
 	}
 	op.State = state
@@ -52,7 +56,7 @@ func completeTaskTx(ctx context.Context, tx *sql.Tx, id string, state ops.State,
 		return ErrInvalid
 	}
 	updated, err := tx.ExecContext(ctx, "UPDATE operations SET state=?,updated_at=?,outcome=? WHERE id=? AND state=? AND outcome IS NULL",
-		state, timestamp(), canonical, id, ops.Preflight)
+		state, timestamp(), canonical, id, expected)
 	if err != nil {
 		return err
 	}

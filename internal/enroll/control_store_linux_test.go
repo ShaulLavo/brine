@@ -7,13 +7,16 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 
+	"github.com/ShaulLavo/brine/internal/admission"
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/store"
@@ -437,4 +440,102 @@ func TestEnrollmentControlStoreResumesPartialBootstrapAndLostProof(t *testing.T)
 			t.Fatal("accepted 0-byte control.db without durable enrollment intent")
 		}
 	})
+}
+
+func TestUndoRefusesWhileAdmittedReaderHoldsTransaction(t *testing.T) {
+	ctx := t.Context()
+	h, _, homeDir, stateDir := newControlStoreTestHost(t)
+	h.save = func(Journal) error { return nil }
+	lockDir := t.TempDir()
+	lockRoot, err := os.OpenRoot(lockDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lockRoot.Close() }()
+	if err := lockRoot.WriteFile("admission.lock", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h.r.Admission = &admissionIdentity{}
+	h.acquireAdmission = func(context.Context) (io.Closer, error) {
+		f, err := lockRoot.Open("admission.lock")
+		if err != nil {
+			return nil, err
+		}
+		if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			_ = f.Close()
+			if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+				return nil, admission.ErrClosed
+			}
+			return nil, err
+		}
+		return f, nil
+	}
+
+	storeMem := &memoryJournalHost{host: h}
+	if err := Apply(ctx, storeMem, &h.r.Journal, controlStoreStep(h)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an admitted restricted reader holding a shared admission flock
+	// and an active SQLite read transaction on control.db.
+	readerLease, err := lockRoot.Open("admission.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = readerLease.Close() }()
+	if err := unix.Flock(int(readerLease.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	u := url.URL{Scheme: "file", Path: filepath.Join(stateDir, "control.db")}
+	q := u.Query()
+	q.Set("mode", "ro")
+	q.Add("_pragma", "query_only(ON)")
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gen int64
+	if err := tx.QueryRowContext(ctx, "SELECT generation FROM target WHERE singleton=1").Scan(&gen); err != nil {
+		t.Fatal(err)
+	}
+
+	// While the reader holds its admission lease, undo must refuse without unlinking control.db.
+	if err := h.acquireUndoAdmission(ctx); !errors.Is(err, admission.ErrClosed) {
+		t.Fatalf("acquireUndoAdmission succeeded with active reader: %v", err)
+	}
+	if err := h.undoControlStore(ctx); !errors.Is(err, admission.ErrClosed) {
+		t.Fatalf("undoControlStore succeeded with active reader: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(stateDir, "control.db")); err != nil {
+		t.Fatalf("control.db unlinked despite active reader: %v", err)
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT generation FROM target WHERE singleton=1").Scan(&gen); err != nil {
+		t.Fatalf("active reader transaction broken after refused undo: %v", err)
+	}
+
+	// Closing the reader transaction and releasing its admission lease lets undo succeed.
+	if err := errors.Join(tx.Rollback(), db.Close(), readerLease.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.acquireUndoAdmission(ctx); err != nil {
+		t.Fatalf("acquireUndoAdmission failed after reader closed: %v", err)
+	}
+	defer func() { _ = h.releaseUndoAdmission() }()
+	if err := h.checkUndoHomeDir(ctx, homeDir); err != nil {
+		t.Fatalf("checkUndoHomeDir failed after reader closed: %v", err)
+	}
+	if err := Undo(ctx, storeMem, &h.r.Journal, controlStoreStep(h)); err != nil {
+		t.Fatalf("Undo failed after reader closed: %v", err)
+	}
+	for _, name := range []string{"control.db", "control.db-wal", "control.db-shm", "mutation.lock", "launch.lock"} {
+		if _, err := os.Lstat(filepath.Join(stateDir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("bootstrap file %s survived undo: %v", name, err)
+		}
+	}
 }

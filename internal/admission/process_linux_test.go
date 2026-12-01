@@ -49,3 +49,36 @@ func TestLeaseDrainsOnlyOnClose(t *testing.T) {
 	}
 	assertOpen(t, d, false)
 }
+
+func TestAcquireExclusiveRefusesWhileReaderHoldsLease(t *testing.T) {
+	d, _ := fixture(t)
+	reader, err := d.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	if exclusive, err := d.AcquireExclusive(t.Context()); exclusive != nil || !errors.Is(err, ErrClosed) {
+		if exclusive != nil {
+			_ = exclusive.Close()
+		}
+		t.Fatalf("AcquireExclusive succeeded while reader held lease: %v %v", exclusive, err)
+	}
+	mustClose(t, reader)
+	exclusive, err := d.AcquireExclusive(t.Context())
+	if err != nil {
+		t.Fatalf("AcquireExclusive failed after reader closed: %v", err)
+	}
+	t.Cleanup(func() { _ = exclusive.Close() })
+	if blocked, err := d.Acquire(t.Context()); blocked != nil || !errors.Is(err, ErrClosed) {
+		if blocked != nil {
+			_ = blocked.Close()
+		}
+		t.Fatalf("shared Acquire succeeded while exclusive lease was held: %v %v", blocked, err)
+	}
+	mustClose(t, exclusive)
+	reopened, err := d.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("shared Acquire failed after exclusive lease closed: %v", err)
+	}
+	mustClose(t, reopened)
+}
