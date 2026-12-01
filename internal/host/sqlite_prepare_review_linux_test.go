@@ -448,6 +448,7 @@ func sqlitePrepFixtureUID(t *testing.T) uint32 {
 	uid := int64(os.Geteuid())
 	if uid < 0 || uid >= math.MaxUint32 {
 		t.Fatal("fixture UID outside bounded range")
+		return 0
 	}
 	return uint32(uid)
 }
