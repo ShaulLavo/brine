@@ -26,7 +26,7 @@ func TestSQLiteRetireStrictCommands(t *testing.T) {
 	for _, raw := range []string{strings.Replace(resolve, `"abandon"`, `"purge"`, 1), strings.Replace(resolve, `"abandon"`, `null`, 1), strings.Replace(resolve, `"fixture"`, `null`, 1), strings.Replace(resolve, `"original"`, `null`, 1), strings.TrimSuffix(resolve, "}") + `,"extra":true}`, strings.Replace(resolve, `"disposition"`, `"Disposition"`, 1)} {
 		rejectSQLiteRetireRequest(t, "sqlite_retire_resolve", raw)
 	}
-	if OperationTimeout("sqlite_retire_inspect") != OperationTimeout("native_retire_inspect") || CallTimeout("sqlite_retire_resolve") != CallTimeout("native_retire_resolve") {
+	if OperationTimeout("sqlite_retire_inspect") != RequestTimeout || CallTimeout("sqlite_retire_resolve") != RequestTimeout {
 		t.Fatal("retire budgets drifted")
 	}
 }

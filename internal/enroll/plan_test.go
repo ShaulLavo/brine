@@ -48,6 +48,11 @@ func TestPlanFixedChanges(t *testing.T) {
 			t.Errorf("missing %s", want)
 		}
 	}
+	for _, retired := range []string{"allow_workspace_observation", "restic", "native-reader"} {
+		if strings.Contains(text, retired) {
+			t.Errorf("enrollment plan still describes %s", retired)
+		}
+	}
 }
 
 func TestEnrollmentKeepsSQLiteBaselineAndAdmitsQualifiedInstalledNativeCaddy(t *testing.T) {

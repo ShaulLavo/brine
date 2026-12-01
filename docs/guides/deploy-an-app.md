@@ -139,7 +139,7 @@ KEY=$(openssl rand -hex 16)
   --plan-id PLAN_ID --idempotency-key "$KEY"
 ```
 
-If the connection drops, run `permissions status` with the same key. Never invent a second key for the same change. This command edits registries, domains, CDN bindings and exact per-app secret-reference grants. To allow a secret reference, use a separate reviewed permission plan. See the [configuration reference](../reference/configuration.md#operator-policy).
+If the connection drops, run `permissions status` with the same key. Never invent a second key for the same change. This command edits registries, domains, UDP grants and exact per-app secret-reference grants. To allow a secret reference, use a separate reviewed permission plan. See the [configuration reference](../reference/configuration.md#operator-policy).
 
 ## Plan and apply a deployment
 

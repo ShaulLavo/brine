@@ -84,7 +84,7 @@ func sqliteStatusTransportCase(t *testing.T, cancelParent bool) {
 	if runner.clientDeadline.Before(started.Add(dispatch.CallTimeout("sqlite_backup_status"))) || runner.clientDeadline.After(started.Add(dispatch.CallTimeout("sqlite_backup_status")+time.Second)) {
 		t.Fatal("client omitted shared operation budget")
 	}
-	if dispatch.OperationTimeout("sqlite_backup_status") != time.Minute || dispatch.CallTimeout("sqlite_backup_status") != dispatch.RequestTimeout+time.Minute+dispatch.ReviewCleanupTimeout+dispatch.SSHConnectTimeout || dispatch.CallTimeout("native_backup_status") != dispatch.RequestTimeout {
+	if dispatch.OperationTimeout("sqlite_backup_status") != time.Minute || dispatch.CallTimeout("sqlite_backup_status") != dispatch.RequestTimeout+time.Minute+dispatch.ReviewCleanupTimeout+dispatch.SSHConnectTimeout || dispatch.CallTimeout("status") != dispatch.RequestTimeout {
 		t.Fatal("unrelated operation deadline changed")
 	}
 }
