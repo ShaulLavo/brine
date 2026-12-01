@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
@@ -211,15 +212,48 @@ func TestConcurrentEventOrdering(t *testing.T) {
 			t.Fatal("nonmonotonic sequence")
 		}
 	}
-	if _, e = s.db.Exec("DELETE FROM events WHERE operation_id=?", op); e == nil {
-		t.Fatal("event deletion allowed")
-	}
-	if _, e = s.db.Exec("UPDATE events SET kind='changed' WHERE operation_id=?", op); e == nil {
-		t.Fatal("event update allowed")
-	}
 	if _, e = s.AppendEvent(context.Background(), op, Event{Kind: "step", Payload: bytes.Repeat([]byte("x"), MaxEventBytes+1)}); e == nil {
 		t.Fatal("unbounded payload")
 	}
+}
+
+func commitTestRelease(t testing.TB, s *Store, app string, r Release, key string) Release {
+	t.Helper()
+	ctx := context.Background()
+	op, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: r.PlanID}, "test-requester", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]ops.State{{ops.Queued, ops.Preflight}, {ops.Preflight, ops.Preparing}, {ops.Preparing, ops.Committing}} {
+		if err := s.TransitionOperation(ctx, op.ID, pair[0], pair[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.ID = op.ID
+	if err := s.CommitRelease(ctx, app, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(ctx, op.ID, ops.Committing, ops.Succeeded); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func holdTestFence(t testing.TB, s *Store, dbID data.DatabaseID, app, key string) data.QuiescenceFence {
+	t.Helper()
+	ctx := context.Background()
+	op, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.RestoreTest, App: app, SecretRef: "test-fence"}, "test-requester", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(ctx, op.ID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	fence, err := s.HoldDataFence(ctx, dbID, op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fence
 }
 
 func stateDir(t testing.TB) string {
@@ -243,10 +277,7 @@ func release(t testing.TB, s *Store, id string) Release {
 func TestReleaseHeadsAndBrineStateRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
-	r := release(t, s, "release-0001")
-	if e := s.CommitRelease(ctx, "hello", r); e != nil {
-		t.Fatal(e)
-	}
+	r := commitTestRelease(t, s, "hello", release(t, s, "release-0001"), "r1")
 	in := fixture(t)
 	raw, e := os.ReadFile("../target/testdata/one-app.json")
 	if e != nil {
@@ -264,11 +295,7 @@ func TestReleaseHeadsAndBrineStateRoundTrip(t *testing.T) {
 	if e != nil || p.Kind != plan.NoOp {
 		t.Fatalf("round trip %s %v %+v", p.Kind, e, p.Conflicts)
 	}
-	r2 := r
-	r2.ID = "release-0002"
-	if e = s.CommitRelease(ctx, "hello", r2); e != nil {
-		t.Fatal(e)
-	}
+	r2 := commitTestRelease(t, s, "hello", r, "r2")
 	if e = s.CommitRelease(ctx, "hello", r2); e != nil {
 		t.Fatal(e)
 	}
@@ -297,7 +324,16 @@ func TestPlanCanonicalAndDesiredTampering(t *testing.T) {
 		t.Run(column, func(t *testing.T) {
 			s := openTest(t)
 			id, _ := saved(t, s)
-			if _, e := s.db.Exec("UPDATE plans SET "+column+"=? WHERE id=?", []byte(`{}`), id); e != nil {
+			var val any = []byte(`{}`)
+			if column == "content_hash" {
+				val = "sha256:" + strings.Repeat("0", 64)
+			}
+			queries := map[string]string{
+				"canonical":    "UPDATE plans SET canonical=? WHERE id=?",
+				"desired":      "UPDATE plans SET desired=? WHERE id=?",
+				"content_hash": "UPDATE plans SET content_hash=? WHERE id=?",
+			}
+			if _, e := s.db.Exec(queries[column], val, id); e != nil {
 				t.Fatal(e)
 			}
 			_, _, e := s.LoadPlan(context.Background(), id)
@@ -342,6 +378,9 @@ func TestIdempotencyConflictAcrossPlans(t *testing.T) {
 func TestConcurrentStoresShareIdempotencyAndEventSequence(t *testing.T) {
 	ctx := context.Background()
 	dir := stateDir(t)
+	if e := Initialize(ctx, dir); e != nil {
+		t.Fatal(e)
+	}
 	a, e := OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
@@ -426,6 +465,9 @@ var _ interface {
 func TestConditionalTransitionsRaceWithoutOverwritingWinner(t *testing.T) {
 	ctx := context.Background()
 	dir := stateDir(t)
+	if e := Initialize(ctx, dir); e != nil {
+		t.Fatal(e)
+	}
 	a, e := OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
@@ -522,10 +564,7 @@ func assertOpenRefusesAuxiliarySymlink(t *testing.T, name string) {
 func TestAppHistoryQueries(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
-	r := release(t, s, "release-one")
-	if e := s.CommitRelease(ctx, "hello", r); e != nil {
-		t.Fatal(e)
-	}
+	r := commitTestRelease(t, s, "hello", release(t, s, "release-one"), "release-one")
 	got, e := s.ReleaseByID(ctx, "hello", r.ID)
 	if e != nil || !reflect.DeepEqual(got, r) {
 		t.Fatal(got, e)
@@ -533,8 +572,8 @@ func TestAppHistoryQueries(t *testing.T) {
 	if _, e = s.ReleaseByID(ctx, "other", r.ID); !errors.Is(e, ErrNotFound) {
 		t.Fatal(e)
 	}
-	if _, e = s.LastOperation(ctx, "hello"); !errors.Is(e, ErrNotFound) {
-		t.Fatal(e)
+	if gotOp, e := s.LastOperation(ctx, "hello"); e != nil || gotOp.ID != r.ID {
+		t.Fatal(gotOp, e)
 	}
 	first, _, e := s.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: r.PlanID}, "requester", "first")
 	if e != nil {
@@ -567,10 +606,7 @@ func TestAppHistoryQueries(t *testing.T) {
 
 func TestLoadBrineStateCurrentPlanID(t *testing.T) {
 	s := openTest(t)
-	r := release(t, s, "current")
-	if err := s.CommitRelease(t.Context(), "hello", r); err != nil {
-		t.Fatal(err)
-	}
+	r := commitTestRelease(t, s, "hello", release(t, s, "current"), "hello-current")
 	in := fixture(t)
 	in.Desired.Name = "zeta"
 	in.Desired.Domains = []spec.Domain{"zeta.example.com"}
@@ -583,9 +619,7 @@ func TestLoadBrineStateCurrentPlanID(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := Release{ID: "zeta-current", PlanID: id, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: []target.Unit{{Name: "zeta.container", Hash: r.Units[0].Hash}}, CaddyFile: target.CaddyFile{Name: "zeta.caddy", Hash: r.CaddyFile.Hash}}
-	if err := s.CommitRelease(t.Context(), "zeta", other); err != nil {
-		t.Fatal(err)
-	}
+	commitTestRelease(t, s, "zeta", other, "zeta-current")
 	state, err := s.LoadBrineState(t.Context(), in.Snapshot.Identity, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -604,10 +638,7 @@ func TestLoadBrineStateRejectsCurrentIntegrityFailures(t *testing.T) {
 func checkCurrentIntegrityFailure(t *testing.T, kind string) {
 	t.Helper()
 	s := openTest(t)
-	r := release(t, s, "current")
-	if err := s.CommitRelease(t.Context(), "hello", r); err != nil {
-		t.Fatal(err)
-	}
+	r := commitTestRelease(t, s, "hello", release(t, s, "current"), "integrity-current")
 	identity := fixture(t).Snapshot.Identity
 	if kind == "target" {
 		identity.ID = "different-target"
@@ -631,12 +662,12 @@ func corruptCurrentRecord(t *testing.T, s *Store, r Release, kind string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var raw []byte
+	var val any
 	switch kind {
 	case "plan_body", "desired_body":
-		raw = []byte(`{}`)
+		val = []byte(`{}`)
 	case "plan_hash", "desired_hash":
-		raw = []byte("sha256:" + strings.Repeat("f", 64))
+		val = "sha256:" + strings.Repeat("f", 64)
 	case "plan_app", "plan_policy", "plan_schema":
 		if kind == "plan_app" {
 			p.App = "other"
@@ -647,7 +678,7 @@ func corruptCurrentRecord(t *testing.T, s *Store, r Release, kind string) {
 		if kind == "plan_schema" {
 			p.SchemaVersion++
 		}
-		raw, err = p.CanonicalBytes()
+		val, err = p.CanonicalBytes()
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -659,8 +690,9 @@ func corruptCurrentRecord(t *testing.T, s *Store, r Release, kind string) {
 		"desired_hash": "UPDATE plans SET desired_hash=? WHERE id=?",
 	}
 	if query, ok := queries[kind]; ok {
-		_, err = s.db.ExecContext(t.Context(), query, raw, r.PlanID)
+		_, err = s.db.ExecContext(t.Context(), query, val, r.PlanID)
 	} else {
+		raw := val.([]byte)
 		_, err = s.db.ExecContext(t.Context(), "UPDATE plans SET canonical=?,content_hash=? WHERE id=?", raw, digest(raw), r.PlanID)
 	}
 	if err != nil {
@@ -670,9 +702,6 @@ func corruptCurrentRecord(t *testing.T, s *Store, r Release, kind string) {
 
 func corruptReleaseRecord(t *testing.T, s *Store, r Release, kind string) {
 	t.Helper()
-	if _, err := s.db.ExecContext(t.Context(), "DROP TRIGGER releases_no_update"); err != nil {
-		t.Fatal(err)
-	}
 	if kind == "release_hash" {
 		if _, err := s.db.ExecContext(t.Context(), "UPDATE releases SET content_hash='invalid' WHERE id=?", r.ID); err != nil {
 			t.Fatal(err)

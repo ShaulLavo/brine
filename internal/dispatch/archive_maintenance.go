@@ -9,24 +9,10 @@ import (
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
 	"github.com/ShaulLavo/brine/internal/data"
-	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/strictjson"
 )
 
-type ArchiveMaintenancePlanArgs struct {
-	ArchiveID data.ArchiveID          `json:"archive_id"`
-	Kind      archive.MaintenanceKind `json:"kind"`
-}
-type ArchiveMaintenanceApplyArgs struct {
-	ArchiveID      data.ArchiveID `json:"archive_id"`
-	PlanID         string         `json:"plan_id"`
-	IdempotencyKey string         `json:"idempotency_key"`
-}
-type ArchiveMaintenanceResolveArgs struct {
-	OperationID    string `json:"operation_id"`
-	IdempotencyKey string `json:"idempotency_key"`
-}
 type ArchiveMaintenanceStatusArgs struct {
 	ArchiveID data.ArchiveID `json:"archive_id"`
 }
@@ -47,44 +33,11 @@ func (ArchiveCredentialSetArgs) GoString() string             { return "[private
 func (ArchiveCredentialSetArgs) MarshalJSON() ([]byte, error) { return []byte(`{"private":true}`), nil }
 
 type ArchiveMaintenanceOperations interface {
-	PlanMaintenance(context.Context, ArchiveMaintenancePlanArgs) (archive.MaintenancePlan, error)
-	ApplyMaintenance(context.Context, ArchiveMaintenanceApplyArgs) (jobs.Accepted, error)
-	ResolveMaintenance(context.Context, ArchiveMaintenanceResolveArgs) (jobs.Accepted, error)
 	ArchiveStatus(context.Context, ArchiveMaintenanceStatusArgs) (archive.MaintenanceStatus, error)
 	PlanArchiveCredentials(context.Context, ArchiveCredentialPlanArgs) (backupcredentials.ArchivePlan, error)
 	SetArchiveCredentials(context.Context, ArchiveCredentialSetArgs) (backupcredentials.ArchiveReceipt, error)
 }
 
-func decodeArchiveMaintenancePlan(raw json.RawMessage) (any, error) {
-	if _, err := strictjson.Object(raw, "archive_id", "kind"); err != nil {
-		return nil, strictjson.ErrObject
-	}
-	var a ArchiveMaintenancePlanArgs
-	if json.Unmarshal(raw, &a) != nil || !data.ValidID(string(a.ArchiveID)) || a.Kind != archive.VerifyRetention && a.Kind != archive.PurgeArchive && a.Kind != archive.ExpireArchive {
-		return nil, strictjson.ErrObject
-	}
-	return a, nil
-}
-func decodeArchiveMaintenanceApply(raw json.RawMessage) (any, error) {
-	if _, err := strictjson.Object(raw, "archive_id", "plan_id", "idempotency_key"); err != nil {
-		return nil, strictjson.ErrObject
-	}
-	var a ArchiveMaintenanceApplyArgs
-	if json.Unmarshal(raw, &a) != nil || !data.ValidID(string(a.ArchiveID)) || !jobs.ValidPlanID(a.PlanID) || !data.ValidID(a.IdempotencyKey) {
-		return nil, strictjson.ErrObject
-	}
-	return a, nil
-}
-func decodeArchiveMaintenanceResolve(raw json.RawMessage) (any, error) {
-	if _, err := strictjson.Object(raw, "operation_id", "idempotency_key"); err != nil {
-		return nil, strictjson.ErrObject
-	}
-	var a ArchiveMaintenanceResolveArgs
-	if json.Unmarshal(raw, &a) != nil || !jobs.ValidID(a.OperationID) || !data.ValidID(a.IdempotencyKey) {
-		return nil, strictjson.ErrObject
-	}
-	return a, nil
-}
 func decodeArchiveMaintenanceStatus(raw json.RawMessage) (any, error) {
 	if _, err := strictjson.Object(raw, "archive_id"); err != nil {
 		return nil, strictjson.ErrObject
@@ -158,12 +111,6 @@ func (s *Server) archiveMaintenance(ctx context.Context, args any) (any, error) 
 		return nil, result.New(result.DependencyMissing, nil)
 	}
 	switch a := args.(type) {
-	case ArchiveMaintenancePlanArgs:
-		return s.ArchiveMaintenance.PlanMaintenance(ctx, a)
-	case ArchiveMaintenanceApplyArgs:
-		return s.ArchiveMaintenance.ApplyMaintenance(ctx, a)
-	case ArchiveMaintenanceResolveArgs:
-		return s.ArchiveMaintenance.ResolveMaintenance(ctx, a)
 	case ArchiveMaintenanceStatusArgs:
 		return s.ArchiveMaintenance.ArchiveStatus(ctx, a)
 	case ArchiveCredentialPlanArgs:

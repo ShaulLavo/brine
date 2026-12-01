@@ -105,8 +105,22 @@ func (fx *prepFixture) commitRelease(in plan.Input, id string) {
 	if err != nil {
 		fx.t.Fatal(err)
 	}
-	release := Release{ID: id, PlanID: planID, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: []target.Unit{{Name: fx.app + ".container", Hash: "sha256:" + strings.Repeat("b", 64)}}, CaddyFile: target.CaddyFile{Name: fx.app + ".caddy", Hash: "sha256:" + strings.Repeat("c", 64)}}
+	op, _, err := fx.s.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: planID}, prepRequester, "release-key-"+id)
+	if err != nil {
+		fx.t.Fatal(err)
+	}
+	for _, pair := range [][2]ops.State{
+		{ops.Queued, ops.Preflight}, {ops.Preflight, ops.Preparing}, {ops.Preparing, ops.Committing},
+	} {
+		if err = fx.s.TransitionOperation(ctx, op.ID, pair[0], pair[1]); err != nil {
+			fx.t.Fatal(err)
+		}
+	}
+	release := Release{ID: op.ID, PlanID: planID, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: []target.Unit{{Name: fx.app + ".container", Hash: "sha256:" + strings.Repeat("b", 64)}}, CaddyFile: target.CaddyFile{Name: fx.app + ".caddy", Hash: "sha256:" + strings.Repeat("c", 64)}}
 	if err = fx.s.CommitRelease(ctx, fx.app, release); err != nil {
+		fx.t.Fatal(err)
+	}
+	if err = fx.s.TransitionOperation(ctx, op.ID, ops.Committing, ops.Succeeded); err != nil {
 		fx.t.Fatal(err)
 	}
 }

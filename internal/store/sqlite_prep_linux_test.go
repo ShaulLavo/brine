@@ -52,7 +52,7 @@ func TestSQLitePrepareFreshLTXCommitsJoinedAtomicCompletion(t *testing.T) {
 	if err != nil || status.State != sqliteprep.Succeeded || !status.Claimed || status.Receipt == nil || *status.Receipt != result.Receipt {
 		t.Fatalf("task read: %+v %v", status, err)
 	}
-	if n := fx.count("SELECT count(*) FROM data_restore_points WHERE id=?", p.point.Source.Point.ID); n != 1 {
+	if n := fx.count("SELECT count(*) FROM backup_points WHERE id=?", p.point.Source.Point.ID); n != 1 {
 		t.Fatalf("source point rows: %d", n)
 	}
 	assertSQLiteFenceProtected(t, fx, p.intent.Fence)
@@ -64,10 +64,7 @@ func assertSQLiteFenceProtected(t *testing.T, fx *prepFixture, f data.Quiescence
 	if err := fx.s.ReleaseDataFence(ctx, f.ID, f.OperationID); !errors.Is(err, ErrConflict) {
 		t.Fatalf("generic release: %v", err)
 	}
-	if _, err := fx.s.db.ExecContext(ctx, "UPDATE data_fences SET state='released' WHERE id=?", f.ID); err == nil {
-		t.Fatal("raw release bypassed the preparation trigger")
-	}
-	if fx.count("SELECT count(*) FROM data_fences WHERE id=? AND state='held' AND operation_id=?", f.ID, f.OperationID) != 1 {
+	if fx.count("SELECT count(*) FROM databases WHERE id=? AND fence_id=? AND fence_owner=?", f.DatabaseID, f.ID, f.OperationID) != 1 {
 		t.Fatal("original fence owner changed")
 	}
 }
@@ -76,22 +73,13 @@ func TestSQLitePreparationRecordsAreImmutable(t *testing.T) {
 	fx := newPrepFixture(t)
 	fx.prepared(prepID("1"))
 	ctx := context.Background()
-	for _, statement := range []string{
-		"UPDATE data_sqlite_preparations SET mode='supersede_live'",
-		"DELETE FROM data_sqlite_preparations",
-		"UPDATE data_sqlite_preparation_events SET stage='verified'",
-		"DELETE FROM data_sqlite_preparation_events",
-		"UPDATE data_sqlite_prepared_points SET source_point_id=source_point_id",
-		"DELETE FROM data_sqlite_prepared_points",
-		"UPDATE data_sqlite_task_inputs SET app='other'",
-		"UPDATE data_fences SET operation_id='other'",
-	} {
-		if _, err := fx.s.db.ExecContext(ctx, statement); err == nil {
-			t.Fatalf("mutated protected record: %s", statement)
-		}
+	// Tampering with canonical bytes breaks content_hash integrity on readback.
+	if _, err := fx.s.db.ExecContext(ctx, "UPDATE plans SET canonical=CAST(replace(CAST(canonical AS TEXT), 'fresh', 'supersede_live') AS BLOB) WHERE id=? AND kind=?", sqlitePrepKey(prepID("1")), sqlitePrepPlanKind); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := fx.s.db.ExecContext(ctx, "INSERT INTO data_sqlite_preparation_events SELECT preparation_id,seq+1,'verified',canonical FROM data_sqlite_preparation_events ORDER BY seq DESC LIMIT 1"); err == nil {
-		t.Fatal("event appended after prepared")
+	var integrity *IntegrityError
+	if _, err := readSQLitePreparation(ctx, fx.s.db, prepID("1")); !errors.As(err, &integrity) {
+		t.Fatalf("expected integrity error after canonical tamper, got: %v", err)
 	}
 }
 
@@ -120,7 +108,7 @@ func TestSQLitePrepareSupersedeReverifyKeepsOriginSource(t *testing.T) {
 	if !fx.preparation(prepID("1")).consumed || fx.state(task.OperationID) != ops.Succeeded {
 		t.Fatal("predecessor not atomically consumed")
 	}
-	if fx.count("SELECT count(*) FROM data_restore_points WHERE id=?", first.SourcePointID) != 1 {
+	if fx.count("SELECT count(*) FROM backup_points WHERE id=?", first.SourcePointID) != 1 {
 		t.Fatal("origin restore point duplicated")
 	}
 	// A further successor still resolves the original coverage origin.

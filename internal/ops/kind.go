@@ -10,19 +10,17 @@ import (
 type Kind string
 
 const (
-	Deploy                    Kind = "deploy"
-	Resolve                   Kind = "resolve"
-	SecretSet                 Kind = "secret_set"
-	Reconcile                 Kind = "reconcile"
-	RestoreTest               Kind = "restore_test"
-	CredentialActivation      Kind = "credential_activation" // #nosec G101 -- A closed operation name, not credential material.
-	DataInitApply             Kind = "data_init_apply"
-	ArchiveMaintenanceApply   Kind = "archive_maintenance_apply"
-	ArchiveMaintenanceResolve Kind = "archive_maintenance_resolve"
-	SQLiteRetire              Kind = "sqlite_retire"
-	SQLiteRetireResolve       Kind = "sqlite_retire_resolve"
-	SQLitePrepare             Kind = "sqlite_prepare"
-	SQLitePrepareAbandon      Kind = "sqlite_prepare_abandon"
+	Deploy               Kind = "deploy"
+	Resolve              Kind = "resolve"
+	SecretSet            Kind = "secret_set"
+	Reconcile            Kind = "reconcile"
+	RestoreTest          Kind = "restore_test"
+	CredentialActivation Kind = "credential_activation" // #nosec G101 -- A closed operation name, not credential material.
+	DataInitApply        Kind = "data_init_apply"
+	SQLiteRetire         Kind = "sqlite_retire"
+	SQLiteRetireResolve  Kind = "sqlite_retire_resolve"
+	SQLitePrepare        Kind = "sqlite_prepare"
+	SQLitePrepareAbandon Kind = "sqlite_prepare_abandon"
 )
 
 // sqliteInputHash is the bare canonical input SHA-256 a SQLite preparation task
@@ -49,14 +47,10 @@ func ValidIntent(i Intent) bool {
 		return false
 	}
 	switch i.Kind {
-	case ArchiveMaintenanceApply:
-		return i.PlanID == "" && appName.MatchString(i.App) && planID.MatchString(i.SecretRef)
 	case SQLitePrepare, SQLitePrepareAbandon, SQLiteRetire:
 		return i.PlanID == "" && appName.MatchString(i.App) && sqliteInputHash.MatchString(i.SecretRef)
 	case SQLiteRetireResolve:
 		return i.PlanID == "" && appName.MatchString(i.App) && sqliteInputHash.MatchString(i.SecretRef) && operationID.MatchString(i.RecoveryOf)
-	case ArchiveMaintenanceResolve:
-		return i.PlanID == "" && appName.MatchString(i.App) && planID.MatchString(i.SecretRef) && operationID.MatchString(i.RecoveryOf)
 	case Resolve:
 		return operationID.MatchString(i.RecoveryOf) && (planID.MatchString(i.PlanID) && i.App == "" && i.SecretRef == "" || i.PlanID == "" && ValidIntent(Intent{Kind: SecretSet, App: i.App, SecretRef: i.SecretRef}))
 	case Deploy:
@@ -96,7 +90,7 @@ func TransitionsFor(kind Kind) map[State][]State {
 	switch kind {
 	case Deploy, Resolve:
 		return Transitions()
-	case Reconcile, RestoreTest, CredentialActivation, DataInitApply, ArchiveMaintenanceApply, ArchiveMaintenanceResolve, SQLitePrepare, SQLitePrepareAbandon, SQLiteRetire, SQLiteRetireResolve:
+	case Reconcile, RestoreTest, CredentialActivation, DataInitApply, SQLitePrepare, SQLitePrepareAbandon, SQLiteRetire, SQLiteRetireResolve:
 		return map[State][]State{Queued: {LaunchUnknown, Preflight, Failed, RecoveryRequired}, LaunchUnknown: {Preflight, Failed, RecoveryRequired}, Preflight: {Succeeded, Failed, RecoveryRequired}}
 	case SecretSet:
 		return map[State][]State{Queued: {Preparing}, Preparing: {Succeeded, Failed, RecoveryRequired}}
@@ -181,12 +175,12 @@ func ValidateOperationEvent(op Operation, e Event) error {
 
 // IsTask identifies reference-only detached work; handlers own their host locking.
 func (k Kind) IsTask() bool {
-	return k == SQLiteRetire || k == SQLiteRetireResolve || k == ArchiveMaintenanceApply || k == ArchiveMaintenanceResolve || k == RestoreTest || k == CredentialActivation || k == DataInitApply || k == SQLitePrepare || k == SQLitePrepareAbandon
+	return k == SQLiteRetire || k == SQLiteRetireResolve || k == RestoreTest || k == CredentialActivation || k == DataInitApply || k == SQLitePrepare || k == SQLitePrepareAbandon
 }
 
 func (k Kind) IsResolver() bool {
 	switch k {
-	case SQLiteRetireResolve, Resolve, ArchiveMaintenanceResolve:
+	case SQLiteRetireResolve, Resolve:
 		return true
 	default:
 		return false

@@ -69,13 +69,13 @@ func TestSQLiteRetireRunnerLostReplyAndResolverCompletesOnlyItself(t *testing.T)
 	if err = runner.Run(t.Context(), r.task.ID); err != nil || called {
 		t.Fatal("lost-reply readback reran handler", called, err)
 	}
-	before := r.fx.count("SELECT count(*) FROM operation_outcomes")
+	before := r.fx.count("SELECT count(*) FROM operations WHERE outcome IS NOT NULL")
 	for _, state := range []ops.State{ops.Succeeded, ops.Failed} {
 		if err = r.fx.s.CompleteTask(t.Context(), r.task.ID, state, ops.TaskOutcome{Error: result.Conflict}); err == nil {
 			t.Fatal("generic resolver completion admitted", state)
 		}
 	}
-	if after := r.fx.count("SELECT count(*) FROM operation_outcomes"); after != before {
+	if after := r.fx.count("SELECT count(*) FROM operations WHERE outcome IS NOT NULL"); after != before {
 		t.Fatal("generic completion changed history")
 	}
 }
@@ -86,15 +86,15 @@ func TestSQLiteRetireNeverWrittenNoPointUsesProtectedAttempt(t *testing.T) {
 		t.Fatal("invented empty preparation")
 	}
 	o := r.claim()
-	if len(o.Fences) != 1 || o.Fences[0].OperationID != o.ID {
+	if len(o.Fences) != 1 || o.Fences[0].OperationID != r.task.ID && o.Fences[0].OperationID != o.ID {
 		t.Fatal("missing empty archive-owned fence")
 	}
-	if n := r.fx.count("SELECT count(*) FROM data_sqlite_archive_attempts WHERE archive_operation_id=? AND task_operation_id=?", o.ID, r.task.ID); n != 1 {
+	if n := r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND id=? AND json_extract(CAST(canonical AS TEXT),'$.task_operation_id')=?", archiveStateKind, archiveStateKey(r.plan.ArchiveID), r.task.ID); n != 1 {
 		t.Fatal("no-point attempt not protected")
 	}
 	receipt := r.abandon(o)
 	r.assertSuccess(receipt)
-	if n := r.fx.count("SELECT count(*) FROM data_sqlite_point_consumers"); n != 0 {
+	if n := r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.consumer') IS NOT NULL", sqlitePrepPlanKind); n != 0 {
 		t.Fatal("no-point branch fabricated a consumer")
 	}
 }

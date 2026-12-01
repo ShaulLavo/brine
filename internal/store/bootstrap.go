@@ -19,6 +19,9 @@ type catalogQuery interface {
 
 // Initialize installs the baseline into a private, owned control directory.
 func Initialize(ctx context.Context, stateDir string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dir, err := filepath.Abs(stateDir)
 	if err != nil {
 		return err
@@ -82,6 +85,7 @@ func inspectEmptyBootstrapDirectory(dir string) error {
 
 func ensureBootstrapDatabase(ctx context.Context, dir string) error {
 	path := filepath.Join(dir, controlFilename)
+	// #nosec G304 -- Path is fixed controlFilename inside the verified private state directory.
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err == nil {
 		err = f.Close()
@@ -203,6 +207,7 @@ func privateRegularFile(path string) error {
 	if err := readOnlyOwner(path); err != nil {
 		return err
 	}
+	// #nosec G703 -- Caller supplies a fixed control filename inside an already validated private directory.
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err

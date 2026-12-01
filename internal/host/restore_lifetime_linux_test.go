@@ -10,7 +10,7 @@ import (
 )
 
 func TestMetadataOnlyRestoreCallersUseDisposableLifetime(t *testing.T) {
-	for _, name := range []string{"archive_linux.go", "archive_maintenance_linux.go", "archive_recovery_linux.go", "data_init_linux.go"} {
+	for _, name := range []string{"archive_linux.go", "archive_recovery_linux.go", "data_init_linux.go"} {
 		assertMetadataRestoreLifetime(t, name)
 	}
 }

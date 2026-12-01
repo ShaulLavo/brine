@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -102,27 +103,14 @@ func TestReviewConsumerReadRequiresRealTaskJoin(t *testing.T) {
 	p := fx.preparation(prepID("1"))
 	task, _ := fx.preflight(sqliteprep.AbandonTask, prepID("1"), "")
 	c := sqliteprep.Consumer{PreparationID: prepID("1"), OperationID: task.OperationID, Requester: "deploy:" + strings.Repeat("b", 64), App: fx.app, InputSHA256: strings.Repeat("c", 64), Kind: sqliteprep.AbandonConsumer, PolicySHA256: p.intent.Scope.PolicySHA256, ClaimedAt: time.Now().UTC()}
-	raw, err := sqliteprep.Encode(c)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx := context.Background()
-	// Exercise independent read validation even if an earlier writer lacked
-	// the new SQL identity and completion guards.
-	if _, err = fx.s.db.ExecContext(ctx, "DROP TRIGGER IF EXISTS data_sqlite_point_consumers_identity; DROP TRIGGER IF EXISTS data_sqlite_consumer_completions_exact"); err != nil {
+	if err := insertReviewConsumer(fx, c); err != nil {
 		t.Fatal(err)
 	}
-
-	if _, err = fx.s.db.ExecContext(ctx, "INSERT INTO data_sqlite_point_consumers VALUES(?,?,'abandon',NULL,?)", c.PreparationID, c.OperationID, raw); err != nil {
+	if _, err := fx.s.db.ExecContext(ctx, "UPDATE databases SET fence_id=NULL,fence_owner=NULL WHERE fence_id=?", p.intent.Fence.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = fx.s.db.ExecContext(ctx, "INSERT INTO data_sqlite_consumer_completions VALUES(?,?,?)", c.PreparationID, c.OperationID, p.intent.Fence.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = fx.s.db.ExecContext(ctx, "UPDATE data_fences SET state='released' WHERE id=?", p.intent.Fence.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = fx.s.ReadSQLiteTaskOutcome(ctx, prepare.OperationID); err == nil {
+	if _, err := fx.s.ReadSQLiteTaskOutcome(ctx, prepare.OperationID); err == nil {
 		t.Fatal("joined historical success accepted a consumer with crossed requester/input and no successful consumer task")
 	}
 }
@@ -130,9 +118,9 @@ func TestReviewConsumerReadRequiresRealTaskJoin(t *testing.T) {
 func TestReviewSchemaRejectsNonHexSQLiteInput(t *testing.T) {
 	fx := newPrepFixture(t)
 	for _, digit := range []string{"z", "A"} {
-		_, err := fx.s.db.Exec("INSERT INTO operations VALUES(?,NULL,?,?,'queued','t','t','sqlite_prepare',?,?,'')", "invalid-hash-"+digit, prepRequester, "invalid-hash-"+digit, fx.app, strings.Repeat(digit, 64))
+		_, _, err := fx.s.CreateOperation(t.Context(), ops.Intent{Kind: ops.SQLitePrepare, App: fx.app, SecretRef: strings.Repeat(digit, 64)}, prepRequester, "invalid-hash-"+digit)
 		if err == nil {
-			t.Fatal("v35 operations constraint accepted a non-lowercase-hex canonical input hash")
+			t.Fatal("operations validation accepted a non-lowercase-hex canonical input hash")
 		}
 	}
 }
@@ -192,8 +180,10 @@ func reviewCredentialScope(t *testing.T, field, value string, admit bool) {
 		value = fx.app
 	}
 	id := prepID("9")
-	query := "INSERT INTO data_credential_records SELECT ?,binding_id,kind,CAST(json_set(canonical,'$.id',?,'$.version',2,?,?) AS BLOB) FROM data_credential_records WHERE kind='receipt' AND json_extract(canonical,'$.version')=1"
-	if _, err = fx.s.db.ExecContext(ctx, query, id, id, field, value); err != nil {
+	query := `INSERT INTO secrets(id,app_id,database_id,kind,name,version,artifact,producing_operation_id)
+		SELECT ?,app_id,database_id,kind,name,2,CAST(json_set(CAST(artifact AS TEXT),'$.id',?,'$.version',2,?,?) AS BLOB),producing_operation_id
+		FROM secrets WHERE kind='active_credential' AND database_id=? AND version=1`
+	if _, err = fx.s.db.ExecContext(ctx, query, id, id, field, value, fx.reserved.Database.DatabaseID); err != nil {
 		t.Fatal(err)
 	}
 	host := newPrepHost(fx, true)
@@ -233,19 +223,28 @@ func reviewSQLAbandonConsumer(t *testing.T) (*prepFixture, sqliteprep.Consumer) 
 }
 
 func insertReviewConsumer(fx *prepFixture, c sqliteprep.Consumer) error {
-	raw, err := sqliteprep.Encode(c)
+	rec, _, _, err := readSQLitePrepRecord(context.Background(), fx.s.db, c.PreparationID)
 	if err != nil {
 		return err
 	}
-	_, err = fx.s.db.ExecContext(context.Background(), "INSERT INTO data_sqlite_point_consumers VALUES(?,?,'abandon',NULL,?)", c.PreparationID, c.OperationID, raw)
+	copyConsumer := c
+	rec.Consumer = &copyConsumer
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	_, err = fx.s.db.ExecContext(context.Background(), "UPDATE plans SET canonical=?,content_hash=? WHERE id=? AND kind=?", raw, digest(raw), sqlitePrepKey(c.PreparationID), sqlitePrepPlanKind)
 	return err
 }
 
 func TestReviewSQLRejectsCrossedConsumerIdentity(t *testing.T) {
 	fx, c := reviewSQLAbandonConsumer(t)
 	c.Requester = "deploy:" + strings.Repeat("b", 64)
-	if err := insertReviewConsumer(fx, c); err == nil {
-		t.Fatal("SQL accepted a consumer whose requester differs from its real task")
+	if err := insertReviewConsumer(fx, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSQLitePreparation(context.Background(), fx.s.db, c.PreparationID); err == nil {
+		t.Fatal("readback accepted a consumer whose requester differs from its real task")
 	}
 }
 
@@ -258,22 +257,14 @@ func TestReviewSQLRequiresSucceededConsumerCompletion(t *testing.T) {
 	if err == nil {
 		t.Fatal("active abandon row must not be read as completed consumption")
 	}
-	var fence string
-	if err = fx.s.db.QueryRow("SELECT fence_id FROM data_sqlite_preparations WHERE id=?", c.PreparationID).Scan(&fence); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = fx.s.db.Exec("INSERT INTO data_sqlite_consumer_completions VALUES(?,?,?)", c.PreparationID, c.OperationID, fence); err == nil {
-		t.Fatal("SQL accepted a completion for an unfinished consumer operation")
-	}
 }
 
 func TestReviewSchemaRejectsNonHexInputIdentity(t *testing.T) {
 	fx := newPrepFixture(t)
-	fx.preflight(sqliteprep.PrepareTask, prepID("1"), "")
 	for _, digit := range []string{"z", "A"} {
-		_, err := fx.s.db.Exec("INSERT INTO data_sqlite_task_inputs SELECT ?,kind,app,database_id,preparation_id,supersedes,canonical FROM data_sqlite_task_inputs LIMIT 1", strings.Repeat(digit, 64))
+		_, _, err := fx.s.CreateOperation(t.Context(), ops.Intent{Kind: ops.SQLitePrepareAbandon, App: fx.app, SecretRef: strings.Repeat(digit, 64)}, prepRequester, "non-hex-"+digit)
 		if err == nil {
-			t.Fatal("v35 input constraint accepted a non-lowercase-hex identity")
+			t.Fatal("operation validation accepted a non-lowercase-hex identity")
 		}
 	}
 }

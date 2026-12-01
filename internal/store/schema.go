@@ -105,13 +105,13 @@ CREATE TABLE databases (
     prefix TEXT NOT NULL,
     binding BLOB NOT NULL CHECK (length(binding) <= 65536),
     replica BLOB NOT NULL CHECK (length(replica) <= 65536),
-    definitions BLOB CHECK (length(definitions) <= 65536),
+    definitions BLOB CHECK (length(definitions) <= 1048576),
     initialized_by TEXT REFERENCES operations(id),
     writer_attempted INTEGER NOT NULL DEFAULT 0 CHECK (writer_attempted IN (0, 1)),
     credential_version INTEGER CHECK (credential_version > 0),
     fence_id TEXT UNIQUE,
     fence_owner TEXT REFERENCES operations(id),
-    pending_replica_change TEXT REFERENCES operations(id),
+    pending_replica_change TEXT REFERENCES plans(id),
     CHECK ((fence_id IS NULL) = (fence_owner IS NULL)),
     UNIQUE (app_id, name),
     UNIQUE (endpoint, bucket, prefix),
@@ -122,13 +122,15 @@ CREATE TABLE secrets (
     id TEXT UNIQUE,
     app_id TEXT NOT NULL REFERENCES apps(id),
     database_id TEXT REFERENCES databases(id),
+    kind TEXT NOT NULL CHECK (kind IN ('app_secret', 'active_credential', 'archive_credential')),
     name TEXT NOT NULL,
     version INTEGER NOT NULL CHECK (version > 0),
     artifact BLOB NOT NULL CHECK (length(artifact) <= 65536),
-    producing_operation_id TEXT REFERENCES operations(id)
+    producing_operation_id TEXT REFERENCES operations(id),
+    CHECK ((kind = 'app_secret') = (database_id IS NULL))
 ) STRICT;
-CREATE UNIQUE INDEX app_secret_version ON secrets (app_id, name, version) WHERE database_id IS NULL;
-CREATE UNIQUE INDEX database_credential_version ON secrets (database_id, version) WHERE database_id IS NOT NULL;
+CREATE UNIQUE INDEX app_secret_version ON secrets (app_id, name, version) WHERE kind = 'app_secret';
+CREATE UNIQUE INDEX database_credential_version ON secrets (database_id, kind, version) WHERE database_id IS NOT NULL;
 
 CREATE TABLE backup_points (
     id TEXT PRIMARY KEY,

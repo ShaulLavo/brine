@@ -105,7 +105,7 @@ func assertArchiveFinalRechecksUDP(t *testing.T, state string) {
 		t.Fatal(state, err)
 	}
 	var live bool
-	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM data_active_incarnations WHERE app=?)", p.Candidate.App).Scan(&live); err != nil {
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM apps WHERE name=? AND retired_at IS NULL)", p.Candidate.App).Scan(&live); err != nil {
 		t.Fatal(err)
 	}
 	if live != (state != "released") {

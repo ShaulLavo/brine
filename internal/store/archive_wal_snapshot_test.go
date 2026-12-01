@@ -31,7 +31,7 @@ func TestArchiveCandidateReadOnlyUsesCommittedWALSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_writer_history SELECT id,? FROM data_databases WHERE incarnation_id=?", "pending-wal-write", plan.Candidate.Incarnation); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE databases SET writer_attempted=1 WHERE app_id=?", plan.Candidate.Incarnation); err != nil {
 		t.Fatal(err)
 	}
 	// The write transaction remains open during this read. Read-only readers must

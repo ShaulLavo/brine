@@ -68,11 +68,11 @@ func (s Service) inspectRemoval(ctx context.Context, p Plan) (out Inspection, er
 		out.Preparation.ClosedReason = "tree_conflict"
 		return out, nil
 	}
-	pristine := d.Stage == "" || d.Stage == CleanupIntent || d.Stage == AbandonIntent
+	pristine := (d.Stage == "" || d.Stage == CleanupIntent || d.Stage == AbandonIntent) && allTreesAtSource(out.Trees)
 	dh, ok := s.Host.(DispositionHost)
 	out.Preparation.CanAbandon = pristine && ok && dh.VerifyArchiveRuntime(ctx, p) == nil
-	out.CanReconcile = out.Preparation.Manifest && (d.Stage == "" || d.Stage == CleanupIntent || out.Runtime.Complete && (d.Stage == RuntimeRetired || d.Stage == RenameIntent || d.Stage == Renamed))
-	if !out.Preparation.Manifest {
+	out.CanReconcile = out.Preparation.Manifest && out.Runtime.Complete && allTreesArchived(out.Trees) && verifyRemovalSources(p, true) == nil && settledCompleteDisposition(d, len(p.Trees))
+	if !out.CanReconcile {
 		out.Preparation.ClosedReason = "continue_unavailable"
 	}
 	return out, nil

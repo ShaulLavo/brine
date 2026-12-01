@@ -53,14 +53,23 @@ func (s *Store) bindWriterStartTx(ctx context.Context, tx *sql.Tx, operationID s
 	if p.Kind == plan.Conflict || p.DesiredHash != desiredHash {
 		return ErrConflict
 	}
-	var operationPlan, state, appID string
-	err = tx.QueryRowContext(ctx, "SELECT plan_id,state,COALESCE(app_id,'') FROM operations WHERE id=?", operationID).
-		Scan(&operationPlan, &state, &appID)
+	var operationPlan, state, opApp, appID string
+	err = tx.QueryRowContext(ctx, "SELECT COALESCE(plan_id,''),state,app,COALESCE(app_id,'') FROM operations WHERE id=?", operationID).
+		Scan(&operationPlan, &state, &opApp, &appID)
 	if err != nil {
 		return err
 	}
-	if operationPlan != planID || state != "starting" || appID != string(incarnation) {
+	if operationPlan != planID || state != "starting" || opApp != p.App || appID != "" && appID != string(incarnation) {
 		return ErrConflict
+	}
+	if appID == "" {
+		bound, err := tx.ExecContext(ctx, "UPDATE operations SET app_id=? WHERE id=? AND app_id IS NULL", incarnation, operationID)
+		if err != nil {
+			return err
+		}
+		if n, err := bound.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(ErrConflict, err)
+		}
 	}
 	schema, err := candidateWriterSchema(ctx, tx, s, incarnation, desired)
 	if err != nil {

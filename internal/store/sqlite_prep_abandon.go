@@ -5,9 +5,14 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
 )
+
+const sqliteAbandonStopPlanKind = "sqlite_abandon_stop"
+
+func sqliteAbandonStopKey(opID string) string { return sqliteAbandonStopPlanKind + ":" + opID }
 
 // ClaimAbandon records an abandonment's stop intent before any stop. It joins
 // the real preflight task and input, the terminal unconsumed predecessor
@@ -23,19 +28,16 @@ func (j *SQLitePreparationJournal) ClaimAbandon(ctx context.Context, stop sqlite
 			return err
 		}
 	}
-	tx, cancel, err := j.store.beginWrite(ctx)
-	defer cancel()
+	err := j.store.withWrite(ctx, func(tx *sql.Tx) error {
+		if err := claimSQLiteAbandonTx(ctx, tx, stop, guard); err != nil {
+			return err
+		}
+		if !guard.live(j.store, stop.Input.DatabaseID) {
+			return ErrConflict
+		}
+		return nil
+	})
 	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err = claimSQLiteAbandonTx(ctx, tx, stop, guard); err != nil {
-		return err
-	}
-	if !guard.live(j.store, stop.Input.DatabaseID) {
-		return ErrConflict
-	}
-	if err = tx.Commit(); err != nil {
 		return err
 	}
 	j.guard = guard
@@ -54,12 +56,15 @@ func claimSQLiteAbandonTx(ctx context.Context, tx *sql.Tx, stop sqliteprep.Aband
 	if claimed, err := sqliteClaimed(ctx, tx, op); err != nil || claimed {
 		return errors.Join(ErrConflict, err)
 	}
+	if pending, err := hasPendingSQLiteAbandonStop(ctx, tx, stop.Fence.ID, op.ID); err != nil || pending {
+		return errors.Join(ErrConflict, err)
+	}
 	lineage, prev, err := readSQLiteLineage(ctx, tx, in.PreparationID)
 	if err != nil {
 		return errors.Join(ErrConflict, err)
 	}
-	digest, err := sqliteprep.Fingerprint(prev.intent)
-	if err != nil || digest != stop.IntentSHA256 || !lineage.Terminal || !lineage.Unconsumed || prev.intent.Task.Requester != stop.Task.Requester || prev.intent.Fence != stop.Fence || prev.intent.Scope.DatabaseID != in.DatabaseID {
+	intentDigest, err := sqliteprep.Fingerprint(prev.intent)
+	if err != nil || intentDigest != stop.IntentSHA256 || !lineage.Terminal || !lineage.Unconsumed || prev.intent.Task.Requester != stop.Task.Requester || prev.intent.Fence != stop.Fence || prev.intent.Scope.DatabaseID != in.DatabaseID {
 		return errors.Join(ErrConflict, err)
 	}
 	origins, err := sqliteprep.ResolveOrigins(lineage)
@@ -84,8 +89,26 @@ func claimSQLiteAbandonTx(ctx context.Context, tx *sql.Tx, stop sqliteprep.Aband
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_abandon_stops VALUES(?,?,?,?)", op.ID, in.PreparationID, stop.Fence.ID, raw)
-	return err
+	if _, err = tx.ExecContext(ctx, `INSERT INTO plans(id,app,app_id,database_id,kind,canonical,content_hash)
+		VALUES(?,?,?,?,?,?,?)`, sqliteAbandonStopKey(op.ID), in.App, prev.intent.Scope.IncarnationID, in.DatabaseID, sqliteAbandonStopPlanKind, raw, digest(raw)); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, "UPDATE operations SET effect_state='abandon_stop',effect_fence_id=? WHERE id=? AND effect_state IS NULL", stop.Fence.ID, op.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(ErrConflict, err)
+	}
+	return nil
+}
+
+func hasPendingSQLiteAbandonStop(ctx context.Context, q dataQuerier, fenceID data.FenceID, excludeOp string) (bool, error) {
+	var pending bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations
+		WHERE kind=? AND effect_state='abandon_stop' AND effect_fence_id=? AND id<>? AND state NOT IN (?,?,?))`,
+		ops.SQLitePrepareAbandon, fenceID, excludeOp, ops.Succeeded, ops.Failed, ops.RecoveryRequired).Scan(&pending)
+	return pending, err
 }
 
 func sqliteAbandonStopped(ctx context.Context, q dataQuerier, op ops.Operation) (bool, error) {
@@ -100,29 +123,28 @@ func sqliteAbandonStopped(ctx context.Context, q dataQuerier, op ops.Operation) 
 // readSQLiteAbandonStop returns the task's stop intent, if any, revalidated
 // against its columns, real task, input, predecessor intent and fence.
 func readSQLiteAbandonStop(ctx context.Context, q dataQuerier, task sqliteprep.Task, in sqliteprep.Input) (*sqliteprep.AbandonStop, error) {
-	var preparation, fence string
 	var raw []byte
-	err := q.QueryRowContext(ctx, "SELECT preparation_id,fence_id,canonical FROM data_sqlite_abandon_stops WHERE operation_id=?", task.OperationID).Scan(&preparation, &fence, &raw)
+	var hash string
+	err := q.QueryRowContext(ctx, "SELECT canonical,content_hash FROM plans WHERE id=? AND kind=?", sqliteAbandonStopKey(task.OperationID), sqliteAbandonStopPlanKind).Scan(&raw, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	stop, err := sqliteprep.DecodeAbandonStop(raw)
-	if err != nil || stop.Task != task || stop.Input != in || preparation != in.PreparationID || fence != string(stop.Fence.ID) {
+	if digest(raw) != hash {
 		return nil, &IntegrityError{}
 	}
-	var intent []byte
-	if err = q.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_preparations WHERE id=? AND fence_id=? AND database_id=?", preparation, fence, in.DatabaseID).Scan(&intent); err != nil {
+	stop, err := sqliteprep.DecodeAbandonStop(raw)
+	if err != nil || stop.Task != task || stop.Input != in {
+		return nil, &IntegrityError{}
+	}
+	rec, _, databaseID, err := readSQLitePrepRecord(ctx, q, in.PreparationID)
+	if err != nil || databaseID != in.DatabaseID || rec.Intent.Fence != stop.Fence || rec.Intent.Task.Requester != task.Requester {
 		return nil, errors.Join(&IntegrityError{}, err)
 	}
-	previous, err := sqliteprep.DecodeIntent(intent)
-	if err != nil {
-		return nil, &IntegrityError{}
-	}
-	digest, err := sqliteprep.Fingerprint(previous)
-	if err != nil || digest != stop.IntentSHA256 || previous.Fence != stop.Fence || previous.Task.Requester != task.Requester {
+	intentDigest, err := sqliteprep.Fingerprint(rec.Intent)
+	if err != nil || intentDigest != stop.IntentSHA256 {
 		return nil, &IntegrityError{}
 	}
 	return &stop, nil

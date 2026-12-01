@@ -58,7 +58,13 @@ func (f *fakePodman) Execute(_ context.Context, c localexec.Command) (localexec.
 func secretFixture(t *testing.T) (Service, *store.Store, *fakePodman) {
 	t.Helper()
 	dir := t.TempDir()
-	os.Chmod(dir, 0700)
+	// #nosec G302 -- Private fixture state directory requires owner traversal.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
 	db, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)

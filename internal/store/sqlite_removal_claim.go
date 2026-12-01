@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -70,22 +69,29 @@ func (s *Store) ClaimRemoval(ctx context.Context, p archive.Plan, task string, h
 	if o.ID, err = data.NewID(); err != nil {
 		return o, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_archive_operations VALUES(?,?,?)", o.ID, p.ID, p.Candidate.Incarnation); err != nil {
-		return o, err
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_archive_attempts VALUES(?,?)", o.ID, op.ID); err != nil {
-		return archive.Operation{}, err
+	state := archiveStateRecord{
+		OperationID:     o.ID,
+		PlanID:          p.ID,
+		ArchiveID:       p.ArchiveID,
+		Incarnation:     p.Candidate.Incarnation,
+		App:             p.Candidate.App,
+		TaskOperationID: op.ID,
+		Events:          []archiveEventRecord{{Sequence: o.Sequence, Stage: o.Stage, CreatedAt: now.Format(time.RFC3339Nano)}},
 	}
 	for _, variant := range p.Candidate.Databases {
 		database, _ := variant.SQLite()
-		f, err := claimRemovalDatabase(ctx, tx, p, o, op, database, guard, now)
+		f, claim, err := claimRemovalDatabase(ctx, tx, p, o, op, database, guard, now)
 		if err != nil {
 			return archive.Operation{}, err
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO data_archive_fences VALUES(?,?,?)", o.ID, f.DatabaseID, f.ID); err != nil {
-			return archive.Operation{}, err
-		}
 		o.Fences = append(o.Fences, f)
+		if claim != nil {
+			state.Claims = append(state.Claims, *claim)
+		}
+	}
+	state.Fences = o.Fences
+	if _, err = tx.ExecContext(ctx, "UPDATE operations SET app_id=? WHERE id=? AND (app_id IS NULL OR app_id=?)", p.Candidate.Incarnation, op.ID, p.Candidate.Incarnation); err != nil {
+		return archive.Operation{}, err
 	}
 	if !s.removalNow().Before(p.Removal.ExpiresAt) {
 		return archive.Operation{}, ErrConflict
@@ -93,10 +99,10 @@ func (s *Store) ClaimRemoval(ctx context.Context, p archive.Plan, task string, h
 	if err = guard.Recheck(ctx); err != nil {
 		return archive.Operation{}, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_archive_events VALUES(?,?,?,?,NULL)", o.ID, o.Sequence, o.Stage, now.Format(time.RFC3339Nano)); err != nil {
+	if err = writeArchiveState(ctx, tx, state, true); err != nil {
 		return archive.Operation{}, err
 	}
-	return o, guard.commit(tx)
+	return o, guard.commitWrite(ctx, tx)
 }
 
 func admitRemovalTask(ctx context.Context, tx *sql.Tx, p archive.Plan, task string, guard *SQLiteRemovalGuard, now time.Time) (ops.Operation, error) {
@@ -143,88 +149,115 @@ func removalPlanRef(p archive.Plan, id data.DatabaseID) (archive.PreparedRef, bo
 	return archive.PreparedRef{}, false
 }
 
-func claimRemovalDatabase(ctx context.Context, tx *sql.Tx, p archive.Plan, o archive.Operation, task ops.Operation, d archive.SQLiteDatabase, guard *SQLiteRemovalGuard, now time.Time) (data.QuiescenceFence, error) {
+func claimRemovalDatabase(ctx context.Context, tx *sql.Tx, p archive.Plan, o archive.Operation, task ops.Operation, d archive.SQLiteDatabase, guard *SQLiteRemovalGuard, now time.Time) (data.QuiescenceFence, *sqliteArchiveClaim, error) {
 	ref, found := removalPlanRef(p, d.Binding.DatabaseID)
 	if !found {
-		return claimEmptyRemovalDatabase(ctx, tx, p, o, d, guard)
+		f, err := claimEmptyRemovalDatabase(ctx, tx, p, task, d, guard)
+		return f, nil, err
 	}
 	prep, err := readSQLitePreparation(ctx, tx, ref.PreparationID)
 	if err != nil || prep.consumed || prep.point == nil {
-		return data.QuiescenceFence{}, errors.Join(ErrConflict, err)
+		return data.QuiescenceFence{}, nil, errors.Join(ErrConflict, err)
 	}
 	scope, err := removalCurrentScope(ctx, tx, p, d, prep, now)
 	if err != nil {
-		return data.QuiescenceFence{}, err
+		return data.QuiescenceFence{}, nil, err
 	}
 	consumer := sqliteprep.Consumer{PreparationID: ref.PreparationID, OperationID: task.ID, Requester: task.Requester, App: task.App, InputSHA256: task.SecretRef, Kind: sqliteprep.ReviewedConsumer, PreparedSHA256: ref.PreparedSHA256, ReviewedPlanSHA256: strings.TrimPrefix(p.ID, "sha256:"), PolicySHA256: scope.PolicySHA256, RetentionSHA256: ref.RetentionSHA256, Bounds: &p.Removal.Bounds, ClaimedAt: now, RecoverUntil: now.Add(time.Duration(p.Removal.Bounds.RecoveryWindowSeconds) * time.Second)}
 	if !consumer.Admits(prep.intent, *prep.point, scope, now) || !now.Before(p.Removal.ExpiresAt) || scope.Retention.RetainUntil.Before(now.Add(30*24*time.Hour)) {
-		return data.QuiescenceFence{}, ErrConflict
+		return data.QuiescenceFence{}, nil, ErrConflict
 	}
 	if err = guard.recheckPrepared(ctx, d.Binding.DatabaseID, prep.point.Stopped); err != nil {
-		return data.QuiescenceFence{}, err
+		return data.QuiescenceFence{}, nil, err
+	}
+	if err = consumeSQLitePreparationTx(ctx, tx, ref.PreparationID, consumer); err != nil {
+		return data.QuiescenceFence{}, nil, err
 	}
 	claim := sqliteArchiveClaim{PreparationID: ref.PreparationID, ArchiveOperationID: o.ID, TaskOperationID: task.ID, DatabaseID: d.Binding.DatabaseID, FenceID: ref.Fence.ID, OriginalFenceOwner: ref.Fence.OperationID, PreparedSHA256: ref.PreparedSHA256}
-	raw, err := json.Marshal(claim)
-	if err != nil {
-		return data.QuiescenceFence{}, err
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_archive_claims VALUES(?,?,?,?,?,?,?,?)", claim.PreparationID, claim.ArchiveOperationID, claim.TaskOperationID, claim.DatabaseID, claim.FenceID, claim.OriginalFenceOwner, claim.PreparedSHA256, raw); err != nil {
-		return data.QuiescenceFence{}, err
-	}
-	raw, err = sqliteprep.Encode(consumer)
-	if err != nil {
-		return data.QuiescenceFence{}, err
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_sqlite_point_consumers VALUES(?,?,?,NULL,?)", consumer.PreparationID, consumer.OperationID, consumer.Kind, raw); err != nil {
-		return data.QuiescenceFence{}, err
-	}
-	return ref.Fence, nil
+	return ref.Fence, &claim, nil
 }
 
-func claimEmptyRemovalDatabase(ctx context.Context, tx *sql.Tx, p archive.Plan, o archive.Operation, d archive.SQLiteDatabase, guard *SQLiteRemovalGuard) (data.QuiescenceFence, error) {
+func claimEmptyRemovalDatabase(ctx context.Context, tx *sql.Tx, p archive.Plan, task ops.Operation, d archive.SQLiteDatabase, guard *SQLiteRemovalGuard) (data.QuiescenceFence, error) {
 	if d.Written || d.Allocation == nil || !d.Allocation.Valid() {
 		return data.QuiescenceFence{}, ErrConflict
 	}
 	if err := guard.recheckEmpty(ctx, d); err != nil {
 		return data.QuiescenceFence{}, err
 	}
-	id, err := data.NewID()
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE operations SET app_id=? WHERE id=? AND (app_id IS NULL OR app_id=?)", p.Candidate.Incarnation, task.ID, p.Candidate.Incarnation); err != nil {
 		return data.QuiescenceFence{}, err
 	}
-	f := data.QuiescenceFence{ID: data.FenceID(id), DatabaseID: d.Binding.DatabaseID, IncarnationID: p.Candidate.Incarnation, OperationID: o.ID, State: data.FenceHeld}
-	_, err = tx.ExecContext(ctx, "INSERT INTO data_fences VALUES(?,?,?,?,?)", f.ID, f.DatabaseID, f.IncarnationID, f.OperationID, f.State)
-	return f, err
+	return holdDataFenceTx(ctx, tx, d.Binding.DatabaseID, task.ID)
 }
 
 func readSQLiteArchiveClaim(ctx context.Context, q dataQuerier, preparation string) (sqliteArchiveClaim, error) {
-	var c, columns sqliteArchiveClaim
-	var raw []byte
-	err := q.QueryRowContext(ctx, "SELECT preparation_id,archive_operation_id,task_operation_id,database_id,fence_id,original_fence_owner,prepared_sha256,canonical FROM data_sqlite_archive_claims WHERE preparation_id=?", preparation).Scan(&columns.PreparationID, &columns.ArchiveOperationID, &columns.TaskOperationID, &columns.DatabaseID, &columns.FenceID, &columns.OriginalFenceOwner, &columns.PreparedSHA256, &raw)
+	_, appID, _, err := readSQLitePrepRecord(ctx, q, preparation)
 	if err != nil {
-		return c, err
+		return sqliteArchiveClaim{}, err
 	}
-	if !strictSQLiteRetireObject(raw, "preparation_id", "archive_operation_id", "task_operation_id", "database_id", "fence_id", "original_fence_owner", "prepared_sha256") || json.Unmarshal(raw, &c) != nil || c != columns || c.PreparationID != preparation {
-		return c, &IntegrityError{}
+	rows, err := q.QueryContext(ctx, `SELECT id,app,COALESCE(app_id,''),canonical,content_hash
+		FROM plans WHERE kind=? AND app_id=? ORDER BY id`, archiveStateKind, appID)
+	if err != nil {
+		return sqliteArchiveClaim{}, err
 	}
-	canonical, err := json.Marshal(c)
-	if err != nil || string(canonical) != string(raw) {
-		return c, &IntegrityError{}
+	var found *sqliteArchiveClaim
+	for rows.Next() {
+		var key, app string
+		var incarnation data.AppIncarnationID
+		var raw []byte
+		var hash string
+		if err = rows.Scan(&key, &app, &incarnation, &raw, &hash); err != nil {
+			return sqliteArchiveClaim{}, errors.Join(err, rows.Close())
+		}
+		archiveID := data.ArchiveID(strings.TrimPrefix(key, archiveStateKind+":"))
+		state, decErr := decodeArchiveState(raw, hash, archiveID, app, incarnation)
+		if decErr != nil {
+			return sqliteArchiveClaim{}, errors.Join(decErr, rows.Close())
+		}
+		for _, c := range state.Claims {
+			if c.PreparationID != preparation {
+				continue
+			}
+			if found != nil {
+				return sqliteArchiveClaim{}, errors.Join(&IntegrityError{}, rows.Close())
+			}
+			copyClaim := c
+			found = &copyClaim
+		}
 	}
-	return c, nil
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return sqliteArchiveClaim{}, err
+	}
+	if found == nil {
+		return sqliteArchiveClaim{}, ErrNotFound
+	}
+	return *found, nil
 }
 
 func checkSQLiteArchiveFenceOwner(ctx context.Context, q dataQuerier, archiveOperation string, f data.QuiescenceFence) error {
-	var preparation string
-	err := q.QueryRowContext(ctx, "SELECT preparation_id FROM data_sqlite_archive_claims WHERE archive_operation_id=? AND database_id=? AND fence_id=? AND original_fence_owner=?", archiveOperation, f.DatabaseID, f.ID, f.OperationID).Scan(&preparation)
+	state, err := readArchiveStateByOperation(ctx, q, archiveOperation)
 	if err != nil {
 		return err
 	}
-	prep, err := readSQLitePreparation(ctx, q, preparation)
-	if err != nil || prep.intent.Fence.ID != f.ID || prep.intent.Fence.OperationID != f.OperationID || prep.intent.Scope.DatabaseID != f.DatabaseID || prep.intent.Scope.IncarnationID != f.IncarnationID || !prep.consumed {
-		return errors.Join(ErrConflict, err)
+	if state.TaskOperationID != "" && f.OperationID == state.TaskOperationID {
+		for _, recorded := range state.Fences {
+			if recorded.ID == f.ID && recorded.DatabaseID == f.DatabaseID && recorded.OperationID == f.OperationID {
+				return nil
+			}
+		}
+		return ErrConflict
 	}
-	return nil
+	for _, claim := range state.Claims {
+		if claim.DatabaseID != f.DatabaseID || claim.FenceID != f.ID || claim.OriginalFenceOwner != f.OperationID {
+			continue
+		}
+		prep, err := readSQLitePreparation(ctx, q, claim.PreparationID)
+		if err != nil || prep.intent.Fence.ID != f.ID || prep.intent.Fence.OperationID != f.OperationID || prep.intent.Scope.DatabaseID != f.DatabaseID || prep.intent.Scope.IncarnationID != f.IncarnationID || !prep.consumed {
+			return errors.Join(ErrConflict, err)
+		}
+		return nil
+	}
+	return ErrNotFound
 }
 
 func checkRemovalAuthority(p archive.Plan, g *SQLiteRemovalGuard, now time.Time) error {

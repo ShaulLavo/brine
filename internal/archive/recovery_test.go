@@ -62,6 +62,17 @@ func TestArchiveReconcileEachRetirementBoundary(t *testing.T) {
 			// Fresh independent evidence must allow adoption after the initial five-minute window.
 			s.Now = func() time.Time { return time.Now().Add(10 * time.Minute) }
 			out, err := s.Reconcile(context.Background(), r.p.ArchiveID)
+			// Under lost-effect settlement, Reconcile refuses unless runtime is retired
+			// AND every tree is already positively verified at its archive location.
+			if stage == RuntimeRetired || stage == RenameIntent {
+				if !errors.Is(err, ErrRecovery) || inspected.CanReconcile || r.state != before {
+					t.Fatalf("expected uncertain %s to stay fenced without re-issuing rename: inspected=%+v out=%+v err=%v", stage, inspected, out, err)
+				}
+				if err := data.VerifyUnarchivedTree(r.p.Trees[0], r.p.Candidate.Incarnation, r.p.ArchiveID); err != nil {
+					t.Fatalf("uncertain settlement moved source tree: %v", err)
+				}
+				return
+			}
 			if err != nil || out.Stage != Retired || r.cleanup != 1 || r.checks == 0 {
 				t.Fatal(out, err, r.cleanup, r.checks)
 			}
@@ -177,18 +188,12 @@ func TestArchiveReconcilePartialMultiRootMovement(t *testing.T) {
 			}
 			rig.failStage = ""
 			out, err := s.Reconcile(context.Background(), r.p.ArchiveID)
-			if outOfOrder {
-				if !errors.Is(err, ErrRecovery) || rig.state != before {
-					t.Fatal("unjournaled movement adopted", out, err)
-				}
-				return
+			if !errors.Is(err, ErrRecovery) || rig.state != before {
+				t.Fatal("partial or unjournaled multi-root movement adopted", out, err)
 			}
-			if err != nil || out.Stage != Retired || rig.cleanup != 1 {
-				t.Fatal(out, err)
-			}
-			for _, tree := range r.p.Trees {
-				if err = data.VerifyArchivedTree(tree, r.p.Candidate.Incarnation, r.p.ArchiveID); err != nil {
-					t.Fatal(err)
+			if !outOfOrder {
+				if err = data.VerifyUnarchivedTree(r.p.Trees[1], r.p.Candidate.Incarnation, r.p.ArchiveID); err != nil {
+					t.Fatalf("partial settlement re-issued rename on remaining source tree: %v", err)
 				}
 			}
 		})

@@ -142,22 +142,6 @@ func (s *Store) lock(ctx context.Context, path string, wait bool) (Lock, error) 
 	}
 }
 
-func secureStateDir(path string) error {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(fd)
-	var stat unix.Stat_t
-	if err = unix.Fstat(fd, &stat); err != nil {
-		return err
-	}
-	if stat.Uid != uint32(os.Geteuid()) {
-		return ErrInvalid
-	}
-	return unix.Fchmod(fd, 0700)
-}
-
 func readOnlyOwner(path string) error {
 	var stat unix.Stat_t
 	if err := unix.Lstat(path, &stat); err != nil {

@@ -56,6 +56,38 @@ func inspectTrees(p Plan, d Disposition) ([]TreeInspection, bool) {
 	return trees, valid
 }
 
+func allTreesArchived(trees []TreeInspection) bool {
+	if len(trees) == 0 {
+		return false
+	}
+	for _, t := range trees {
+		if t.Location != "archive" {
+			return false
+		}
+	}
+	return true
+}
+
+func allTreesAtSource(trees []TreeInspection) bool {
+	if len(trees) == 0 {
+		return false
+	}
+	for _, t := range trees {
+		if t.Location != "source" {
+			return false
+		}
+	}
+	return true
+}
+
+func settledCompleteDisposition(d Disposition, treeCount int) bool {
+	if treeCount <= 0 {
+		return false
+	}
+	last := treeCount - 1
+	return (d.Stage == RenameIntent || d.Stage == Renamed) && d.TreeIndex == last
+}
+
 // Inspect changes no journal or runtime artifact. Terminal receipts are historical
 // and do not inspect a subsequently recreated incarnation.
 func (s Service) Inspect(ctx context.Context, id data.ArchiveID) (out Inspection, err error) {
@@ -104,14 +136,13 @@ func (s Service) inspectRecovery(ctx context.Context, id data.ArchiveID) (p Plan
 	}
 	var valid bool
 	out.Trees, valid = inspectTrees(p, d)
-	out.CanReconcile = valid && (d.Stage == CleanupIntent || d.Stage == RuntimeRetired || d.Stage == RenameIntent || d.Stage == Renamed) && (d.Stage == CleanupIntent || out.Runtime.Complete)
+	out.CanReconcile = valid && out.Runtime.Complete && allTreesArchived(out.Trees) && settledCompleteDisposition(d, len(p.Trees))
 	return p, o, out, nil
 }
 
-// Reconcile adopts only positively inspected effects. A rename intent with its
-// recorded inode still at source authorizes one no-replace movement; that inode
-// already at archive authorizes only directory sync and the missing receipt.
-// Fences remain held, including after retirement. No writer is started or stopped.
+// Reconcile records a positively proven completed retirement under the host
+// lock. It never re-issues runtime retirement or an uncertain tree rename;
+// only parent-directory sync and missing terminal receipts are written.
 func (s Service) Reconcile(ctx context.Context, id data.ArchiveID) (out Disposition, err error) {
 	if p, ok := s.removalForArchive(ctx, id); ok {
 		return s.disposeRemoval(ctx, p, false, true)
@@ -151,11 +182,17 @@ func (s Service) Reconcile(ctx context.Context, id data.ArchiveID) (out Disposit
 		return out, ErrRecovery
 	}
 	defer func() { err = errors.Join(err, unlock()) }()
-	check := func() error { return host.CheckArchiveRecovery(ctx, p, o, m) }
-	if check() != nil {
-		return out, ErrRecovery
+	check := func() error {
+		if err := host.CheckArchiveRecovery(ctx, p, o, m); err != nil {
+			return err
+		}
+		rt, err := host.InspectArchiveRuntime(ctx, p)
+		if err != nil || !rt.Complete {
+			return ErrRecovery
+		}
+		return nil
 	}
-	if host.ReconcileArchiveRuntime(ctx, p) != nil {
+	if check() != nil {
 		return out, ErrRecovery
 	}
 	advance := func(stage DispositionStage, index int) error {
@@ -174,10 +211,10 @@ func (s Service) Reconcile(ctx context.Context, id data.ArchiveID) (out Disposit
 			return out, ErrRecovery
 		}
 		trees, valid := inspectTrees(p, out)
-		if !valid {
+		if !valid || !allTreesArchived(trees) {
 			return out, ErrRecovery
 		}
-		err = reconcileLegacyStep(p, id, out, trees, advance)
+		err = settleCompletedLegacyStep(p, id, out, advance)
 		if err != nil {
 			return out, ErrRecovery
 		}
@@ -185,27 +222,19 @@ func (s Service) Reconcile(ctx context.Context, id data.ArchiveID) (out Disposit
 	return out, nil
 }
 
-func reconcileLegacyStep(p Plan, id data.ArchiveID, out Disposition, trees []TreeInspection, advance func(DispositionStage, int) error) error {
+func settleCompletedLegacyStep(p Plan, id data.ArchiveID, out Disposition, advance func(DispositionStage, int) error) error {
 	switch out.Stage {
-	case CleanupIntent:
-		return advance(RuntimeRetired, 0)
-	case RuntimeRetired:
-		return advance(RenameIntent, 0)
 	case RenameIntent:
-		tree := p.Trees[out.TreeIndex]
-		var err error
-		if trees[out.TreeIndex].Location == "source" {
-			err = data.RenameArchiveTree(tree, p.Candidate.Incarnation, id)
-		} else {
-			err = data.SyncArchivedTree(tree, p.Candidate.Incarnation, id)
+		if out.TreeIndex != len(p.Trees)-1 {
+			return ErrRecovery
 		}
-		if err != nil {
+		if err := data.SyncArchivedTree(p.Trees[out.TreeIndex], p.Candidate.Incarnation, id); err != nil {
 			return err
 		}
 		return advance(Renamed, out.TreeIndex)
 	case Renamed:
-		if out.TreeIndex+1 < len(p.Trees) {
-			return advance(RenameIntent, out.TreeIndex+1)
+		if out.TreeIndex != len(p.Trees)-1 {
+			return ErrRecovery
 		}
 		return advance(Retired, out.TreeIndex)
 	default:

@@ -35,8 +35,14 @@ func TestSecretOperationBeforeRelease(t *testing.T) {
 	if err != nil || got.ID != op.ID {
 		t.Fatal(got, err)
 	}
-	if _, err = s.db.Exec("UPDATE operations SET state='starting' WHERE id=?", op.ID); err == nil {
-		t.Fatal("SQL accepted illegal secret transition")
+	if err = s.SetOperationState(ctx, op.ID, ops.Starting); err == nil {
+		t.Fatal("secret operation accepted illegal transition")
+	}
+	if _, err = s.db.Exec("UPDATE operations SET state='starting' WHERE id=?", op.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.GetOperation(ctx, op.ID); err == nil {
+		t.Fatal("readback accepted invalid secret state")
 	}
 }
 func TestSecretAuditBoundToOperationIdentity(t *testing.T) {
@@ -54,8 +60,5 @@ func TestSecretAuditBoundToOperationIdentity(t *testing.T) {
 	}
 	if _, err := s.AppendEvent(ctx, op.ID, ops.Event{Kind: "launch", Payload: json.RawMessage(`{"outcome":"intent"}`)}); err == nil {
 		t.Fatal("secret accepted deploy event")
-	}
-	if _, err := s.db.Exec("UPDATE operations SET secret_ref='other' WHERE id=?", op.ID); err == nil {
-		t.Fatal("operation identity mutable")
 	}
 }

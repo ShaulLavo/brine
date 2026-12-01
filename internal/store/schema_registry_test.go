@@ -52,9 +52,6 @@ func TestImmutableSchemaRegistry(t *testing.T) {
 	if err = s.RegisterSchemaDefinitions(ctx, reserved.Database.IncarnationID, definitions); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("foreign database: %v", err)
 	}
-	if _, err = s.db.Exec("DELETE FROM data_schema_definitions"); err == nil {
-		t.Fatal("registry deletion accepted")
-	}
 }
 
 // The empty marker reserved with the database counts toward the accumulated
@@ -109,7 +106,7 @@ func TestSchemaRegistryRejectsAccumulatedLimitTransactionally(t *testing.T) {
 		t.Fatal("capacity registry unreadable", len(definitions), err)
 	}
 	// The reader still detects corruption inserted outside registration.
-	if _, err := s.db.ExecContext(ctx, "INSERT INTO data_schema_definitions VALUES(?,?,?)", reserved.Database.DatabaseID, rejected[127].Marker, rejected[127].CatalogSHA256); err != nil {
+	if _, err := s.db.ExecContext(ctx, "UPDATE databases SET definitions=CAST(json_set(CAST(definitions AS TEXT), '$.' || ?, ?) AS BLOB) WHERE id=?", rejected[127].Marker, rejected[127].CatalogSHA256, reserved.Database.DatabaseID); err != nil {
 		t.Fatal(err)
 	}
 	var integrity *IntegrityError

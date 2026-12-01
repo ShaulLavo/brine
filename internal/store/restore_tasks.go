@@ -39,15 +39,20 @@ func restoreTaskFingerprint(requester string, input []byte) string {
 
 func (s *Store) LoadRestoreTaskInput(ctx context.Context, operationID, requester string) (ops.RestoreTaskInput, error) {
 	var raw []byte
-	var hash, reference string
-	err := s.db.QueryRowContext(ctx, `SELECT o.input,o.input_hash,o.secret_ref FROM operations o
-		JOIN apps a ON a.id=o.app_id AND a.name=o.app AND a.retired_at IS NULL
-		WHERE o.id=? AND o.requester=? AND o.kind=?`, operationID, requester, ops.RestoreTest).Scan(&raw, &hash, &reference)
+	var hash, reference, opApp, appID, joinedApp string
+	var retired bool
+	err := s.db.QueryRowContext(ctx, `SELECT o.input,o.input_hash,o.secret_ref,o.app,COALESCE(o.app_id,''),COALESCE(a.name,''),a.retired_at IS NOT NULL
+		FROM operations o LEFT JOIN apps a ON a.id=o.app_id
+		WHERE o.id=? AND o.requester=? AND o.kind=?`, operationID, requester, ops.RestoreTest).
+		Scan(&raw, &hash, &reference, &opApp, &appID, &joinedApp, &retired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ops.RestoreTaskInput{}, ErrNotFound
 	}
 	if err != nil {
 		return ops.RestoreTaskInput{}, err
+	}
+	if appID != "" && (joinedApp != opApp || retired) {
+		return ops.RestoreTaskInput{}, ErrConflict
 	}
 	if digest(raw) != hash {
 		return ops.RestoreTaskInput{}, &IntegrityError{}

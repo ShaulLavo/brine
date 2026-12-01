@@ -25,6 +25,9 @@ func TestRollbackPersistsExactDesiredWithoutApplying(t *testing.T) {
 	if e := os.Chmod(dir, 0700); e != nil {
 		t.Fatal(e)
 	}
+	if e := store.Initialize(t.Context(), dir); e != nil {
+		t.Fatal(e)
+	}
 	db, e := store.OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
@@ -43,6 +46,7 @@ func TestRollbackPersistsExactDesiredWithoutApplying(t *testing.T) {
 	oldDesired.Environment = []policy.Environment{{Name: "APP_ENV", Value: "PLANTED_PRIVATE_SETTING"}}
 	oldDesired.Domains = []spec.Domain{"previous.example.com"}
 	want := map[string]Release{}
+	releaseIDs := map[string]string{}
 	for _, r := range []struct {
 		id      string
 		desired policy.Desired
@@ -56,9 +60,22 @@ func TestRollbackPersistsExactDesiredWithoutApplying(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		release := ops.Release{ID: r.id, PlanID: id, Image: r.image, HostPort: p.HostPort, Secrets: p.Secrets, Units: current.Units, CaddyFile: current.CaddyFile, CaddyGeneration: snap.CaddyConfig.Value.Generation}
-		want[r.id] = Release{ID: r.id, PlanID: id, ImageDigest: r.image.Digest, Port: p.HostPort, Domains: r.desired.Domains}
+		op, _, e := db.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: id}, "agent", "commit-"+r.id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, pair := range [][2]ops.State{{ops.Queued, ops.Preflight}, {ops.Preflight, ops.Preparing}, {ops.Preparing, ops.Committing}} {
+			if e := db.TransitionOperation(ctx, op.ID, pair[0], pair[1]); e != nil {
+				t.Fatal(e)
+			}
+		}
+		release := ops.Release{ID: op.ID, PlanID: id, Image: r.image, HostPort: p.HostPort, Secrets: p.Secrets, Units: current.Units, CaddyFile: current.CaddyFile, CaddyGeneration: snap.CaddyConfig.Value.Generation}
+		want[r.id] = Release{ID: op.ID, PlanID: id, ImageDigest: r.image.Digest, Port: p.HostPort, Domains: r.desired.Domains}
+		releaseIDs[r.id] = op.ID
 		if e := db.CommitRelease(ctx, "hello", release); e != nil {
+			t.Fatal(e)
+		}
+		if e := db.TransitionOperation(ctx, op.ID, ops.Committing, ops.Succeeded); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -75,7 +92,7 @@ func TestRollbackPersistsExactDesiredWithoutApplying(t *testing.T) {
 	}
 	item := report.Apps[0]
 	currentView, previousView := want["current"], want["previous"]
-	if !reflect.DeepEqual(item.Current, &currentView) || !reflect.DeepEqual(item.Previous, &previousView) || item.LastOperation != nil || item.Drift.State != "in_sync" || item.Health.Direct != "healthy" {
+	if !reflect.DeepEqual(item.Current, &currentView) || !reflect.DeepEqual(item.Previous, &previousView) || item.LastOperation == nil || item.LastOperation.ID != releaseIDs["current"] || item.Drift.State != "in_sync" || item.Health.Direct != "healthy" {
 		t.Fatalf("real-store status metadata changed: %+v", item)
 	}
 	encoded, e := json.Marshal(report)
@@ -94,11 +111,11 @@ func TestRollbackPersistsExactDesiredWithoutApplying(t *testing.T) {
 		t.Fatal(p.Kind, desired, e)
 	}
 	head, e := db.CurrentRelease(ctx, "hello")
-	if e != nil || head.ID != "current" {
+	if e != nil || head.ID != releaseIDs["current"] {
 		t.Fatal(head, e)
 	}
-	if _, e := db.LastOperation(ctx, "hello"); !errors.Is(e, store.ErrNotFound) {
-		t.Fatal("planning created an operation", e)
+	if last, e := db.LastOperation(ctx, "hello"); e != nil || last.ID != releaseIDs["current"] {
+		t.Fatal("planning created an operation", last, e)
 	}
 	encoded, e = json.Marshal(planned)
 	if e != nil {

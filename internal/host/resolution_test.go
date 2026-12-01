@@ -204,9 +204,7 @@ func TestResolveTerminalRemovalUsesRecordedPreLogDriverHash(t *testing.T) {
 			release.Units[i].Hash = previousHash
 		}
 	}
-	if err = h.store.CommitRelease(ctx, "hello", release); err != nil {
-		t.Fatal(err)
-	}
+	release = commitHostTestRelease(t, h.store, "hello", release, "resolution-release")
 	disk, err := h.read()
 	if err != nil {
 		t.Fatal(err)

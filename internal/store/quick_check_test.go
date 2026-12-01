@@ -18,6 +18,13 @@ func TestQuickCheckSnapshot(t *testing.T) {
 func testQuickCheckSnapshot(t *testing.T, damaged bool) {
 	ctx := t.Context()
 	dir := t.TempDir()
+	// #nosec G302 -- Private fixture state directory requires owner traversal.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Initialize(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)

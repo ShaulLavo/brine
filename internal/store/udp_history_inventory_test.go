@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -33,7 +35,26 @@ func TestReleasedUDPClaimWithoutReleaseCannotProveAbsence(t *testing.T) {
 func checkReleasedUDPClaimAbsence(t *testing.T, tc unpublishedUDPCase) {
 	t.Helper()
 	s := openTest(t)
-	op := operation(t, s)
+	collector, runner, _, _, _ := inventoryLifecycleFixture(t, s)
+	in := fixture(t)
+	identity, err := collector.Identity(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Snapshot.Identity = identity
+	p, err := plan.Build(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planID, err := s.SavePlan(t.Context(), p, in.Desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.Deploy, PlanID: planID}, "requester", "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := created.ID
 	for i := 0; i < tc.rows; i++ {
 		id := fmt.Sprintf("udp-unpublished-%d", i)
 		if err := insertUDPFixture(t, s, id, "hello", op, 4433); err != nil {
@@ -43,7 +64,6 @@ func checkReleasedUDPClaimAbsence(t *testing.T, tc unpublishedUDPCase) {
 			t.Fatal(err)
 		}
 	}
-	collector, runner, _, _, _ := inventoryLifecycleFixture(t, s)
 	if tc.socket {
 		runner["ss -H -lunpe"] = "UNCONN 0 0 192.0.2.10:4433 0.0.0.0:*"
 	}

@@ -84,7 +84,7 @@ func TestSQLiteRunnerFailsOnlyProtectedUnclaimedRefusal(t *testing.T) {
 	op, err := fx.run(sqliteprep.PrepareTask, prepID("1"), "", func(context.Context, sqliteprep.Task) (json.RawMessage, error) {
 		return nil, refusal
 	})
-	if !errors.As(err, &refusal) || fx.state(op.ID) != ops.Failed || fx.count("SELECT count(*) FROM data_sqlite_task_settlements WHERE operation_id=? AND code='local_uncertainty'", op.ID) != 1 {
+	if !errors.As(err, &refusal) || fx.state(op.ID) != ops.Failed || fx.count("SELECT count(*) FROM operations WHERE id=? AND effect_state='settled:local_uncertainty'", op.ID) != 1 {
 		t.Fatalf("unclaimed refusal: %v %s", err, fx.state(op.ID))
 	}
 	// A refusal label after a real claim is not proof that nothing happened.
@@ -94,7 +94,7 @@ func TestSQLiteRunnerFailsOnlyProtectedUnclaimedRefusal(t *testing.T) {
 		_, err := claimed(ctx, task)
 		return nil, errors.Join(&sqliteprep.Refusal{Code: sqliteprep.LocalUncertain}, err)
 	})
-	if err == nil || fx.state(op.ID) != ops.RecoveryRequired || fx.count("SELECT count(*) FROM data_sqlite_task_settlements WHERE operation_id=? AND code='effect_unknown'", op.ID) != 1 {
+	if err == nil || fx.state(op.ID) != ops.RecoveryRequired || fx.count("SELECT count(*) FROM operations WHERE id=? AND state='recovery_required' AND outcome IS NOT NULL", op.ID) != 1 {
 		t.Fatalf("claimed work settled as failed: %v %s", err, fx.state(op.ID))
 	}
 	assertSQLiteFenceProtected(t, fx, fx.preparation(prepID("2")).intent.Fence)

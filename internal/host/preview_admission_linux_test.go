@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ShaulLavo/brine/internal/admission"
+	"github.com/ShaulLavo/brine/internal/store"
 )
 
 func TestPreviewPreservesAdmissionUnavailable(t *testing.T) {
@@ -20,6 +21,9 @@ func previewMissingAdmission(t *testing.T, name string) {
 	t.Helper()
 	gateDirectory(t)
 	dir := gateStateDir(t)
+	if err := store.Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
 	state, err := openState(t.Context(), dir, stateMutating)
 	if err != nil {
 		t.Fatal(err)

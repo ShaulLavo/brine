@@ -282,34 +282,30 @@ func udpUpdate(ctx context.Context, tx *sql.Tx, id, before, owner, after, nextOw
 	return nil
 }
 func (s *Store) RevertUDP(ctx context.Context, op string, p plan.Plan) error {
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	t, err := udpIntent(ctx, tx, op, p)
-	if err != nil {
-		return err
-	}
-	state := t.state()
-	if state == UDPReverted || state == UDPUnprepared {
-		return tx.Commit()
-	}
-	if state != UDPPrepared {
-		return ErrConflict
-	}
-	if t.claim != nil {
-		if err := udpUpdate(ctx, tx, t.claim.ID, "staged", t.claim.Owner, "released", "", op); err != nil {
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		t, err := udpIntent(ctx, tx, op, p)
+		if err != nil {
 			return err
 		}
-	}
-	if t.retire != nil {
-		if err := udpUpdate(ctx, tx, t.retire.ID, "releasing", t.retire.Owner, "active", "", ""); err != nil {
-			return err
+		state := t.state()
+		if state == UDPReverted || state == UDPUnprepared {
+			return nil
 		}
-	}
-	return tx.Commit()
+		if state != UDPPrepared {
+			return ErrConflict
+		}
+		if t.claim != nil {
+			if err := udpUpdate(ctx, tx, t.claim.ID, "staged", t.claim.Owner, "released", "", op); err != nil {
+				return err
+			}
+		}
+		if t.retire != nil {
+			if err := udpUpdate(ctx, tx, t.retire.ID, "releasing", t.retire.Owner, "active", "", ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func settleUDP(ctx context.Context, tx *sql.Tx, op string, p plan.Plan) error {

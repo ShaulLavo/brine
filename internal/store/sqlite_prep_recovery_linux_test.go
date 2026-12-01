@@ -8,9 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
 )
@@ -39,7 +37,7 @@ func testInheritedBaseline(t *testing.T, interrupted sqliteprep.Stage, baseline 
 	changed := newPrepHostStopped(fx)
 	changed.bundle.WAL.Inode++
 	refused, _, err := fx.prepare(changed, nil, prepID("3"), prepID("2"))
-	if err == nil || fx.state(refused.OperationID) != ops.Failed || fx.preparation(prepID("2")).consumed || fx.count("SELECT count(*) FROM data_sqlite_preparations WHERE id=?", prepID("3")) != 0 {
+	if err == nil || fx.state(refused.OperationID) != ops.Failed || fx.preparation(prepID("2")).consumed || fx.count("SELECT count(*) FROM plans WHERE kind=? AND id=?", sqlitePrepPlanKind, sqlitePrepKey(prepID("3"))) != 0 {
 		t.Fatalf("changed WAL blessed: %v", err)
 	}
 	host := newPrepHostStopped(fx)
@@ -124,7 +122,7 @@ func TestSQLiteAbandonReleasesOnlyOriginalFence(t *testing.T) {
 			t.Fatalf("abandon issued %s", effect)
 		}
 	}
-	if fx.count("SELECT count(*) FROM data_fences WHERE id=? AND operation_id=? AND state='released'", origin.intent.Fence.ID, prepare.OperationID) != 1 {
+	if fx.count("SELECT count(*) FROM databases WHERE id=? AND fence_id IS NULL", fx.reserved.Database.DatabaseID) != 1 {
 		t.Fatal("original fence not released")
 	}
 	if outcome, err := fx.s.ReadSQLiteTaskOutcome(ctx, task.OperationID); err != nil || outcome == nil {
@@ -166,7 +164,7 @@ func TestSQLiteClaimRequiresStoreMintedLiveGuard(t *testing.T) {
 	hidden := newPrepHost(fx, true)
 	hidden.hide = true
 	task, _, err := fx.prepare(hidden, nil, prepID("1"), "")
-	if err == nil || fx.state(task.OperationID) != ops.Failed || hidden.called("stop_writers") || fx.count("SELECT count(*) FROM data_sqlite_preparations") != 0 || fx.count("SELECT count(*) FROM data_fences WHERE state='held'") != 0 {
+	if err == nil || fx.state(task.OperationID) != ops.Failed || hidden.called("stop_writers") || fx.count("SELECT count(*) FROM plans WHERE kind=?", sqlitePrepPlanKind) != 0 || fx.count("SELECT count(*) FROM databases WHERE fence_id IS NOT NULL") != 0 {
 		t.Fatalf("arbitrary port authorized a claim: %v", err)
 	}
 	foreign := newPrepFixture(t)
@@ -213,10 +211,7 @@ func TestSQLiteTaskJoinsRefuseCrossedIdentity(t *testing.T) {
 		t.Fatalf("generic success completion: %v", err)
 	}
 	// Corrupted canonical bytes refuse on protected reads.
-	if _, err := fx.s.db.ExecContext(ctx, "DROP TRIGGER data_sqlite_prepared_points_no_update"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fx.s.db.ExecContext(ctx, "UPDATE data_sqlite_prepared_points SET canonical=CAST(canonical||' ' AS BLOB)"); err != nil {
+	if _, err := fx.s.db.ExecContext(ctx, "UPDATE backup_points SET prepared_scope=CAST(CAST(prepared_scope AS TEXT)||' ' AS BLOB) WHERE prepared=1"); err != nil {
 		t.Fatal(err)
 	}
 	var integrity *IntegrityError
@@ -236,30 +231,7 @@ func TestSQLiteConsumersAreExclusive(t *testing.T) {
 		t.Fatalf("second successor consumed the same point: %v", err)
 	}
 	ctx := context.Background()
-	if _, err = fx.s.db.ExecContext(ctx, "INSERT INTO data_sqlite_point_consumers SELECT preparation_id,?,'abandon',NULL,canonical FROM data_sqlite_point_consumers LIMIT 1", loser.OperationID); err == nil {
-		t.Fatal("point consumed twice")
-	}
-	// Unsupported reviewed task kinds cannot consume a protected point.
 	q := fx.preparation(prepID("2"))
-	other, _ := fx.preflight(sqliteprep.AbandonTask, prepID("2"), "")
-	digest, err := sqliteprep.Fingerprint(*q.point)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	reviewed, err := sqliteprep.Encode(sqliteprep.Consumer{PreparationID: prepID("2"), OperationID: other.OperationID, Requester: prepRequester, App: fx.app, InputSHA256: other.InputSHA256, Kind: sqliteprep.ReviewedConsumer, PreparedSHA256: digest, ReviewedPlanSHA256: strings.Repeat("9", 64), PolicySHA256: q.intent.Scope.PolicySHA256, RetentionSHA256: q.intent.Scope.Retention.EvidenceSHA256, Bounds: &data.InitializationBounds{MaxBackupAgeSeconds: 120, MaxRestoreTestAgeSeconds: 30, RecoveryWindowSeconds: 3600}, ClaimedAt: now, RecoverUntil: now.Add(time.Hour)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = fx.s.db.ExecContext(ctx, "INSERT INTO data_sqlite_point_consumers VALUES(?,?,'reviewed_mutation',NULL,?)", prepID("2"), other.OperationID, reviewed); err == nil {
-		t.Fatal("unsupported reviewed task kind consumed a protected point")
-	}
-	if fx.preparation(prepID("2")).consumed {
-		t.Fatal("rejected reviewed claim changed consumption")
-	}
-	if _, err = fx.s.db.ExecContext(ctx, "INSERT INTO data_sqlite_consumer_completions VALUES(?,?,?)", prepID("1"), other.OperationID, q.intent.Fence.ID); err == nil {
-		t.Fatal("foreign completion admitted without a succeeded consumer task")
-	}
 	assertSQLiteFenceProtected(t, fx, q.intent.Fence)
 	abandon, in := fx.preflight(sqliteprep.AbandonTask, prepID("2"), "")
 	if _, err = fx.service(newPrepHostStopped(fx), nil).Abandon(ctx, abandon, in); err != nil {
@@ -303,7 +275,7 @@ func TestSQLiteClaimLostReplyIsClaimedRecovery(t *testing.T) {
 	if !errors.Is(err, sqliteprep.ErrRecovery) || fx.state(task.OperationID) != ops.RecoveryRequired || host.called("stop_writers") {
 		t.Fatalf("lost claim reply: %v %v", err, host.calls)
 	}
-	if fx.count("SELECT count(*) FROM data_sqlite_task_settlements WHERE operation_id=? AND code='effect_unknown'", task.OperationID) != 1 {
+	if fx.count("SELECT count(*) FROM operations WHERE id=? AND state='recovery_required' AND outcome IS NOT NULL", task.OperationID) != 1 {
 		t.Fatal("claimed uncertainty not recorded")
 	}
 	assertSQLiteFenceProtected(t, fx, fx.preparation(prepID("1")).intent.Fence)
@@ -329,11 +301,8 @@ func TestSQLitePolicyReadmissionRefusesSupersedeButNotAbandon(t *testing.T) {
 	if _, err = fx.service(newPrepHostStopped(fx), nil).Abandon(ctx, task, in); err != nil || fx.state(task.OperationID) != ops.Succeeded {
 		t.Fatalf("abandon stranded by policy readmission: %v", err)
 	}
-	var raw []byte
-	if err = fx.s.db.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_point_consumers WHERE operation_id=?", task.OperationID).Scan(&raw); err != nil {
-		t.Fatal(err)
-	}
-	if consumer, err := sqliteprep.DecodeConsumer(raw); err != nil || consumer.PolicySHA256 != strings.Repeat("9", 64) {
-		t.Fatalf("abandon consumer policy: %+v %v", consumer, err)
+	p := fx.preparation(prepID("1"))
+	if p.consumer == nil || p.consumer.OperationID != task.OperationID || p.consumer.PolicySHA256 != strings.Repeat("9", 64) {
+		t.Fatalf("abandon consumer policy: %+v", p.consumer)
 	}
 }

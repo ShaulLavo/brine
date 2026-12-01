@@ -15,6 +15,9 @@ import (
 // SQLite may create or update WAL sidecars. Use OpenSnapshotReadOnly when the
 // live filesystem must remain unchanged.
 func OpenReadOnly(ctx context.Context, stateDir string) (*Store, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	dir, err := filepath.Abs(stateDir)
 	if err != nil {
 		return nil, err
@@ -88,7 +91,7 @@ func (s *Store) RecentOperations(ctx context.Context, app string, limit int) ([]
 		return nil, ErrInvalid
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT o.id,COALESCE(o.plan_id,''),o.requester,o.idempotency_key,o.state,o.created_at,o.updated_at,o.kind,o.app,o.secret_ref,COALESCE(o.recovery_of,''),
- COALESCE((SELECT json_object('kind',kind,'payload',json(payload)) FROM events e WHERE e.operation_id=o.id AND (e.kind='failure' OR (e.kind='step' AND json_extract(e.payload,'$.outcome') IN ('failed','unknown') AND json_extract(e.payload,'$.code') IS NOT NULL)) ORDER BY seq DESC LIMIT 1),'')
+ COALESCE((SELECT json_object('kind',kind,'payload',json(CAST(payload AS TEXT))) FROM events e WHERE e.operation_id=o.id AND (e.kind='failure' OR (e.kind='step' AND json_extract(CAST(e.payload AS TEXT),'$.outcome') IN ('failed','unknown') AND json_extract(CAST(e.payload AS TEXT),'$.code') IS NOT NULL)) ORDER BY seq DESC LIMIT 1),'')
  FROM operations o WHERE o.app=? ORDER BY julianday(o.updated_at) DESC,o.updated_at DESC,o.id DESC LIMIT ?`, app, limit)
 	if err != nil {
 		return nil, err
@@ -145,7 +148,7 @@ func EmptyStateDirectory(ctx context.Context, stateDir string) (bool, error) {
 	if !os.IsNotExist(err) {
 		return false, err
 	}
-	if err = secureStateDir(dir); err != nil {
+	if err = readOnlyDirectory(dir); err != nil {
 		return false, err
 	}
 	entries, err := os.ReadDir(dir)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/ops"
 )
 
 func readArchiveDisposition(ctx context.Context, q dataQuerier, id data.ArchiveID) (out archive.Disposition, exists bool, err error) {
@@ -17,32 +18,29 @@ func readArchiveDisposition(ctx context.Context, q dataQuerier, id data.ArchiveI
 	if err != nil {
 		return out, false, err
 	}
-	rows, err := q.QueryContext(ctx, "SELECT sequence,canonical FROM data_archive_dispositions WHERE archive_id=? ORDER BY sequence", id)
+	rec, err := readArchiveStateByArchive(ctx, q, id)
+	if errors.Is(err, ErrNotFound) {
+		return out, false, nil
+	}
 	if err != nil {
 		return out, false, err
 	}
-	defer func() { err = errors.Join(err, rows.Close()) }()
-	for rows.Next() {
-		var n uint64
-		var raw []byte
-		var next archive.Disposition
-		if err = rows.Scan(&n, &raw); err != nil {
-			return out, false, err
-		}
-		if len(raw) > 4096 || json.Unmarshal(raw, &next) != nil || n != next.Sequence || next.ArchiveID != id || !archive.DispositionNext(out, next, len(p.Trees)) {
+	for _, next := range rec.Dispositions {
+		if next.ArchiveID != id || !archive.DispositionNext(out, next, len(p.Trees)) {
 			return out, false, &IntegrityError{}
 		}
 		out = next
 		exists = true
 	}
-	return out, exists, rows.Err()
+	return out, exists, nil
 }
+
 func loadArchivePlanByArchive(ctx context.Context, q dataQuerier, id data.ArchiveID) (archive.Plan, error) {
 	var planID string
 	if !data.ValidID(string(id)) {
 		return archive.Plan{}, ErrInvalid
 	}
-	if err := q.QueryRowContext(ctx, "SELECT id FROM data_archive_plans WHERE archive_id=?", id).Scan(&planID); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT id FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.archive_id')=?", archivePlanKind, id).Scan(&planID); err != nil {
 		return archive.Plan{}, err
 	}
 	return loadArchivePlan(ctx, q, planID)
@@ -52,6 +50,7 @@ func loadArchivePlanByArchive(ctx context.Context, q dataQuerier, id data.Archiv
 func (s *Store) LoadArchivePlanByArchive(ctx context.Context, id data.ArchiveID) (archive.Plan, error) {
 	return loadArchivePlanByArchive(ctx, s.db, id)
 }
+
 func (s *Store) ReadArchiveDisposition(ctx context.Context, id data.ArchiveID) (archive.Disposition, bool, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -64,6 +63,7 @@ func (s *Store) ReadArchiveDisposition(ctx context.Context, id data.ArchiveID) (
 	}
 	return d, exists, tx.Commit()
 }
+
 func validateDispositionOperation(ctx context.Context, tx *sql.Tx, o archive.Operation, old, next archive.Disposition) (archive.Plan, error) {
 	p, err := loadArchivePlan(ctx, tx, o.PlanID)
 	if err != nil {
@@ -78,27 +78,18 @@ func validateDispositionOperation(ctx context.Context, tx *sql.Tx, o archive.Ope
 		return p, ErrConflict
 	}
 	if next.Stage != archive.AbandonIntent && next.Stage != archive.Abandoned {
-		var manifested string
 		if current.Stage != archive.Prepared {
 			return p, ErrConflict
 		}
-		if err = tx.QueryRowContext(ctx, "SELECT operation_id FROM data_archive_manifests WHERE archive_id=?", p.ArchiveID).Scan(&manifested); err != nil || manifested != o.ID {
+		m, err := readArchiveManifest(ctx, tx, p.ArchiveID)
+		if err != nil || m.OperationID != o.ID {
 			return p, ErrConflict
 		}
 	}
 	// Active identity must still be this incarnation, even while its source paths
 	// have moved. Never let a delayed receipt retire a recreated app.
-	var active string
-	if err = tx.QueryRowContext(ctx, "SELECT incarnation_id FROM data_active_incarnations WHERE app=?", p.Candidate.App).Scan(&active); err != nil || active != string(p.Candidate.Incarnation) {
-		return p, ErrConflict
-	}
-	var release string
-	err = tx.QueryRowContext(ctx, "SELECT current_id FROM release_heads WHERE app=?", p.Candidate.App).Scan(&release)
-	if p.Candidate.ReleaseID == "" {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return p, ErrConflict
-		}
-	} else if err != nil || release != p.Candidate.ReleaseID {
+	var active, release string
+	if err = tx.QueryRowContext(ctx, "SELECT id,COALESCE(current_release_id,'') FROM apps WHERE name=? AND retired_at IS NULL", p.Candidate.App).Scan(&active, &release); err != nil || active != string(p.Candidate.Incarnation) || release != p.Candidate.ReleaseID {
 		return p, ErrConflict
 	}
 	if next.Stage != archive.AbandonIntent && next.Stage != archive.Abandoned {
@@ -108,70 +99,73 @@ func validateDispositionOperation(ctx context.Context, tx *sql.Tx, o archive.Ope
 	}
 	return p, nil
 }
-func insertDisposition(ctx context.Context, tx *sql.Tx, next archive.Disposition) error {
+
+func appendDispositionTx(ctx context.Context, tx *sql.Tx, next archive.Disposition) error {
 	raw, err := json.Marshal(next)
 	if err != nil || len(raw) > 4096 {
 		return ErrInvalid
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO data_archive_dispositions VALUES(?,?,?)", next.ArchiveID, next.Sequence, raw)
-	return err
+	rec, err := readArchiveStateByArchive(ctx, tx, next.ArchiveID)
+	if err != nil {
+		return err
+	}
+	rec.Dispositions = append(rec.Dispositions, next)
+	return writeArchiveState(ctx, tx, rec, false)
 }
+
 func (s *Store) AdvanceArchiveDisposition(ctx context.Context, o archive.Operation, old, next archive.Disposition) (archive.Disposition, error) {
 	if next.Stage == archive.Retired || next.Stage == archive.Abandoned {
 		return old, ErrInvalid
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
+	err := s.withWrite(ctx, func(tx *sql.Tx) error {
+		if _, err := validateDispositionOperation(ctx, tx, o, old, next); err != nil {
+			return err
+		}
+		return appendDispositionTx(ctx, tx, next)
+	})
 	if err != nil {
 		return old, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err = validateDispositionOperation(ctx, tx, o, old, next); err != nil {
-		return old, err
-	}
-	if err = insertDisposition(ctx, tx, next); err != nil {
-		return old, err
-	}
-	return next, tx.Commit()
+	return next, nil
 }
+
 func (s *Store) FinishArchiveDisposition(ctx context.Context, o archive.Operation, old, next archive.Disposition) (archive.Disposition, error) {
 	if next.Stage != archive.Retired && next.Stage != archive.Abandoned || next.CommittedAt.After(time.Now().UTC()) || time.Since(next.CommittedAt) > archive.MaxEvidenceAge {
 		return old, ErrInvalid
 	}
-	tx, cancel, err := s.beginWrite(ctx)
-	defer cancel()
-	if err != nil {
-		return old, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	p, err := validateDispositionOperation(ctx, tx, o, old, next)
-	if p.Removal != nil {
-		return old, ErrConflict
-	}
-	if err != nil {
-		return old, err
-	}
-	candidate, err := readArchiveCandidateOwned(ctx, tx, p.Candidate.App, o.ID)
-	if err != nil {
-		return old, err
-	}
-	if !archiveCandidatesMatch(candidate, p.Candidate) {
-		return old, ErrConflict
-	}
-
-	if next.Stage == archive.Abandoned {
-		if err = releaseArchiveFencesTx(ctx, tx, o.Fences); err != nil {
-			return old, err
+	err := s.withWrite(ctx, func(tx *sql.Tx) error {
+		p, err := validateDispositionOperation(ctx, tx, o, old, next)
+		if p.Removal != nil {
+			return ErrConflict
 		}
-	} else {
-		if err = retireArchiveIdentityTx(ctx, tx, p, next); err != nil {
-			return old, err
+		if err != nil {
+			return err
 		}
-	}
-	if err = insertDisposition(ctx, tx, next); err != nil {
+		candidate, err := readArchiveCandidateOwned(ctx, tx, p.Candidate.App, o.ID)
+		if err != nil {
+			return err
+		}
+		if !archiveCandidatesMatch(candidate, p.Candidate) {
+			return ErrConflict
+		}
+		if next.Stage == archive.Abandoned {
+			if err = releaseArchiveFencesTx(ctx, tx, o.Fences); err != nil {
+				return err
+			}
+		} else {
+			if err = retireArchiveIdentityTx(ctx, tx, p, o.ID, next); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE operations SET state=?,updated_at=? WHERE id=? AND state=?", ops.Succeeded, timestamp(), o.ID, ops.Preflight); err != nil {
+			return err
+		}
+		return appendDispositionTx(ctx, tx, next)
+	})
+	if err != nil {
 		return old, err
 	}
-	return next, tx.Commit()
+	return next, nil
 }
 
 // ArchiveOwnedCandidate admits only held fences belonging to this exact archive
@@ -192,8 +186,28 @@ func (s *Store) ArchiveOwnedCandidate(ctx context.Context, app, operation string
 	return c, tx.Commit()
 }
 
-func retireArchiveIdentityTx(ctx context.Context, tx *sql.Tx, p archive.Plan, next archive.Disposition) error {
-	result, err := tx.ExecContext(ctx, "DELETE FROM data_active_incarnations WHERE app=? AND incarnation_id=?", p.Candidate.App, p.Candidate.Incarnation)
+func retireArchiveIdentityTx(ctx context.Context, tx *sql.Tx, p archive.Plan, retiringOpID string, next archive.Disposition) error {
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE apps
+		SET writer_start_operation_id=NULL,
+			retired_at=?,
+			retiring_operation_id=?,
+			archive_id=?,
+			archive_expires_at=?,
+			archive_receipt=?
+		WHERE id=? AND name=? AND retired_at IS NULL AND COALESCE(current_release_id,'')=?`,
+		next.CommittedAt.UTC().Format(time.RFC3339Nano),
+		retiringOpID,
+		p.ArchiveID,
+		next.RetainUntil.UTC().Format(time.RFC3339Nano),
+		raw,
+		p.Candidate.Incarnation,
+		p.Candidate.App,
+		p.Candidate.ReleaseID,
+	)
 	if err != nil {
 		return err
 	}
@@ -201,29 +215,13 @@ func retireArchiveIdentityTx(ctx context.Context, tx *sql.Tx, p archive.Plan, ne
 	if err != nil || n != 1 {
 		return ErrConflict
 	}
-	if p.Candidate.ReleaseID != "" {
-		result, err = tx.ExecContext(ctx, "DELETE FROM release_heads WHERE app=? AND current_id=?", p.Candidate.App, p.Candidate.ReleaseID)
-		if err != nil {
-			return err
-		}
-		n, err = result.RowsAffected()
-		if err != nil || n != 1 {
-			return ErrConflict
-		}
-	}
-	raw, err := json.Marshal(next)
-	if err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO data_archive_retirements VALUES(?,?,?,?,?)", p.ArchiveID, p.Candidate.Incarnation, p.Candidate.App, p.Candidate.ReleaseID, raw); err != nil {
-		return err
-	}
-	return nil
+	_, err = tx.ExecContext(ctx, "UPDATE target SET generation=generation+1 WHERE singleton=1")
+	return err
 }
 
 func releaseArchiveFencesTx(ctx context.Context, tx *sql.Tx, fences []data.QuiescenceFence) error {
 	for _, f := range fences {
-		result, err := tx.ExecContext(ctx, "UPDATE data_fences SET state='released' WHERE id=? AND state='held' AND operation_id=?", f.ID, f.OperationID)
+		result, err := tx.ExecContext(ctx, "UPDATE databases SET fence_id=NULL,fence_owner=NULL WHERE id=? AND fence_id=? AND fence_owner=?", f.DatabaseID, f.ID, f.OperationID)
 		if err != nil {
 			return err
 		}

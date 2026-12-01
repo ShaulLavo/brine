@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -19,7 +20,7 @@ func (s *Store) LatestSecretVersion(ctx context.Context, app, ref string) (uint6
 	}
 	var latest uint64
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(max(s.version),0) FROM secrets s
-		JOIN apps a ON a.id=s.app_id WHERE a.name=? AND s.name=? AND s.database_id IS NULL`, app, ref).Scan(&latest)
+		JOIN apps a ON a.id=s.app_id WHERE a.name=? AND s.name=? AND s.kind='app_secret'`, app, ref).Scan(&latest)
 	return latest, err
 }
 
@@ -36,17 +37,20 @@ func recordSecretVersion(ctx context.Context, tx *sql.Tx, op ops.Operation, payl
 	if !ok || err != nil || version == 0 {
 		return ErrInvalid
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO secrets(app_id,name,version,artifact,producing_operation_id)
-		SELECT o.app_id,?,?,?,o.id FROM operations o JOIN apps a ON a.id=o.app_id AND a.retired_at IS NULL
-		WHERE o.id=? ON CONFLICT(app_id,name,version) WHERE database_id IS NULL DO NOTHING`,
+	_, err = tx.ExecContext(ctx, `INSERT INTO secrets(app_id,kind,name,version,artifact,producing_operation_id)
+		SELECT o.app_id,'app_secret',?,?,?,o.id FROM operations o JOIN apps a ON a.id=o.app_id AND a.retired_at IS NULL
+		WHERE o.id=? ON CONFLICT(app_id,name,version) WHERE kind='app_secret' DO NOTHING`,
 		op.SecretRef, version, payload, op.ID)
 	if err != nil {
 		return err
 	}
 	var recorded []byte
 	err = tx.QueryRowContext(ctx, `SELECT s.artifact FROM secrets s JOIN operations o ON o.id=s.producing_operation_id
-		WHERE o.id=? AND s.app_id=o.app_id AND s.database_id IS NULL AND s.name=? AND s.version=?`,
+		WHERE o.id=? AND s.app_id=o.app_id AND s.kind='app_secret' AND s.name=? AND s.version=?`,
 		op.ID, op.SecretRef, version).Scan(&recorded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrConflict
+	}
 	if err != nil {
 		return err
 	}

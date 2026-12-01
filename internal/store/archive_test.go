@@ -104,24 +104,18 @@ func TestArchiveJournalPreparationAndImmutableHistory(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(restored, m) {
 		t.Fatal("manifest changed", err)
 	}
-	for _, table := range []string{"data_archive_plans", "data_archive_operations", "data_archive_fences", "data_archive_events", "data_archive_manifests"} {
-		for _, statement := range []string{"DELETE FROM " + table, "UPDATE " + table + " SET " + map[string]string{"data_archive_plans": "id=id", "data_archive_operations": "id=id", "data_archive_fences": "fence_id=fence_id", "data_archive_events": "stage=stage", "data_archive_manifests": "archive_id=archive_id"}[table]} {
-			if _, err = s.db.ExecContext(ctx, statement); err == nil {
-				t.Fatalf("history mutable: %s", statement)
-			}
-		}
-	}
 	if _, err = s.ArchiveCandidate(ctx, p.Candidate.App); !errors.Is(err, ErrConflict) {
 		t.Fatal("fenced data became eligible again", err)
 	}
 	var active string
-	if err = s.db.QueryRowContext(ctx, "SELECT incarnation_id FROM data_active_incarnations WHERE app=?", p.Candidate.App).Scan(&active); err != nil || active != string(p.Candidate.Incarnation) {
+	if err = s.db.QueryRowContext(ctx, "SELECT id FROM apps WHERE name=? AND retired_at IS NULL", p.Candidate.App).Scan(&active); err != nil || active != string(p.Candidate.Incarnation) {
 		t.Fatal("preparation retired incarnation", err)
 	}
 }
 func TestArchiveCandidateRefusesUnsettledInitialization(t *testing.T) {
 	s := openTest(t)
 	p, _ := storeInitPlan(t, s)
+	startTestInitOp(t, s, p, "archive-unsettled-init")
 	if _, err := s.ClaimInitialization(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}

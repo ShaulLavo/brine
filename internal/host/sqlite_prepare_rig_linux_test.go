@@ -141,7 +141,7 @@ func newSQLitePrepRig(t *testing.T, accepts []string, marker string) *sqlitePrep
 	}
 	r := &sqlitePrepRig{t: t, root: shortReplicaStateRoot(t), proc: t.TempDir()}
 	var err error
-	if r.state, err = store.OpenReadWrite(t.Context(), r.root); err != nil {
+	if r.state, err = openInitializedStore(t, r.root); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.state.Close() })
@@ -255,9 +255,7 @@ func (r *sqlitePrepRig) commitRelease(d policy.Desired, facts DataFacts) {
 		r.t.Fatal(err)
 	}
 	release := store.Release{ID: "sqlite-prep-release", PlanID: id, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: []target.Unit{{Name: unit.Name(), Hash: unit.Hash()}}, CaddyFile: target.CaddyFile{Name: "hello.caddy", Hash: "sha256:" + strings.Repeat("c", 64)}}
-	if err = r.state.CommitRelease(context.Background(), "hello", release); err != nil {
-		r.t.Fatal("release", err)
-	}
+	commitHostTestRelease(r.t, r.state, "hello", release, "sqlite-prep-release")
 }
 
 // startSupervisor holds the real lifetime flock as the replica's main process

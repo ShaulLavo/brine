@@ -36,7 +36,7 @@ func TestSQLiteRetireTwoDatabasesOneTask(t *testing.T) {
 	}
 	receipt := r.abandon(o)
 	r.assertSuccess(receipt)
-	if n := r.fx.count("SELECT count(*) FROM data_sqlite_point_consumers WHERE operation_id=?", r.task.ID); n != 2 {
+	if n := r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.consumer.operation_id')=?", sqlitePrepPlanKind, r.task.ID); n != 2 {
 		t.Fatal("not atomically consumed", n)
 	}
 }
@@ -54,13 +54,16 @@ func TestSQLiteRetireCoverageRetirementHistoryAndMaintenanceFence(t *testing.T) 
 	if err != nil || fence != ref.Fence {
 		t.Fatal("original fence maintenance admission", fence, err)
 	}
-	if _, err = r.fx.s.ReadSQLitePreparedSource(t.Context(), r.fx.app, "main", ref.PreparationID); err != nil {
+	if _, err = r.fx.s.ReadSQLitePreparedSource(t.Context(), r.fx.app, "main", ref.PreparationID); err == nil {
+		t.Fatal("active-scope reader admitted retired preparation")
+	}
+	if _, err = r.fx.s.ReadArchivedSQLitePreparedSource(t.Context(), r.plan.ArchiveID, r.fx.app, "main", ref.PreparationID); err != nil {
 		t.Fatal("retired historical source unreadable", err)
 	}
-	if n := r.fx.count("SELECT count(*) FROM data_fences WHERE id=? AND state='held'", ref.Fence.ID); n != 1 {
+	if n := r.fx.count("SELECT count(*) FROM databases WHERE fence_id=?", ref.Fence.ID); n != 1 {
 		t.Fatal("retirement released original fence")
 	}
-	if n := r.fx.count("SELECT count(*) FROM data_active_incarnations WHERE app=?", r.fx.app); n != 0 {
+	if n := r.fx.count("SELECT count(*) FROM apps WHERE name=? AND retired_at IS NULL", r.fx.app); n != 0 {
 		t.Fatal("retirement preserved live incarnation")
 	}
 }
@@ -78,7 +81,10 @@ func TestSQLiteRetireSuccessorOriginHistoryAfterRetire(t *testing.T) {
 	o := r.preparedArchive(r.claim())
 	r.assertSuccess(r.retire(o))
 	for _, id := range []string{prepID("1"), prepID("2")} {
-		if _, err := r.fx.s.ReadSQLitePreparedSource(t.Context(), r.fx.app, "main", id); err != nil {
+		if _, err := r.fx.s.ReadSQLitePreparedSource(t.Context(), r.fx.app, "main", id); err == nil {
+			t.Fatal("active-scope reader admitted retired preparation", id)
+		}
+		if _, err := r.fx.s.ReadArchivedSQLitePreparedSource(t.Context(), r.plan.ArchiveID, r.fx.app, "main", id); err != nil {
 			t.Fatal("origin/successor history unreadable", id, err)
 		}
 	}

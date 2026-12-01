@@ -76,7 +76,7 @@ func TestArchiveAbandonAtomicallyReleasesOnlyOwnFencesAndAllowsNewAttempt(t *tes
 		t.Fatal(err)
 	}
 	permit, err := s.ReadReplicaPermit(ctx, sqliteArchiveDatabase(t, p.Candidate.Databases[0]).Binding.DatabaseID)
-	if err != nil || permit.FenceState != "released" {
+	if err != nil || permit.FenceState != "unfenced" {
 		t.Fatal("held fence after abandonment", err, permit)
 	}
 	retained, err := s.ReadArchiveManifest(ctx, p.ArchiveID)
@@ -148,10 +148,13 @@ func TestArchiveRetirementPreservesEvidenceAndRecreatesFreshIdentities(t *testin
 	if err != nil || generation != 1 {
 		t.Fatal("retirement missing from generation", generation, err)
 	}
-	for _, statement := range []string{"DELETE FROM data_archive_dispositions", "DELETE FROM data_archive_retirements"} {
-		if _, err = s.db.ExecContext(ctx, statement); err == nil {
-			t.Fatal("mutable retirement history", statement)
-		}
+	read, exists, err := s.ReadArchiveDisposition(ctx, p.ArchiveID)
+	if err != nil || !exists || read.Stage != archive.Retired {
+		t.Fatal("retirement disposition missing", read, exists, err)
+	}
+	var retiredArchive string
+	if err = s.db.QueryRowContext(ctx, "SELECT archive_id FROM apps WHERE id=? AND retired_at IS NOT NULL", p.Candidate.Incarnation).Scan(&retiredArchive); err != nil || retiredArchive != string(p.ArchiveID) {
+		t.Fatal("retirement record missing from apps", retiredArchive, err)
 	}
 }
 func publishedStoredArchive(t *testing.T, s *Store, domains ...spec.Domain) archive.Plan {
@@ -176,9 +179,7 @@ func publishedStoredArchive(t *testing.T, s *Store, domains ...spec.Domain) arch
 		t.Fatal(err)
 	}
 	release := Release{ID: "published-release", PlanID: planID, Image: planned.Image, HostPort: planned.HostPort, Secrets: planned.Secrets, Units: []target.Unit{{Name: req.App + ".container", Hash: "sha256:" + strings.Repeat("b", 64)}}, CaddyFile: target.CaddyFile{Name: req.App + ".caddy", Hash: "sha256:" + strings.Repeat("c", 64)}}
-	if err = s.CommitRelease(ctx, req.App, release); err != nil {
-		t.Fatal(err)
-	}
+	release = commitTestRelease(t, s, req.App, release, "published-archive-"+req.App)
 	p.Candidate.ReleaseID = release.ID
 	p.Generation = 1
 	id, err := data.NewID()
@@ -276,10 +277,7 @@ func TestArchiveAbandonEveryStoredPreManifestBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			foreign, err := s.HoldDataFence(ctx, unrelated.Database.DatabaseID, "other-operation")
-			if err != nil {
-				t.Fatal(err)
-			}
+			foreign := holdTestFence(t, s, unrelated.Database.DatabaseID, request.App, "other-operation")
 			retained, err := s.LoadArchivePlanByArchive(ctx, p.ArchiveID)
 			if err != nil || !reflect.DeepEqual(retained, p) {
 				t.Fatal("lost immutable plan", err)
@@ -308,7 +306,7 @@ func TestArchiveAbandonEveryStoredPreManifestBoundary(t *testing.T) {
 				t.Fatal(err)
 			}
 			own, err = s.ReadReplicaPermit(ctx, sqliteArchiveDatabase(t, p.Candidate.Databases[0]).Binding.DatabaseID)
-			if err != nil || own.FenceState != "released" {
+			if err != nil || own.FenceState != "unfenced" {
 				t.Fatal("owned fence not released", err)
 			}
 			other, err := s.ReadReplicaPermit(ctx, unrelated.Database.DatabaseID)

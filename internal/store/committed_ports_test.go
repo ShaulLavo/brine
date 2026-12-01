@@ -52,9 +52,7 @@ func TestPortsReserveCommittedHeadWithoutInventingRuntimeAbsence(t *testing.T) {
 		t.Fatal(err)
 	}
 	head := Release{ID: "retained-head", PlanID: created.Hash, Image: created.Image, HostPort: created.HostPort, Secrets: created.Secrets, Units: []target.Unit{{Name: unit.Name(), Hash: unit.Hash()}}, CaddyFile: target.CaddyFile{Name: "hello.caddy", Hash: digest(route)}}
-	if err = s.CommitRelease(ctx, "hello", head); err != nil {
-		t.Fatal(err)
-	}
+	commitTestRelease(t, s, "hello", head, "retained-head")
 	before, err := s.CurrentRelease(ctx, "hello")
 	if err != nil {
 		t.Fatal(err)

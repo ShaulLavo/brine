@@ -9,8 +9,8 @@ import (
 )
 
 func TestInitializationTaskReceiptIsClosedAndReferenceBound(t *testing.T) {
-	op := Operation{Kind: DataInitApply, SecretRef: "sha256:" + strings.Repeat("a", 64), State: Succeeded}
-	receipt := datainit.Operation{ID: strings.Repeat("1", 32), PlanID: op.SecretRef, State: "succeeded", Fence: data.FenceID(strings.Repeat("2", 32))}
+	op := Operation{ID: strings.Repeat("1", 32), Kind: DataInitApply, SecretRef: "sha256:" + strings.Repeat("a", 64), State: Succeeded}
+	receipt := datainit.Operation{ID: op.ID, PlanID: op.SecretRef, State: "succeeded", Fence: data.FenceID(strings.Repeat("2", 32))}
 	raw, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)

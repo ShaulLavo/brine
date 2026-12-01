@@ -5,7 +5,6 @@ package host
 import (
 	"testing"
 
-	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/data"
 )
 
@@ -40,9 +39,9 @@ func checkRemovalDispositionTask(t *testing.T, mode string) {
 	}
 	assertRemovalRuntimeUnchanged(t, r)
 	if mode == "continue_direct" {
-		d, err = r.service.Reconcile(t.Context(), r.plan.ArchiveID)
-		if err != nil || d.Stage != archive.Retired {
-			t.Fatal("proper resolver continuation failed after direct refusal", d, err)
+		// Pre-rename state has no proven completed retirement, so continue refuses without re-issuing rename.
+		if _, err = r.service.Reconcile(t.Context(), r.plan.ArchiveID); err == nil {
+			t.Fatal("pre-rename continue settlement re-issued retirement")
 		}
 	}
 }

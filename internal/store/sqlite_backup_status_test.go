@@ -178,9 +178,13 @@ func sqliteStatusCrossedCase(t *testing.T, kind string) {
 		sqliteStatusCompletedRestore(t, s, b, "example", "other", 7)
 	}
 	if kind == "credential" {
+		var appID string
+		if err := s.db.QueryRow("SELECT app_id FROM databases WHERE id=?", b.DatabaseID).Scan(&appID); err != nil {
+			t.Fatal(err)
+		}
 		r := CredentialRecord{App: "foreign", ID: strings.Repeat("a", 32), Kind: "receipt", BindingID: b.BindingID, EpochID: b.EpochID, Destination: b.Destination.Reference, CredentialRef: b.Destination.CredentialRef, Version: 1, ReceivedAt: time.Now().UTC()}
 		raw, _ := json.Marshal(r)
-		if _, err := s.db.Exec("INSERT INTO data_credential_records VALUES(?,?,?,?)", r.ID, b.BindingID, "receipt", raw); err != nil {
+		if _, err := s.db.Exec("INSERT INTO secrets(id,app_id,database_id,kind,name,version,artifact) VALUES(?,?,?,'active_credential',?,1,?)", r.ID, appID, b.DatabaseID, b.Destination.CredentialRef, raw); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -191,7 +195,7 @@ func sqliteStatusCrossedCase(t *testing.T, kind string) {
 
 func TestSQLiteStatusOldSchemaAndAbsentStoreRemainUnchanged(t *testing.T) {
 	s := openTest(t)
-	if _, err := s.db.Exec("UPDATE schema_version SET version=33"); err != nil {
+	if _, err := s.db.Exec("PRAGMA user_version = 37"); err != nil {
 		t.Fatal(err)
 	}
 	before := sqliteStatusLogicalDigest(t, s.db)

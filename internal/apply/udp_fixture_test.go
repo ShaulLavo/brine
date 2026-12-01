@@ -29,6 +29,13 @@ func newUDPTestSchema(ctx context.Context) (data string, err error) {
 		return "", err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(directory)) }()
+	// #nosec G302 -- Private fixture state directory requires owner traversal.
+	if err := os.Chmod(directory, 0700); err != nil {
+		return "", err
+	}
+	if err := store.Initialize(ctx, directory); err != nil {
+		return "", err
+	}
 	db, err := store.OpenReadWrite(ctx, directory)
 	if err != nil {
 		return "", err
@@ -46,6 +53,10 @@ func newUDPTestSchema(ctx context.Context) (data string, err error) {
 }
 
 func seedSQLiteUDP(ctx context.Context, directory string) (err error) {
+	// #nosec G302 -- Private fixture state directory requires owner traversal.
+	if err := os.Chmod(directory, 0700); err != nil {
+		return err
+	}
 	data, err := pristineUDPTestSchema(ctx)
 	if err != nil {
 		return err
@@ -60,6 +71,17 @@ func seedSQLiteUDP(ctx context.Context, directory string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	_, err = io.WriteString(file, data)
-	return err
+	if _, err = io.WriteString(file, data); err != nil {
+		return err
+	}
+	for _, lock := range []string{"mutation.lock", "launch.lock"} {
+		lf, err := root.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		if err := lf.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

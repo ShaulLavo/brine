@@ -11,47 +11,31 @@ import (
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/dispatch"
-	"github.com/ShaulLavo/brine/internal/jobs"
-	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/transport"
 )
 
-func TestPublicArchiveCLIUsesDetachedTypedOutcome(t *testing.T) {
-	for _, noWait := range []bool{false, true} {
-		t.Run(map[bool]string{false: "wait", true: "accepted"}[noWait], func(t *testing.T) { checkPublicArchiveCLI(t, noWait) })
-	}
-}
-func checkPublicArchiveCLI(t *testing.T, noWait bool) {
-	t.Helper()
+func TestPublicArchiveCLIStatusReturnsTypedArchiveStatus(t *testing.T) {
 	var out, diagnostics bytes.Buffer
 	deps := testDependencies(t, &out, &diagnostics)
 	deps.LoadOperationTarget = func(string, string) (transport.Target, error) { return transport.Target{Name: "fixture"}, nil }
-	archiveID, key, plan := strings.Repeat("a", 32), strings.Repeat("b", 32), "sha256:"+strings.Repeat("c", 64)
-	receipt := archive.MaintenanceReceipt{Kind: string(ops.ArchiveMaintenanceApply), OperationID: "archive-maintenance-operation", PlanID: plan, ArchiveID: data.ArchiveID(archiveID), MaintenanceKind: archive.ExpireArchive, Outcome: "local_deleted", EvidenceSHA256: "sha256:" + strings.Repeat("d", 64), CompletedAt: time.Now().UTC()}
-	calls, polls := 0, 0
+	archiveID := strings.Repeat("a", 32)
+	now := time.Now().UTC()
+	status := archive.MaintenanceStatus{ArchiveID: data.ArchiveID(archiveID), State: "retained", ObservedAt: now, RetiredAt: now, RetainUntil: now.Add(30 * 24 * time.Hour)}
+	calls := 0
 	deps.OperationClient = callFunc(func(_ context.Context, _ transport.Target, r dispatch.Request) (result.Envelope, error) {
-		if r.Op == "operation" {
-			polls++
-			raw, _ := json.Marshal(receipt)
-			return result.Success("brine host operation", jobs.Status{Operation: ops.Operation{ID: receipt.OperationID, Kind: ops.ArchiveMaintenanceApply, App: "example", SecretRef: plan, State: ops.Succeeded}, Events: []ops.Event{}, Outcome: &ops.TaskOutcome{Receipt: raw}}), nil
-		}
 		calls++
-		var a dispatch.ArchiveMaintenanceApplyArgs
-		if r.Op != "archive_maintenance_apply" || json.Unmarshal(r.Args, &a) != nil || string(a.ArchiveID) != archiveID || a.PlanID != plan || a.IdempotencyKey != key {
-			t.Fatal("maintenance request lost reviewed scope")
+		var a dispatch.ArchiveMaintenanceStatusArgs
+		if r.Op != "archive_status" || json.Unmarshal(r.Args, &a) != nil || string(a.ArchiveID) != archiveID {
+			t.Fatal("status request lost archive scope")
 		}
-		return result.Success("brine host archive_maintenance_apply", jobs.Accepted{Status: "accepted", OperationID: receipt.OperationID}), nil
+		return result.Success("brine host archive_status", status), nil
 	})
-	args := []string{"archive", "maintain", "apply", archiveID, "--plan", plan, "--idempotency-key", key, "--target", "fixture", "--json"}
-	if noWait {
-		args = append(args, "--no-wait")
-	}
-	if err := Execute(deps, args); err != nil || calls != 1 || polls != map[bool]int{false: 1, true: 0}[noWait] {
-		t.Fatal("typed detached archive workflow failed", err, calls, polls)
+	if err := Execute(deps, []string{"archive", "status", archiveID, "--target", "fixture", "--json"}); err != nil || calls != 1 {
+		t.Fatal("archive status failed", err, calls)
 	}
 }
-func TestPublicArchiveCLIStatusRequiresTargetAndCannotRunHostCommand(t *testing.T) {
+func TestPublicArchiveCLIStatusRequiresTargetAndRefusesRetiredMaintain(t *testing.T) {
 	var out, diagnostics bytes.Buffer
 	deps := testDependencies(t, &out, &diagnostics)
 	called := false
@@ -59,8 +43,8 @@ func TestPublicArchiveCLIStatusRequiresTargetAndCannotRunHostCommand(t *testing.
 	if err := Execute(deps, []string{"archive", "status", strings.Repeat("a", 32), "--json"}); err == nil || called {
 		t.Fatal("archive status became local host passthrough")
 	}
-	if err := Execute(deps, []string{"archive", "maintain", "plan", strings.Repeat("a", 32), "--kind", "shell", "--target", "fixture"}); err == nil || called {
-		t.Fatal("untyped host action reached target")
+	if err := Execute(deps, []string{"archive", "maintain", "plan", strings.Repeat("a", 32), "--kind", "verify_retention", "--target", "fixture"}); err == nil || called {
+		t.Fatal("retired archive maintain command was accepted")
 	}
 }
 func TestPublicArchivedCredentialCLIRejectsUnboundedOrOpenPacketBeforeTarget(t *testing.T) {

@@ -87,6 +87,7 @@ func requireResetWithoutWrite(t *testing.T, ddl string, version int) {
 	t.Helper()
 	dir := bootstrapTestDirectory(t)
 	path := filepath.Join(dir, controlFilename)
+	// #nosec G304 -- Fixed controlFilename inside test TempDir.
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -295,6 +296,7 @@ func TestV38DatabaseReservationAndFence(t *testing.T) {
 func TestReadOnlyStoreAcceptsWALVisibleBaseline(t *testing.T) {
 	dir := bootstrapTestDirectory(t)
 	path := filepath.Join(dir, controlFilename)
+	// #nosec G304 -- Fixed controlFilename inside test TempDir.
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		t.Fatal(err)

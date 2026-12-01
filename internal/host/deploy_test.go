@@ -162,7 +162,7 @@ func newDeployRigAt(t *testing.T, dir string) *deployRig {
 		}
 		return b
 	}
-	state, err := store.OpenReadWrite(t.Context(), dir)
+	state, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

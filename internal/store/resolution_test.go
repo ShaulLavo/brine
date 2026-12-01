@@ -20,15 +20,7 @@ func TestResolutionFencesActiveAndSuccessfulDescendantsAcrossAncestry(t *testing
 
 func assertResolutionAncestryFence(t *testing.T, settled bool) {
 	t.Helper()
-	s, err := OpenReadWrite(t.Context(), stateDir(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := s.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
+	s := openTest(t)
 	ctx := context.Background()
 	root, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.SecretSet, App: "hello", SecretRef: "token"}, "fixture", "root")
 	if err != nil {

@@ -16,7 +16,15 @@ import (
 )
 
 func TestUDPPreparedUnpublishedCollectorRebuildUsesOnlyOwnFacts(t *testing.T) {
-	database, err := store.OpenReadWrite(t.Context(), t.TempDir())
+	dir := t.TempDir()
+	// #nosec G302 -- Private fixture state directory requires owner traversal.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	database, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,6 +44,7 @@ func TestUDPPreparedUnpublishedCollectorRebuildUsesOnlyOwnFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	snapshot.Identity = baseline.Identity
 	snapshot.Apps = baseline.Apps
 	snapshot.UDPSockets = baseline.UDPSockets
 	snapshot.LocalAddresses = baseline.LocalAddresses

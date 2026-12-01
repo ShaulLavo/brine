@@ -247,3 +247,15 @@ func (g *SQLiteRemovalGuard) commit(tx *sql.Tx) error {
 	}
 	return tx.Commit()
 }
+
+func (g *SQLiteRemovalGuard) commitWrite(ctx context.Context, tx *sql.Tx) error {
+	g.commitMu.Lock()
+	defer g.commitMu.Unlock()
+	if !g.sourcesLive() {
+		return ErrConflict
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE target SET store_revision=store_revision+1 WHERE singleton=1"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

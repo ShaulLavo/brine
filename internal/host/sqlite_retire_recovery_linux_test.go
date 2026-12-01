@@ -34,18 +34,14 @@ func testConnectedPreparationRecovery(t *testing.T, stage archive.Stage) {
 		t.Fatal("claim lost its recovery state")
 	}
 	inspection := r.call(t, "sqlite_retire_inspect", dispatch.SQLiteRetireInspectArgs{ArchiveID: p.Archive.ArchiveID}).Data.(archive.Inspection)
-	if inspection.Preparation == nil || inspection.Preparation.Stage != stage || inspection.CanReconcile != (stage == archive.Prepared) || !inspection.Preparation.CanAbandon {
+	if inspection.Preparation == nil || inspection.Preparation.Stage != stage || inspection.CanReconcile || !inspection.Preparation.CanAbandon {
 		t.Fatal(inspection)
 	}
-	disposition := "abandon"
-	if stage == archive.Prepared {
-		disposition = "continue"
-	}
-	resolver := r.resolve(t, original.OperationID, disposition)
+	resolver := r.resolve(t, original.OperationID, "abandon")
 	if err := r.runtime.Runner.Run(t.Context(), resolver.OperationID); err != nil {
 		t.Fatal("resolver", err)
 	}
-	r.checkResolved(t, original.OperationID, resolver.OperationID, disposition)
+	r.checkResolved(t, original.OperationID, resolver.OperationID, "abandon")
 }
 func (r *connectedRemovalRig) resolve(t *testing.T, original, disposition string) jobs.Accepted {
 	t.Helper()
@@ -84,7 +80,33 @@ func testConnectedDispositionRecovery(t *testing.T, stage archive.DispositionSta
 		t.Fatal("interruption missed")
 	}
 	inspection := r.call(t, "sqlite_retire_inspect", dispatch.SQLiteRetireInspectArgs{ArchiveID: p.Archive.ArchiveID}).Data.(archive.Inspection)
-	if inspection.Disposition.Stage != stage || !inspection.CanReconcile {
+	if inspection.Disposition.Stage != stage {
+		t.Fatal(inspection)
+	}
+	// Under lost-effect settlement, only positively completed retirement (trees
+	// already archived and runtime retired) admits --continue; pre-rename stages
+	// never re-issue an uncertain rename.
+	if stage != archive.Renamed {
+		if inspection.CanReconcile {
+			t.Fatal("pre-rename stage admitted continue", inspection)
+		}
+		response, err := r.response(t, "sqlite_retire_resolve", dispatch.SQLiteRetireResolveArgs{OperationID: original.OperationID, Disposition: "continue", IdempotencyKey: r.source.prep.key()})
+		if err == nil || response.OK || result.Classify(err).Code() != result.ContinueUnavailable {
+			t.Fatal("pre-rename continue not refused with ContinueUnavailable", response, err)
+		}
+		if stage == archive.CleanupIntent {
+			if !inspection.Preparation.CanAbandon {
+				t.Fatal("untouched cleanup_intent should allow abandon", inspection)
+			}
+			resolver := r.resolve(t, original.OperationID, "abandon")
+			if err := r.runtime.Runner.Run(t.Context(), resolver.OperationID); err != nil {
+				t.Fatal(err)
+			}
+			r.checkResolved(t, original.OperationID, resolver.OperationID, "abandon")
+		}
+		return
+	}
+	if !inspection.CanReconcile {
 		t.Fatal(inspection)
 	}
 	resolver := r.resolve(t, original.OperationID, "continue")

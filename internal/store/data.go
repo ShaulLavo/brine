@@ -531,14 +531,17 @@ func saveCredentialRecordTx(ctx context.Context, tx *sql.Tx, record CredentialRe
             VALUES(?,?,?,?,'active_credentials',?,?) ON CONFLICT(id) DO NOTHING`,
 			record.ID, record.App, database.database.IncarnationID, id, body, digest(body))
 	} else {
-		_, err = tx.ExecContext(ctx, `INSERT INTO secrets(id,app_id,database_id,name,version,artifact)
-            VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, record.ID, database.database.IncarnationID,
+		_, err = tx.ExecContext(ctx, `INSERT INTO secrets(id,app_id,database_id,kind,name,version,artifact)
+            VALUES(?,?,?,'active_credential',?,?,?) ON CONFLICT DO NOTHING`, record.ID, database.database.IncarnationID,
 			id, record.CredentialRef, record.Version, body)
 	}
 	if err != nil {
 		return err
 	}
 	stored, err := readCredentialRecord(ctx, tx, record.ID)
+	if errors.Is(err, ErrNotFound) {
+		return ErrConflict
+	}
 	if err != nil {
 		return err
 	}
@@ -557,7 +560,7 @@ func readCredentialRecord(ctx context.Context, q catalogQuery, id string) (Crede
 	var body []byte
 	var hash sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT canonical,content_hash FROM plans WHERE kind='active_credentials' AND id=?
-        UNION ALL SELECT artifact,NULL FROM secrets WHERE database_id IS NOT NULL AND id=? LIMIT 1`, id, id).Scan(&body, &hash)
+        UNION ALL SELECT artifact,NULL FROM secrets WHERE kind='active_credential' AND id=? LIMIT 1`, id, id).Scan(&body, &hash)
 	var record CredentialRecord
 	if errors.Is(err, sql.ErrNoRows) {
 		return record, ErrNotFound

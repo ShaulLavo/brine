@@ -3,6 +3,7 @@
 package store
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,28 +11,22 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/replication"
-	"github.com/ShaulLavo/brine/internal/sqliteprep"
 )
 
 func TestSQLiteRemovalConsumerRejectsCrossedInputHash(t *testing.T) {
 	r := newRemovalFixture(t, false)
 	r.abandon(r.claim())
 	ref := r.plan.Removal.Points[0]
-	var raw []byte
-	if err := r.fx.s.db.QueryRowContext(t.Context(), "SELECT canonical FROM data_sqlite_point_consumers WHERE preparation_id=?", ref.PreparationID).Scan(&raw); err != nil {
-		t.Fatal(err)
+	rec, _, _, err := readSQLitePrepRecord(t.Context(), r.fx.s.db, ref.PreparationID)
+	if err != nil || rec.Consumer == nil {
+		t.Fatal("missing preparation consumer", err)
 	}
-	c, err := sqliteprep.DecodeConsumer(raw)
+	rec.Consumer.InputSHA256 = strings.Repeat("f", 64)
+	raw, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.InputSHA256 = strings.Repeat("f", 64)
-	raw, err = sqliteprep.Encode(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	execRemovalFixture(t, r.fx.s, "DROP TRIGGER data_sqlite_point_consumers_no_update")
-	if _, err = r.fx.s.db.ExecContext(t.Context(), "UPDATE data_sqlite_point_consumers SET canonical=? WHERE preparation_id=?", raw, ref.PreparationID); err != nil {
+	if _, err = r.fx.s.db.ExecContext(t.Context(), "UPDATE plans SET canonical=?,content_hash=? WHERE id=? AND kind=?", raw, digest(raw), sqlitePrepKey(ref.PreparationID), sqlitePrepPlanKind); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readSQLitePreparation(t.Context(), r.fx.s.db, ref.PreparationID); err == nil {
@@ -60,7 +55,7 @@ func TestSQLiteRemovalFinishKeepsChildLifetimeThroughCommit(t *testing.T) {
 	if err == nil {
 		t.Fatal("retirement committed after its child lifetime was released and acquired by a foreign holder")
 	}
-	if n := r.fx.count("SELECT count(*) FROM data_sqlite_archive_completions"); n != 0 {
+	if n := r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.completion') IS NOT NULL", archiveStateKind); n != 0 {
 		t.Fatal("refusal left terminal completion", n)
 	}
 }
@@ -117,7 +112,7 @@ func TestSQLiteRemovalClaimKeepsAllChildLifetimesThroughCommit(t *testing.T) {
 	if err == nil {
 		t.Fatal("two-point claim committed with an earlier child's actual lifetime held by a foreign owner")
 	}
-	if n := r.fx.count("SELECT count(*) FROM data_sqlite_archive_attempts"); n != 0 {
+	if n := r.fx.count("SELECT count(*) FROM plans WHERE kind=?", archiveStateKind); n != 0 {
 		t.Fatal("refusal left partial claim", n)
 	}
 }

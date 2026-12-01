@@ -15,9 +15,11 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/dispatch"
+	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/restore"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
+	"github.com/ShaulLavo/brine/internal/store"
 )
 
 // A stopped replica and a running writer: fresh snapshot preparation through
@@ -300,5 +302,65 @@ func TestSQLiteSourceRetainedHandles(t *testing.T) {
 	}
 	if _, err = source.Schema(ctx); err == nil {
 		t.Fatal("closed source still observes")
+	}
+}
+
+func TestSQLitePrepareDetachedLTXAndSnapshotSuccessorsThroughBackupStatus(t *testing.T) {
+	for _, live := range []bool{true, false} {
+		name := "snapshot"
+		if live {
+			name = "ltx"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			r := newSQLitePrepRig(t, []string{"v2"}, "v2")
+			if live {
+				r.startSupervisor()
+			}
+			_, first := r.prepare(ctx, "")
+			if first == nil {
+				t.Fatal("origin prepare failed")
+			}
+			_, second := r.prepare(ctx, first.PreparationID)
+			if second == nil || second.SourcePointID != first.SourcePointID || second.Fence != first.Fence {
+				t.Fatalf("successor did not retain origin source and fence: %+v", second)
+			}
+			svc := jobs.Service{Store: r.state, Requester: sqlitePrepRequester, Launcher: credentialTestLauncher{}}
+			accepted, err := svc.SubmitRestoreTest(ctx, dispatch.RestoreTestArgs{App: "hello", Database: "main", Point: second.PreparationID}, r.key())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tests := restoreTests{stateDir: r.root, cli: r.host().cli, endpoint: r.remote.server.URL, allowHTTP: true}
+			runner := jobs.Runner{Store: r.state, TaskHandlers: map[ops.Kind]jobs.TaskHandler{ops.RestoreTest: restoreTaskHandlerWithCheck(r.state, tests.Check)}}
+			if err = runner.Run(ctx, accepted.OperationID); err != nil {
+				t.Fatal(err)
+			}
+			ro, err := store.OpenReadOnly(ctx, r.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ro.Close() }()
+			status, err := ro.ReadSQLiteStatus(ctx, "hello", "main")
+			if err != nil || status.Facts.LastVerified == nil || status.Facts.LastVerified.OperationID != accepted.OperationID {
+				t.Fatalf("backup status missing detached successor verification: %+v %v", status, err)
+			}
+			if status.Facts.Credential.State != "available" || status.Facts.Credential.Version != 1 || len(status.Facts.Fences) != 1 || status.Facts.Fences[0].ID != string(first.Fence.ID) {
+				t.Fatalf("backup status facts mismatch: %+v", status.Facts)
+			}
+			if live {
+				if status.Facts.LastVerified.Source.LTX == nil || status.Facts.LastVerified.Source.LTX.TXID != 7 {
+					t.Fatalf("expected LTX TXID 7: %+v", status.Facts.LastVerified.Source)
+				}
+			} else if status.Facts.LastVerified.Source.Snapshot == nil || status.Facts.LastVerified.Source.Snapshot.PointID != first.SourcePointID {
+				t.Fatalf("expected snapshot origin %s: %+v", first.SourcePointID, status.Facts.LastVerified.Source)
+			}
+			if _, abandon := r.abandon(second.PreparationID); abandon == nil || r.heldFences() != 0 {
+				t.Fatal("successor abandon failed")
+			}
+			after, err := ro.ReadSQLiteStatus(ctx, "hello", "main")
+			if err != nil || len(after.Facts.Fences) != 0 || after.Facts.LastVerified == nil || after.Facts.LastVerified.OperationID != accepted.OperationID {
+				t.Fatalf("backup status after abandon: %+v %v", after.Facts, err)
+			}
+		})
 	}
 }

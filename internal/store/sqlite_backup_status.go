@@ -48,14 +48,14 @@ func (s *Store) ReadSQLiteStatus(ctx context.Context, app, database string) (SQL
 	if err != nil {
 		return SQLiteStatusFacts{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return SQLiteStatusFacts{}, err
-	}
-	record, err := s.sqliteStatusCredential(ctx, app, b)
+	record, err := sqliteStatusCredential(ctx, tx, app, b)
 	if err == nil {
 		out.Credential = &record
 		out.Facts.Credential = sqlitestatus.Credential{State: "available", Version: record.Version, ReceivedAt: &record.ReceivedAt, ExpiresAt: record.ExpiresAt}
 	} else if !errors.Is(err, ErrNotFound) {
+		return SQLiteStatusFacts{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return SQLiteStatusFacts{}, err
 	}
 	return out, nil
@@ -86,8 +86,8 @@ func (s *Store) sqliteStatusPermit(ctx context.Context, tx *sql.Tx, app, databas
 	}
 	return p, s.validateReplicaPermit(ctx, tx, p)
 }
-func (s *Store) sqliteStatusCredential(ctx context.Context, app string, b data.ReplicaBinding) (CredentialRecord, error) {
-	r, err := s.CredentialReceipt(ctx, b.BindingID, b.CredentialVersion)
+func sqliteStatusCredential(ctx context.Context, q catalogQuery, app string, b data.ReplicaBinding) (CredentialRecord, error) {
+	r, err := readCredentialReceipt(ctx, q, b.BindingID, b.CredentialVersion)
 	if err != nil {
 		return CredentialRecord{}, err
 	}
@@ -104,9 +104,9 @@ func sqliteStatusVerification(ctx context.Context, tx *sql.Tx, app string, permi
 	row := tx.QueryRowContext(ctx, `SELECT o.id,COALESCE(o.plan_id,''),o.requester,o.idempotency_key,o.state,
         o.created_at,o.updated_at,o.kind,o.app,o.secret_ref,o.recovery_of
         FROM operations o WHERE o.kind='restore_test' AND o.state='succeeded' AND o.app_id=? AND o.app=?
-        AND (json_extract(o.outcome,'$.receipt.source.litestream_ltx.binding_id')=? OR json_extract(o.outcome,'$.receipt.source.sqlite_snapshot.binding_id')=?)
-        AND (json_extract(o.outcome,'$.receipt.source.litestream_ltx.epoch')=? OR json_extract(o.outcome,'$.receipt.source.sqlite_snapshot.epoch')=?)
-        ORDER BY julianday(json_extract(o.outcome,'$.receipt.observed_at')) DESC,o.id DESC LIMIT 1`,
+        AND (json_extract(CAST(o.outcome AS TEXT),'$.receipt.source.litestream_ltx.binding_id')=? OR json_extract(CAST(o.outcome AS TEXT),'$.receipt.source.sqlite_snapshot.binding_id')=?)
+        AND (json_extract(CAST(o.outcome AS TEXT),'$.receipt.source.litestream_ltx.epoch')=? OR json_extract(CAST(o.outcome AS TEXT),'$.receipt.source.sqlite_snapshot.epoch')=?)
+        ORDER BY julianday(json_extract(CAST(o.outcome AS TEXT),'$.receipt.observed_at')) DESC,o.id DESC LIMIT 1`,
 		permit.Database.IncarnationID, app, b.BindingID, b.BindingID, b.EpochID, b.EpochID)
 	op, err := scanOperation(row)
 	if errors.Is(err, ErrNotFound) {
@@ -182,14 +182,17 @@ func sqliteStatusMatchesPoint(receipt restore.SQLiteReceipt, selection sqlitePoi
 
 func sqliteStatusInitialization(ctx context.Context, tx *sql.Tx, status SQLiteStatusFacts) (*sqlitestatus.Verified, error) {
 	newest := status.Facts.LastVerified
-	var id sql.NullString
-	if err := tx.QueryRowContext(ctx, "SELECT initialized_by FROM databases WHERE id=?", status.Replica.DatabaseID).Scan(&id); err != nil {
-		return nil, err
-	}
-	if !id.Valid {
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT initialization_operation_id FROM backup_points
+        WHERE database_id=? AND binding_id=? AND epoch_id=? AND initialization_operation_id IS NOT NULL
+        ORDER BY rowid DESC LIMIT 1`, status.Replica.DatabaseID, status.Replica.BindingID, status.Replica.EpochID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
 		return newest, nil
 	}
-	record, err := readInitializationVerification(ctx, tx, id.String, status.Replica)
+	if err != nil {
+		return nil, err
+	}
+	record, err := readInitializationVerification(ctx, tx, id, status.Replica)
 	if err != nil {
 		return nil, err
 	}
@@ -202,9 +205,9 @@ func sqliteStatusInitialization(ctx context.Context, tx *sql.Tx, status SQLiteSt
 func readInitializationVerification(ctx context.Context, tx *sql.Tx, id string, replica data.ReplicaBinding) (*sqlitestatus.Verified, error) {
 	op := datainit.Operation{ID: id}
 	err := tx.QueryRowContext(ctx, `SELECT secret_ref,effect_fence_id,effect_state FROM operations
-        WHERE id=? AND kind=? AND state=?`, id, ops.DataInitApply, ops.Succeeded).
+        WHERE id=? AND kind=?`, id, ops.DataInitApply).
 		Scan(&op.PlanID, &op.Fence, &op.State)
-	if err != nil || op.State != "succeeded" {
+	if err != nil || op.State == "" || op.State == "claimed" || op.State == "quiesced" || op.State == "restore_point_intent" {
 		return nil, &IntegrityError{}
 	}
 	point, err := readInitRestorePoint(ctx, tx, op)

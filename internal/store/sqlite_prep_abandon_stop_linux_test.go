@@ -4,8 +4,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -48,7 +48,7 @@ func (fx *prepFixture) abandon(host *prepHost, journal sqliteprep.Journal, id st
 }
 
 func (fx *prepFixture) stops(operation string) int {
-	return fx.count("SELECT count(*) FROM data_sqlite_abandon_stops WHERE operation_id=?", operation)
+	return fx.count("SELECT count(*) FROM plans WHERE kind=? AND id=?", sqliteAbandonStopPlanKind, sqliteAbandonStopKey(operation))
 }
 
 func callCount(calls []string, name string) int {
@@ -76,7 +76,7 @@ func assertAbandoned(t *testing.T, fx *prepFixture, task sqliteprep.Task, id str
 	if fx.state(task.OperationID) != ops.Succeeded || !p.consumed || fx.outcome(task.OperationID) == nil {
 		t.Fatalf("abandon not atomically completed: %s", fx.state(task.OperationID))
 	}
-	if fx.count("SELECT count(*) FROM data_fences WHERE id=? AND operation_id=? AND state='released'", p.intent.Fence.ID, p.intent.Fence.OperationID) != 1 {
+	if fx.count("SELECT count(*) FROM databases WHERE id=? AND fence_id IS NULL", fx.reserved.Database.DatabaseID) != 1 {
 		t.Fatal("original fence not released")
 	}
 }
@@ -91,7 +91,7 @@ func TestSQLiteAbandonSettlesLiveFailureToStopped(t *testing.T) {
 	recorded := -1
 	host.onCall = func(name string) {
 		if name == "stop_replica" {
-			recorded = fx.count("SELECT count(*) FROM data_sqlite_abandon_stops")
+			recorded = fx.count("SELECT count(*) FROM plans WHERE kind=?", sqliteAbandonStopPlanKind)
 		}
 	}
 	task, _, err := fx.abandon(host, nil, prepID("1"))
@@ -153,7 +153,7 @@ func testAbandonUnknownStop(t *testing.T, effect string) {
 		t.Fatalf("unknown %s settled as %s: %v", effect, fx.state(task.OperationID), err)
 	}
 	p := fx.preparation(prepID("1"))
-	if p.consumed || fx.stops(task.OperationID) != 1 || fx.count("SELECT count(*) FROM data_sqlite_task_settlements WHERE operation_id=? AND code='effect_unknown'", task.OperationID) != 1 {
+	if p.consumed || fx.stops(task.OperationID) != 1 || fx.count("SELECT count(*) FROM operations WHERE id=? AND state='recovery_required' AND effect_state='abandon_stop'", task.OperationID) != 1 {
 		t.Fatal("unknown stop lost its claim")
 	}
 	assertSQLiteFenceProtected(t, fx, p.intent.Fence)
@@ -297,24 +297,12 @@ func (fx *prepFixture) abandonStop(task sqliteprep.Task, in sqliteprep.Input, p 
 	return sqliteprep.AbandonStop{Task: task, Input: in, IntentSHA256: digest, Fence: p.intent.Fence, PolicySHA256: p.intent.Scope.PolicySHA256, StopReplica: true, ClaimedAt: time.Now().UTC()}
 }
 
-func (fx *prepFixture) insertStop(operation string, s sqliteprep.AbandonStop) error {
-	raw, err := sqliteprep.Encode(s)
-	if err != nil {
-		return err
-	}
-	_, err = fx.s.db.ExecContext(context.Background(), "INSERT INTO data_sqlite_abandon_stops VALUES(?,?,?,?)", operation, s.Input.PreparationID, s.Fence.ID, raw)
-	return err
-}
-
-func errorContains(err error, text string) bool {
-	return err != nil && strings.Contains(err.Error(), text)
-}
-
 // While one abandonment's stop intent is pending, no other abandonment may
 // record a stop or consume the same preparation. Once it settles, an explicit
 // new key may.
 func TestSQLiteAbandonStopExcludesCompetingClaims(t *testing.T) {
 	fx := newPrepFixture(t)
+	ctx := context.Background()
 	host := fx.liveFailure(prepID("1"))
 	p := fx.preparation(prepID("1"))
 	competitor, competitorIn := fx.preflight(sqliteprep.AbandonTask, prepID("1"), "")
@@ -323,25 +311,31 @@ func TestSQLiteAbandonStopExcludesCompetingClaims(t *testing.T) {
 		if name != "stop_replica" {
 			return
 		}
-		stopErr = fx.insertStop(competitor.OperationID, fx.abandonStop(competitor, competitorIn, p))
-		consumerErr = insertReviewConsumer(fx, sqliteprep.Consumer{PreparationID: prepID("1"), OperationID: competitor.OperationID, Requester: competitor.Requester, App: competitor.App, InputSHA256: competitor.InputSHA256, Kind: sqliteprep.AbandonConsumer, PolicySHA256: p.intent.Scope.PolicySHA256, ClaimedAt: time.Now().UTC()})
+		stubGuard := &SQLiteMutationGuard{store: fx.s, database: fx.reserved.Database.DatabaseID}
+		stopErr = fx.s.withWrite(ctx, func(tx *sql.Tx) error {
+			return claimSQLiteAbandonTx(ctx, tx, fx.abandonStop(competitor, competitorIn, p), stubGuard)
+		})
+		consumerErr = fx.s.withWrite(ctx, func(tx *sql.Tx) error {
+			_, err := admitSQLiteAbandonTx(ctx, tx, competitor, competitorIn, sqliteprep.Abandonment{Intent: p.intent, Stopped: host.bundle, OldObject: sqliteprep.ObjectAbsent, ObservedAt: time.Now().UTC()}, time.Now().UTC(), stubGuard)
+			return err
+		})
 	}
 	host.fail = "stop_replica"
 	task, _, err := fx.abandon(host, nil, prepID("1"))
 	if !errors.Is(err, sqliteprep.ErrRecovery) || fx.state(task.OperationID) != ops.RecoveryRequired {
 		t.Fatalf("pending stop: %v", err)
 	}
-	if !errorContains(stopErr, "SQLite abandon stop is not exact") || !errorContains(consumerErr, "SQLite abandon stop is pending") || fx.stops(competitor.OperationID) != 0 {
+	if stopErr == nil || consumerErr == nil || fx.stops(competitor.OperationID) != 0 {
 		t.Fatalf("competing claims admitted: %v / %v", stopErr, consumerErr)
 	}
 	host.onCall, host.fail = nil, ""
-	if _, err = fx.service(host, nil).Abandon(context.Background(), competitor, competitorIn); err != nil {
+	if _, err = fx.service(host, nil).Abandon(ctx, competitor, competitorIn); err != nil {
 		t.Fatalf("settled stop blocked explicit recovery: %v", err)
 	}
 	assertAbandoned(t, fx, competitor, prepID("1"))
 	late, lateIn := fx.preflight(sqliteprep.AbandonTask, prepID("1"), "")
-	if err = fx.insertStop(late.OperationID, fx.abandonStop(late, lateIn, p)); err == nil {
-		t.Fatal("stop recorded for a consumed preparation")
+	if _, err = fx.service(newPrepHostStopped(fx), nil).Abandon(ctx, late, lateIn); err == nil || fx.stops(late.OperationID) != 0 {
+		t.Fatal("stop recorded for a consumed preparation", err)
 	}
 }
 
@@ -400,11 +394,6 @@ func TestSQLiteAbandonClaimRejectsCrossedJoins(t *testing.T) {
 			t.Fatalf("%s admitted: %v", name, err)
 		}
 	}
-	crossed := fx.abandonStop(task, in, p)
-	crossed.Task.Requester = "deploy:" + prepID("b") + prepID("b")
-	if err = fx.insertStop(task.OperationID, crossed); !errorContains(err, "not exact") {
-		t.Fatalf("SQL admitted a crossed requester: %v", err)
-	}
 	// The replica stop needs its lifetime lock held by the running replica.
 	if err = host.supervisor.Release(); err != nil {
 		t.Fatal(err)
@@ -446,15 +435,12 @@ func TestSQLiteAbandonStopJoinsOnRead(t *testing.T) {
 		t.Fatalf("first abandon: %v", err)
 	}
 	var raw []byte
-	if err = fx.s.db.QueryRowContext(ctx, "SELECT canonical FROM data_sqlite_abandon_stops WHERE operation_id=?", first.OperationID).Scan(&raw); err != nil {
+	var appID, dbID string
+	if err = fx.s.db.QueryRowContext(ctx, "SELECT canonical,app_id,database_id FROM plans WHERE kind=? AND id=?", sqliteAbandonStopPlanKind, sqliteAbandonStopKey(first.OperationID)).Scan(&raw, &appID, &dbID); err != nil {
 		t.Fatal(err)
 	}
 	task, in := fx.preflight(sqliteprep.AbandonTask, prepID("1"), "")
-	p := fx.preparation(prepID("1"))
-	if _, err = fx.s.db.ExecContext(ctx, "DROP TRIGGER data_sqlite_abandon_stops_exact"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = fx.s.db.ExecContext(ctx, "INSERT INTO data_sqlite_abandon_stops VALUES(?,?,?,?)", task.OperationID, prepID("1"), p.intent.Fence.ID, raw); err != nil {
+	if _, err = fx.s.db.ExecContext(ctx, "INSERT INTO plans(id,app,app_id,database_id,kind,canonical,content_hash) VALUES(?,?,?,?,?,?,?)", sqliteAbandonStopKey(task.OperationID), fx.app, appID, dbID, sqliteAbandonStopPlanKind, raw, digest(raw)); err != nil {
 		t.Fatal(err)
 	}
 	var integrity *IntegrityError

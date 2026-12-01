@@ -90,9 +90,15 @@ func (r *removalRun) admitForward(ctx context.Context, recovering bool) error {
 		return ErrRecovery
 	}
 	if recovering {
+		rh, rok := r.service.Host.(RecoveryHost)
 		h, ok := r.service.Host.(RemovalRecoveryHost)
-		if !ok {
+		if !ok || !rok {
 			return ErrRefused
+		}
+		rt, err := rh.InspectArchiveRuntime(ctx, r.plan)
+		trees, valid := inspectTrees(r.plan, r.disposition)
+		if err != nil || !rt.Complete || !valid || !allTreesArchived(trees) || verifyRemovalSources(r.plan, true) != nil || !settledCompleteDisposition(r.disposition, len(r.plan.Trees)) {
+			return ErrRecovery
 		}
 		receipts, err := h.CheckRemovalRecovery(ctx, r.plan, r.operation, r.manifest, r.service.Operation)
 		if err != nil {
@@ -119,6 +125,9 @@ func (r *removalRun) directCoverage() bool {
 }
 
 func (r *removalRun) retire(ctx context.Context, recovering bool) error {
+	if recovering {
+		return r.settleCompleted(ctx)
+	}
 	if r.disposition.Sequence == 0 {
 		if r.advanceDisposition(ctx, CleanupIntent, 0) != nil {
 			return ErrRecovery
@@ -127,22 +136,50 @@ func (r *removalRun) retire(ctx context.Context, recovering bool) error {
 	if err := r.admitTask(ctx); err != nil {
 		return ErrRecovery
 	}
-	if recovering && r.forwardCheck(ctx, recovering) != nil {
-		return ErrRecovery
-	}
-	if recovering {
-		h, ok := r.service.Host.(RecoveryHost)
-		if !ok || h.ReconcileArchiveRuntime(ctx, r.plan) != nil {
-			return ErrRecovery
-		}
-	} else if r.host.RetireArchiveRuntime(ctx, r.plan) != nil {
+	if r.host.RetireArchiveRuntime(ctx, r.plan) != nil {
 		return ErrRecovery
 	}
 	for r.disposition.Stage != Retired {
-		if err := r.forwardCheck(ctx, recovering); err != nil {
+		if err := r.forwardCheck(ctx, false); err != nil {
 			return ErrRecovery
 		}
 		if err := r.retirementStep(ctx); err != nil {
+			return ErrRecovery
+		}
+	}
+	return nil
+}
+
+// settleCompleted records a positively proven completed retirement under the
+// host lock. It never re-issues runtime retirement or an uncertain tree rename.
+func (r *removalRun) settleCompleted(ctx context.Context) error {
+	h, ok := r.service.Host.(RecoveryHost)
+	if !ok {
+		return ErrRecovery
+	}
+	for r.disposition.Stage != Retired {
+		if err := r.forwardCheck(ctx, true); err != nil {
+			return ErrRecovery
+		}
+		rt, err := h.InspectArchiveRuntime(ctx, r.plan)
+		if err != nil || !rt.Complete {
+			return ErrRecovery
+		}
+		trees, valid := inspectTrees(r.plan, r.disposition)
+		if !valid || !allTreesArchived(trees) || verifyRemovalSources(r.plan, true) != nil || !settledCompleteDisposition(r.disposition, len(r.plan.Trees)) {
+			return ErrRecovery
+		}
+		if r.disposition.Stage == RenameIntent {
+			tree := r.plan.Trees[r.disposition.TreeIndex]
+			if data.SyncArchivedTree(tree, r.plan.Candidate.Incarnation, r.plan.ArchiveID) != nil {
+				return ErrRecovery
+			}
+			if err := r.advanceDisposition(ctx, Renamed, r.disposition.TreeIndex); err != nil {
+				return ErrRecovery
+			}
+			continue
+		}
+		if err := r.advanceDisposition(ctx, Retired, r.disposition.TreeIndex); err != nil {
 			return ErrRecovery
 		}
 	}

@@ -195,9 +195,9 @@ func checkDirectPointScope(ctx context.Context, tx *sql.Tx, scope sqlitePointSco
 	return ErrConflict
 }
 
-func readSQLitePointRow(ctx context.Context, tx *sql.Tx, id string) (sqlitePointRow, error) {
+func readSQLitePointRow(ctx context.Context, q catalogQuery, id string) (sqlitePointRow, error) {
 	row := sqlitePointRow{id: id}
-	err := tx.QueryRowContext(ctx, `SELECT database_id,binding_id,epoch_id,COALESCE(origin_id,''),source,
+	err := q.QueryRowContext(ctx, `SELECT database_id,binding_id,epoch_id,COALESCE(origin_id,''),source,
 		prepared,prepared_scope,COALESCE(cutoff,''),COALESCE(producing_operation_id,'')
 		FROM backup_points WHERE id=?`, id).Scan(&row.database, &row.binding, &row.epoch, &row.origin,
 		&row.body, &row.prepared, &row.scope, &row.cutoff, &row.producer)
@@ -260,12 +260,21 @@ func restorePointPrefixMatches(point data.SQLiteRestorePoint, prefix string) boo
 	return point.Snapshot == nil || point.Snapshot.ObjectKey == strings.TrimSuffix(prefix, "/")+"/restore-points/"+point.ID+"/snapshot.sqlite"
 }
 
+type preparedPointRecord struct {
+	Scope sqliteprep.Scope         `json:"scope"`
+	Point sqliteprep.PreparedPoint `json:"point"`
+}
+
 func resolvePreparedSQLitePoint(ctx context.Context, tx *sql.Tx, row sqlitePointRow, selected sqlitePointSelection) (sqlitePointSelection, error) {
-	var scope sqliteprep.Scope
-	cutoff, err := time.Parse(time.RFC3339Nano, row.cutoff)
-	if err != nil || cutoff.IsZero() || cutoff.UTC().Format(time.RFC3339Nano) != row.cutoff || row.producer == "" || !decodePointRecord(row.scope, &scope) || scope.Validate() != nil {
+	var record preparedPointRecord
+	if row.producer == "" || !decodePointRecord(row.scope, &record) || record.Scope.Validate() != nil || record.Point.Validate() != nil || record.Point.PreparationID != row.id {
 		return selected, &IntegrityError{}
 	}
+	cutoff, err := time.Parse(time.RFC3339Nano, row.cutoff)
+	if err != nil || cutoff.IsZero() || cutoff.UTC().Format(time.RFC3339Nano) != row.cutoff || !cutoff.Equal(record.Point.Source.Cutoff) {
+		return selected, &IntegrityError{}
+	}
+	scope := record.Scope
 	destination, err := json.Marshal(selected.replica.Destination)
 	db := selected.database
 	if err != nil || scope.App != selected.app || scope.DatabaseID != row.database || scope.IncarnationID != db.IncarnationID || scope.DatabaseName != db.Name || scope.BindingID != row.binding || scope.EpochID != row.epoch || sqliteHash(destination) != scope.TargetSHA256 || scope.RemotePrefix != strings.TrimSuffix(selected.replica.RemotePrefix, "/")+"/" {
@@ -278,11 +287,18 @@ func resolvePreparedSQLitePoint(ctx context.Context, tx *sql.Tx, row sqlitePoint
 			return selected, &IntegrityError{}
 		}
 	}
-	if err := verifyPreparedPointProducer(ctx, tx, row, origin.id, scope, cutoff); err != nil {
+	if record.Point.Source.Point.ID != origin.id {
+		return selected, &IntegrityError{}
+	}
+	preparedHash, err := sqliteprep.Fingerprint(record.Point)
+	if err != nil {
+		return selected, &IntegrityError{}
+	}
+	if err := verifyPreparedPointProducer(ctx, tx, row, origin.id, scope, cutoff, preparedHash); err != nil {
 		return selected, err
 	}
 	selected.point, err = decodeSQLiteOrigin(origin, selected.replica.RemotePrefix)
-	if err != nil || !preparedPointSchemaMatches(scope.Schema, selected.point.Schema) {
+	if err != nil || !sqliteSameJSON(record.Point.Source.Point, selected.point) || !preparedPointSchemaMatches(scope.Schema, selected.point.Schema) {
 		return selected, &IntegrityError{}
 	}
 	selected.prepared = &scope
@@ -298,7 +314,7 @@ func preparedPointSchemaMatches(scope, origin data.SQLiteSchemaObservation) bool
 	return state == origin.State && scope.Marker == origin.Marker && scope.CatalogSHA256 == origin.CatalogSHA256
 }
 
-func verifyPreparedPointProducer(ctx context.Context, tx *sql.Tx, row sqlitePointRow, origin string, scope sqliteprep.Scope, cutoff time.Time) error {
+func verifyPreparedPointProducer(ctx context.Context, tx *sql.Tx, row sqlitePointRow, origin string, scope sqliteprep.Scope, cutoff time.Time, preparedHash string) error {
 	task := sqliteprep.Task{OperationID: row.producer}
 	var state ops.State
 	var appID string
@@ -310,7 +326,7 @@ func verifyPreparedPointProducer(ctx context.Context, tx *sql.Tx, row sqlitePoin
 		return &IntegrityError{}
 	}
 	accepted, err := sqliteprep.DecodeInput(input)
-	if err != nil || !accepted.Matches(task) || accepted.PreparationID != row.id || accepted.DatabaseID != row.database || (accepted.Supersedes == "") != (row.origin == "") {
+	if err != nil || !accepted.Matches(task) || accepted.PreparationID != row.id || accepted.DatabaseID != row.database || (row.origin != "" && accepted.Supersedes == "") {
 		return &IntegrityError{}
 	}
 	if len(outcome) > ops.MaxTaskOutcomeBytes {
@@ -321,14 +337,10 @@ func verifyPreparedPointProducer(ctx context.Context, tx *sql.Tx, row sqlitePoin
 		return &IntegrityError{}
 	}
 	receipt, err := sqliteprep.DecodeReceipt(envelope["receipt"])
-	if err != nil || receipt.Task != task || receipt.Outcome != sqliteprep.PreparedOutcome || receipt.PreparationID != row.id || receipt.SourcePointID != origin || receipt.Fence.DatabaseID != row.database || receipt.Fence.IncarnationID != scope.IncarnationID || cutoff.After(receipt.CompletedAt) || receipt.PreparedSHA256 != preparedSQLitePointHash(row, origin) {
+	if err != nil || receipt.Task != task || receipt.Outcome != sqliteprep.PreparedOutcome || receipt.PreparationID != row.id || receipt.SourcePointID != origin || receipt.Fence.DatabaseID != row.database || receipt.Fence.IncarnationID != scope.IncarnationID || cutoff.After(receipt.CompletedAt) || receipt.PreparedSHA256 != preparedHash {
 		return &IntegrityError{}
 	}
 	return nil
-}
-
-func preparedSQLitePointHash(row sqlitePointRow, origin string) string {
-	return sqliteHash(bytes.Join([][]byte{[]byte(row.id), []byte(origin), row.scope, []byte(row.cutoff)}, []byte{0}))
 }
 
 type SQLiteRestoreSelection interface {

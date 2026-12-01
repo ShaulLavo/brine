@@ -1,14 +1,26 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
 )
+
+const sqlitePrepPlanKind = "sqlite_prep"
+
+func sqlitePrepKey(id string) string { return sqlitePrepPlanKind + ":" + id }
+
+type sqlitePrepJournalRecord struct {
+	Intent   sqliteprep.Intent    `json:"intent"`
+	Events   []sqliteprep.Event   `json:"events"`
+	Consumer *sqliteprep.Consumer `json:"consumer,omitempty"`
+}
 
 // sqlitePreparation is one canonical protected preparation. Every read
 // revalidates its columns, canonical bytes, real task join and full journal.
@@ -17,6 +29,7 @@ type sqlitePreparation struct {
 	raw      []byte
 	events   []sqliteprep.Event
 	point    *sqliteprep.PreparedPoint
+	consumer *sqliteprep.Consumer
 	consumed bool
 	state    ops.State
 }
@@ -34,6 +47,58 @@ func (p sqlitePreparation) event(stage sqliteprep.Stage) *sqliteprep.Event {
 	return nil
 }
 
+func readSQLitePrepRecord(ctx context.Context, q dataQuerier, id string) (sqlitePrepJournalRecord, data.AppIncarnationID, data.DatabaseID, error) {
+	var app string
+	var appID data.AppIncarnationID
+	var databaseID data.DatabaseID
+	var raw []byte
+	var hash string
+	err := q.QueryRowContext(ctx, `SELECT app,COALESCE(app_id,''),COALESCE(database_id,''),canonical,content_hash
+		FROM plans WHERE id=? AND kind=?`, sqlitePrepKey(id), sqlitePrepPlanKind).Scan(&app, &appID, &databaseID, &raw, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sqlitePrepJournalRecord{}, "", "", ErrNotFound
+	}
+	if err != nil {
+		return sqlitePrepJournalRecord{}, "", "", err
+	}
+	var rec sqlitePrepJournalRecord
+	if len(raw) == 0 || len(raw) > MaxPlanBytes || digest(raw) != hash || json.Unmarshal(raw, &rec) != nil {
+		return sqlitePrepJournalRecord{}, "", "", &IntegrityError{}
+	}
+	canonical, err := json.Marshal(rec)
+	if err != nil || !bytes.Equal(raw, canonical) {
+		return sqlitePrepJournalRecord{}, "", "", &IntegrityError{}
+	}
+	if rec.Intent.Validate() != nil || rec.Intent.Input.PreparationID != id || rec.Intent.Task.App != app || rec.Intent.Scope.IncarnationID != appID || rec.Intent.Scope.DatabaseID != databaseID {
+		return sqlitePrepJournalRecord{}, "", "", &IntegrityError{}
+	}
+	return rec, appID, databaseID, nil
+}
+
+func writeSQLitePrepRecord(ctx context.Context, tx *sql.Tx, rec sqlitePrepJournalRecord, insert bool) error {
+	if rec.Intent.Validate() != nil {
+		return ErrInvalid
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil || len(raw) > MaxPlanBytes {
+		return ErrInvalid
+	}
+	key := sqlitePrepKey(rec.Intent.Input.PreparationID)
+	if insert {
+		_, err = tx.ExecContext(ctx, `INSERT INTO plans(id,app,app_id,database_id,kind,canonical,content_hash)
+			VALUES(?,?,?,?,?,?,?)`, key, rec.Intent.Task.App, rec.Intent.Scope.IncarnationID, rec.Intent.Scope.DatabaseID, sqlitePrepPlanKind, raw, digest(raw))
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE plans SET canonical=?,content_hash=? WHERE id=? AND kind=?`, raw, digest(raw), key, sqlitePrepPlanKind)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(ErrConflict, err)
+	}
+	return nil
+}
+
 func readSQLitePreparation(ctx context.Context, q dataQuerier, id string) (sqlitePreparation, error) {
 	p, err := readSQLitePreparationCore(ctx, q, id)
 	if err != nil {
@@ -45,34 +110,29 @@ func readSQLitePreparation(ctx context.Context, q dataQuerier, id string) (sqlit
 
 func readSQLitePreparationCore(ctx context.Context, q dataQuerier, id string) (sqlitePreparation, error) {
 	var p sqlitePreparation
-	var operation, fence, mode, arm string
-	var database data.DatabaseID
-	var binding data.ReplicaBindingID
-	var epoch data.ReplicaEpochID
-	var supersedes, coverage, baseline sql.NullString
-	err := q.QueryRowContext(ctx, "SELECT operation_id,database_id,binding_id,epoch_id,fence_id,mode,arm,supersedes,coverage_origin,baseline_from,canonical FROM data_sqlite_preparations WHERE id=?", id).Scan(&operation, &database, &binding, &epoch, &fence, &mode, &arm, &supersedes, &coverage, &baseline, &p.raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return p, ErrNotFound
-	}
+	rec, _, _, err := readSQLitePrepRecord(ctx, q, id)
 	if err != nil {
 		return p, err
 	}
-	if p.intent, err = sqliteprep.DecodeIntent(p.raw); err != nil {
+	p.intent = rec.Intent
+	p.raw, err = sqliteprep.Encode(p.intent)
+	if err != nil {
 		return p, &IntegrityError{}
 	}
-	i := p.intent
-	if i.Input.PreparationID != id || i.Task.OperationID != operation || i.Scope.DatabaseID != database || i.Scope.BindingID != binding || i.Scope.EpochID != epoch || string(i.Fence.ID) != fence || string(i.Mode) != mode || string(i.Arm) != arm || i.Input.Supersedes != supersedes.String || i.CoverageOrigin != coverage.String || i.BaselineFrom != baseline.String {
-		return p, &IntegrityError{}
-	}
-	op, stored, err := readSQLiteOperation(ctx, q, i.Task)
-	if err != nil || stored != i.Input {
+	op, stored, err := readSQLiteOperation(ctx, q, p.intent.Task)
+	if err != nil || stored != p.intent.Input {
 		return p, errors.Join(&IntegrityError{}, err)
 	}
-	if err = validateRetainedUnreleased(ctx, q, i); err != nil {
+	if err = validateRetainedUnreleased(ctx, q, p.intent); err != nil {
 		return p, err
 	}
 	p.state = op.State
-	if err = p.readJournal(ctx, q); err != nil {
+	p.events = rec.Events
+	p.consumer = rec.Consumer
+	if p.history().Validate() != nil {
+		return p, &IntegrityError{}
+	}
+	if err = p.readPoint(ctx, q); err != nil {
 		return p, err
 	}
 	return p, nil
@@ -80,18 +140,11 @@ func readSQLitePreparationCore(ctx context.Context, q dataQuerier, id string) (s
 
 // readConsumer validates the single immutable consumer, when present.
 func (p *sqlitePreparation) readConsumer(ctx context.Context, q dataQuerier) error {
-	var operation, kind string
-	var successor sql.NullString
-	var raw []byte
-	err := q.QueryRowContext(ctx, "SELECT operation_id,kind,successor_id,canonical FROM data_sqlite_point_consumers WHERE preparation_id=?", p.intent.Input.PreparationID).Scan(&operation, &kind, &successor, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
+	if p.consumer == nil {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	c, err := sqliteprep.DecodeConsumer(raw)
-	if err != nil || c.PreparationID != p.intent.Input.PreparationID || c.OperationID != operation || string(c.Kind) != kind || c.SuccessorID != successor.String || c.App != p.intent.Task.App {
+	c := *p.consumer
+	if c.Validate() != nil || c.PreparationID != p.intent.Input.PreparationID || c.App != p.intent.Task.App {
 		return &IntegrityError{}
 	}
 	if err := p.validateConsumer(ctx, q, c); err != nil {
@@ -101,48 +154,41 @@ func (p *sqlitePreparation) readConsumer(ctx context.Context, q dataQuerier) err
 	return nil
 }
 
-func (p *sqlitePreparation) readJournal(ctx context.Context, q dataQuerier) (resultErr error) {
-	rows, err := q.QueryContext(ctx, "SELECT seq,stage,canonical FROM data_sqlite_preparation_events WHERE preparation_id=? ORDER BY seq", p.intent.Input.PreparationID)
-	if err != nil {
-		return err
-	}
-	defer func() { resultErr = errors.Join(resultErr, rows.Close()) }()
-	for rows.Next() {
-		var seq int
-		var stage string
-		var raw []byte
-		if err = rows.Scan(&seq, &stage, &raw); err != nil {
-			return err
-		}
-		e, err := sqliteprep.DecodeEvent(raw)
-		if err != nil || e.Sequence != seq || string(e.Stage) != stage {
-			return &IntegrityError{}
-		}
-		p.events = append(p.events, e)
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	if p.history().Validate() != nil {
-		return &IntegrityError{}
-	}
-	return p.readPoint(ctx, q)
-}
-
 func (p *sqlitePreparation) readPoint(ctx context.Context, q dataQuerier) error {
-	var source string
-	var raw []byte
-	err := q.QueryRowContext(ctx, "SELECT source_point_id,canonical FROM data_sqlite_prepared_points WHERE preparation_id=?", p.intent.Input.PreparationID).Scan(&source, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
+	var origin sql.NullString
+	var database data.DatabaseID
+	var binding data.ReplicaBindingID
+	var epoch data.ReplicaEpochID
+	var scopeRaw []byte
+	var cutoff, producer sql.NullString
+	var prepared bool
+	err := q.QueryRowContext(ctx, `SELECT database_id,binding_id,epoch_id,origin_id,prepared,prepared_scope,cutoff,producing_operation_id
+		FROM backup_points WHERE id=?`, p.intent.Input.PreparationID).Scan(&database, &binding, &epoch, &origin, &prepared, &scopeRaw, &cutoff, &producer)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !prepared {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	point, err := sqliteprep.DecodePreparedPoint(raw)
-	if err != nil || point.Source.Point.ID != source {
+	var rec preparedPointRecord
+	if !decodePointRecord(scopeRaw, &rec) || rec.Point.Validate() != nil || rec.Scope.Validate() != nil {
 		return &IntegrityError{}
 	}
+	if database != p.intent.Scope.DatabaseID || binding != p.intent.Scope.BindingID || epoch != p.intent.Scope.EpochID || producer.String != p.intent.Task.OperationID || !sqliteSameJSON(rec.Scope, p.intent.Scope) {
+		return &IntegrityError{}
+	}
+	expectedOrigin := rec.Point.Source.Point.ID
+	if expectedOrigin == p.intent.Input.PreparationID {
+		if origin.Valid {
+			return &IntegrityError{}
+		}
+	} else if !origin.Valid || origin.String != expectedOrigin {
+		return &IntegrityError{}
+	}
+	if !cutoff.Valid || cutoff.String != rec.Point.Source.Cutoff.UTC().Format("2006-01-02T15:04:05.999999999Z07:00") {
+		return &IntegrityError{}
+	}
+	point := rec.Point
 	p.point = &point
 	return nil
 }

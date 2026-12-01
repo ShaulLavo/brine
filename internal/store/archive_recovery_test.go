@@ -88,6 +88,9 @@ func assertArchiveReconcileAfterReopen(t *testing.T, boundary string) {
 	t.Helper()
 	ctx := context.Background()
 	home := stateDir(t)
+	if err := Initialize(t.Context(), home); err != nil {
+		t.Fatal(err)
+	}
 	s, err := OpenReadWrite(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +168,15 @@ func assertArchiveReconcileAfterReopen(t *testing.T, boundary string) {
 	h := storedRecoveryHost{state: s, lock: filepath.Join(home, "replica.lock")}
 	service := archive.Service{Journal: s, Host: h, Requester: p.Requester, Authorize: func(context.Context) error { return nil }, Lock: func(context.Context) (func() error, error) { return func() error { return nil }, nil }}
 	out, err := service.Reconcile(ctx, p.ArchiveID)
+	if boundary == "cleanup_intent" || boundary == "runtime_retired" || boundary == "rename_intent" {
+		if err == nil {
+			t.Fatal("lost-effect settlement re-issued runtime or rename work", boundary, out)
+		}
+		if err = data.VerifyUnarchivedTree(tree, p.Candidate.Incarnation, p.ArchiveID); err != nil {
+			t.Fatal("refused settlement moved source tree", boundary, err)
+		}
+		return
+	}
 	if err != nil || out.Stage != archive.Retired {
 		t.Fatal("reopen failed to settle", out, err)
 	}

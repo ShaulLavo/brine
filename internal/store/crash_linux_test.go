@@ -109,21 +109,28 @@ func TestStoreCrashHelper(t *testing.T) {
 		}
 	case "release":
 		r := release(t, s, "release-0002")
-		if e = s.CommitRelease(ctx, "hello", r); e != nil {
-			t.Fatal(e)
-		}
+		commitTestRelease(t, s, "hello", r, "release-0002")
 	case "release-uncommitted":
 		r := release(t, s, "release-0002")
+		newOp, _, e := s.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: r.PlanID}, "crash-test", "release-uncommitted")
+		if e != nil {
+			t.Fatal(e)
+		}
+		r.ID = newOp.ID
 		raw, _ := json.Marshal(r)
 		tx, e := s.db.BeginTx(ctx, nil)
 		if e != nil {
 			t.Fatal(e)
 		}
 		defer tx.Rollback()
-		if _, e = tx.ExecContext(ctx, "INSERT INTO releases VALUES(?,?,?,?,?,?)", "hello", r.ID, r.PlanID, raw, digest(raw), timestamp()); e != nil {
+		var appID, prevID string
+		if e = tx.QueryRowContext(ctx, "SELECT id,current_release_id FROM apps WHERE name='hello' AND retired_at IS NULL").Scan(&appID, &prevID); e != nil {
 			t.Fatal(e)
 		}
-		if _, e = tx.ExecContext(ctx, "UPDATE release_heads SET previous_id=current_id,current_id=? WHERE app='hello'", r.ID); e != nil {
+		if _, e = tx.ExecContext(ctx, "INSERT INTO releases(id,app_id,plan_id,operation_id,previous_id,content,content_hash,committed_at) VALUES(?,?,?,?,?,?,?,?)", r.ID, appID, r.PlanID, newOp.ID, prevID, raw, digest(raw), timestamp()); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = tx.ExecContext(ctx, "UPDATE apps SET current_release_id=? WHERE id=?", r.ID, appID); e != nil {
 			t.Fatal(e)
 		}
 	default:
@@ -143,15 +150,15 @@ func assertSIGKILLJournalConsistency(t *testing.T, stage string) {
 	t.Helper()
 	ctx := context.Background()
 	dir := stateDir(t)
+	if e := Initialize(t.Context(), dir); e != nil {
+		t.Fatal(e)
+	}
 	s, e := OpenReadWrite(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
 	}
 	op := operation(t, s)
-	r := release(t, s, "release-0001")
-	if e = s.CommitRelease(ctx, "hello", r); e != nil {
-		t.Fatal(e)
-	}
+	r1 := commitTestRelease(t, s, "hello", release(t, s, "release-0001"), "release-0001")
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -174,12 +181,12 @@ func assertSIGKILLJournalConsistency(t *testing.T, stage string) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	wantID := "release-0001"
 	if stage == "release" {
-		wantID = "release-0002"
-	}
-	if current.ID != wantID {
-		t.Fatalf("release head %s want %s", current.ID, wantID)
+		if current.ID == r1.ID {
+			t.Fatalf("release head did not advance from %s", r1.ID)
+		}
+	} else if current.ID != r1.ID {
+		t.Fatalf("release head %s want %s", current.ID, r1.ID)
 	}
 	operation, e := s.GetOperation(ctx, op)
 	if e != nil {
@@ -207,6 +214,9 @@ func assertSIGKILLJournalConsistency(t *testing.T, stage string) {
 
 func TestHostLockExclusionAndSIGKILLRecovery(t *testing.T) {
 	dir := stateDir(t)
+	if e := Initialize(t.Context(), dir); e != nil {
+		t.Fatal(e)
+	}
 	cmd := startHelper(t, dir, "", "lock")
 	s, e := OpenReadWrite(t.Context(), dir)
 	if e != nil {

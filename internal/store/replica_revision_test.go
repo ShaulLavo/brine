@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/ops"
 )
 
 func pendingRevisionFixture(t *testing.T) (*Store, data.ReplicaRevision) {
@@ -29,7 +30,14 @@ func pendingRevisionFixture(t *testing.T) (*Store, data.ReplicaRevision) {
 func TestReplicaRevisionDurableStagesFenceAndExclusion(t *testing.T) {
 	ctx := context.Background()
 	state, record := pendingRevisionFixture(t)
-	fence, err := state.HoldDataFence(ctx, record.Before.DatabaseID, "fence-owner")
+	fenceOp, _, err := state.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: record.App, SecretRef: "sha256:" + strings.Repeat("1", 64)}, "fixture", "fence-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.TransitionOperation(ctx, fenceOp.ID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	fence, err := state.HoldDataFence(ctx, record.Before.DatabaseID, fenceOp.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +56,7 @@ func TestReplicaRevisionDurableStagesFenceAndExclusion(t *testing.T) {
 	if err = state.WriteReplicaRevision(ctx, data.RevisionStored, record); !errors.Is(err, ErrConflict) {
 		t.Fatal("held fence admitted activation", err)
 	}
-	if err = state.ReleaseDataFence(ctx, fence.ID, "fence-owner"); err != nil {
+	if err = state.ReleaseDataFence(ctx, fence.ID, fenceOp.ID); err != nil {
 		t.Fatal(err)
 	}
 	for _, stage := range []data.RotationStage{data.RotationPrepared, data.RotationStopIssued, data.RotationStopped, data.RotationCommitted, data.RotationStartIssued, data.RotationActive} {

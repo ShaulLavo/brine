@@ -45,7 +45,7 @@ func TestUDPTestSchemaMatchesFreshInitialization(t *testing.T) {
 	}
 	seeded := openUDPFixtureSQL(t, directory)
 	var version int
-	if err := seeded.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != store.SchemaVersion {
+	if err := seeded.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != store.SchemaVersion {
 		t.Fatal("seed lacks current initialization", version, err)
 	}
 	var integrity string
@@ -53,6 +53,13 @@ func TestUDPTestSchemaMatchesFreshInitialization(t *testing.T) {
 		t.Fatal("seed integrity", integrity, err)
 	}
 	freshDirectory := t.TempDir()
+	// #nosec G302 -- Private fixture state directory requires owner traversal.
+	if err := os.Chmod(freshDirectory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Initialize(t.Context(), freshDirectory); err != nil {
+		t.Fatal(err)
+	}
 	fresh, err := store.OpenReadWrite(t.Context(), freshDirectory)
 	if err != nil {
 		t.Fatal(err)

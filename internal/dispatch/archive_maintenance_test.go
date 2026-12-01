@@ -14,13 +14,10 @@ import (
 )
 
 func TestPublicArchiveRequestsAreClosedAndTyped(t *testing.T) {
-	id, key, plan := strings.Repeat("a", 32), strings.Repeat("b", 32), "sha256:"+strings.Repeat("c", 64)
+	id, key := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	inputs := map[string]string{
-		"archive_status":              `{"archive_id":"` + id + `"}`,
-		"archive_maintenance_plan":    `{"archive_id":"` + id + `","kind":"purge_archive"}`,
-		"archive_maintenance_apply":   `{"archive_id":"` + id + `","plan_id":"` + plan + `","idempotency_key":"` + key + `"}`,
-		"archive_maintenance_resolve": `{"operation_id":"original-operation","idempotency_key":"` + key + `"}`,
-		"archive_credentials_plan":    `{"archive_id":"` + id + `","binding_id":"` + id + `","epoch_id":"` + key + `","expires_at":null}`,
+		"archive_status":           `{"archive_id":"` + id + `"}`,
+		"archive_credentials_plan": `{"archive_id":"` + id + `","binding_id":"` + id + `","epoch_id":"` + key + `","expires_at":null}`,
 	}
 	for op, raw := range inputs {
 		request, err := EncodeRequest(Request{SchemaVersion: SchemaVersion, Op: op, RequestID: "archive-test", Args: json.RawMessage(raw)})
@@ -41,6 +38,11 @@ func TestPublicArchiveRequestsAreClosedAndTyped(t *testing.T) {
 		class, known := ClassOf(op)
 		if !known || op == "archive_status" && class != ReadOnly || op != "archive_status" && class != Mutating {
 			t.Fatal("authority class mismatch", op)
+		}
+	}
+	for _, retired := range []string{"archive_maintenance_plan", "archive_maintenance_apply", "archive_maintenance_resolve"} {
+		if _, known := ClassOf(retired); known {
+			t.Fatalf("retired operation still registered: %s", retired)
 		}
 	}
 }
@@ -84,16 +86,16 @@ func TestPublicArchivedCredentialWireRedactsAndBindsOriginalScope(t *testing.T) 
 }
 func TestPublicArchiveResponsesRefuseForeignAndOpenState(t *testing.T) {
 	now := time.Now().UTC()
-	s := archive.MaintenanceStatus{ArchiveID: data.ArchiveID(strings.Repeat("a", 32)), State: "unverified", ObservedAt: now, RetiredAt: now, RetainUntil: now.Add(30 * 24 * time.Hour)}
+	s := archive.MaintenanceStatus{ArchiveID: data.ArchiveID(strings.Repeat("a", 32)), State: "retained", ObservedAt: now, RetiredAt: now, RetainUntil: now.Add(30 * 24 * time.Hour)}
 	raw, _ := json.Marshal(result.Success("brine host archive_status", s))
 	if _, err := DecodeResponse(raw, "archive_status"); err != nil {
 		t.Fatal(err)
 	}
-	bad := strings.Replace(string(raw), `"state":"unverified"`, `"state":"active"`, 1)
+	bad := strings.Replace(string(raw), `"state":"retained"`, `"state":"active"`, 1)
 	if _, err := DecodeResponse([]byte(bad), "archive_status"); err == nil {
 		t.Fatal("live activation response accepted for retained archive")
 	}
-	bad = strings.Replace(string(raw), `"state":"unverified"`, `"secret":"PLANTED","state":"unverified"`, 1)
+	bad = strings.Replace(string(raw), `"state":"retained"`, `"secret":"PLANTED","state":"retained"`, 1)
 	if _, err := DecodeResponse([]byte(bad), "archive_status"); err == nil {
 		t.Fatal("secret body accepted in metadata status")
 	}

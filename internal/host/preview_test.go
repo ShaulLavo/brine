@@ -116,7 +116,7 @@ func assertPreviewNeverInitializesDatabase(t *testing.T, fixture string) {
 
 func TestPreviewLiveWALDoesNotChangeFiles(t *testing.T) {
 	dir := t.TempDir()
-	s, err := store.OpenReadWrite(t.Context(), dir)
+	s, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func seedPreviewSchema(t *testing.T, dir, fixture string) {
 	if fixture == "missing" {
 		return
 	}
-	s, err := store.OpenReadWrite(t.Context(), dir)
+	s, err := openInitializedStore(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func seedPreviewSchema(t *testing.T, dir, fixture string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec("UPDATE schema_version SET version=?", map[string]int{"old": 0, "v1": 1}[fixture]); err != nil {
+	if _, err = db.Exec(map[string]string{"old": "PRAGMA user_version = 0", "v1": "PRAGMA user_version = 1"}[fixture]); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

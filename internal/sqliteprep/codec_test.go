@@ -420,3 +420,11 @@ func TestInputUnreleasedSelectorCanonicalIdentity(t *testing.T) {
 		t.Fatal("abandon accepted selectors")
 	}
 }
+
+func DecodeIntent(raw []byte) (Intent, error) { v, err := decode(raw, &Intent{}); return *v, err }
+func DecodeEvent(raw []byte) (Event, error)   { v, err := decode(raw, &Event{}); return *v, err }
+func DecodePreparedPoint(raw []byte) (PreparedPoint, error) {
+	v, err := decode(raw, &PreparedPoint{})
+	return *v, err
+}
+func DecodeConsumer(raw []byte) (Consumer, error) { v, err := decode(raw, &Consumer{}); return *v, err }

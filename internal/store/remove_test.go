@@ -16,9 +16,7 @@ func TestRetireAppPreservesHistoryAndReleasesPort(t *testing.T) {
 	ctx := context.Background()
 	r := release(t, s, "initial-release")
 	r.Units = r.Units[:1]
-	if err := s.CommitRelease(ctx, "hello", r); err != nil {
-		t.Fatal(err)
-	}
+	r = commitTestRelease(t, s, "hello", r, "initial-release")
 	_, d, err := s.LoadPlan(ctx, r.PlanID)
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +41,7 @@ func TestRetireAppPreservesHistoryAndReleasesPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	advanceRemoval(t, s, op.ID)
 	if err = s.RetireApp(ctx, op.ID, "hello", r.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -67,19 +66,15 @@ func TestRetireAppPreservesHistoryAndReleasesPort(t *testing.T) {
 	if err != nil || !removed {
 		t.Fatal(removed, err)
 	}
-	for _, query := range []string{"UPDATE app_removals SET release_id='other' WHERE operation_id=?", "DELETE FROM app_removals WHERE operation_id=?"} {
-		if _, err := s.db.ExecContext(ctx, query, op.ID); err == nil {
-			t.Fatal("changed immutable removal receipt", query)
-		}
+	var retiredBy string
+	if err := s.db.QueryRowContext(ctx, "SELECT retiring_operation_id FROM apps WHERE name='hello' AND retired_at IS NOT NULL").Scan(&retiredBy); err != nil || retiredBy != op.ID {
+		t.Fatal("missing retirement receipt on apps", retiredBy, err)
 	}
-	r.ID = "replacement"
-	if err = s.CommitRelease(ctx, "hello", r); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.RetireApp(ctx, op.ID, "hello", "replacement"); !errors.Is(err, ErrConflict) {
+	replacement := commitTestRelease(t, s, "hello", r, "replacement")
+	if err = s.RetireApp(ctx, op.ID, "hello", replacement.ID); !errors.Is(err, ErrConflict) {
 		t.Fatalf("old removal reached recreated app: %v", err)
 	}
-	if head, err := s.CurrentRelease(ctx, "hello"); err != nil || head.ID != "replacement" {
+	if head, err := s.CurrentRelease(ctx, "hello"); err != nil || head.ID != replacement.ID {
 		t.Fatal(head, err)
 	}
 }

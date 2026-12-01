@@ -17,6 +17,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/datainit"
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/jobs"
+	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/restore"
 	"github.com/ShaulLavo/brine/internal/spec"
@@ -140,6 +141,7 @@ func TestInitializationSameNamedRuntime(t *testing.T) {
 				t.Fatalf("initialization allowed=%t: %v", test.allowed, err)
 			}
 			if test.allowed {
+				startHostInitOp(t, r.store, planned, "same-named-runtime-"+test.name)
 				if _, err = engine.Apply(t.Context(), request.App, planned.ID); err != nil {
 					t.Fatal("retired app refused during fresh quiescence", err)
 				}
@@ -161,9 +163,7 @@ func retireInitializedIncarnation(t *testing.T, r *deployRig, request datainit.R
 		t.Fatal(err)
 	}
 	release := store.Release{ID: "old-release", PlanID: planned.PlanID, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: []target.Unit{{Name: "hello.container", Hash: "sha256:" + strings.Repeat("b", 64)}}, CaddyFile: target.CaddyFile{Name: "hello.caddy", Hash: "sha256:" + strings.Repeat("c", 64)}}
-	if err = r.store.CommitRelease(ctx, request.App, release); err != nil {
-		t.Fatal(err)
-	}
+	release = commitHostTestRelease(t, r.store, request.App, release, "old-release")
 	candidate, err := r.store.ArchiveCandidate(ctx, request.App)
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +263,11 @@ func TestInitializationAfterArchiveRetirementAndRecreation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			op := startHostInitOp(t, r.store, initial, "init-before-retire")
 			if _, err = engine.Apply(t.Context(), request.App, initial.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err = r.store.TransitionOperation(t.Context(), op.ID, ops.Preflight, ops.Succeeded); err != nil {
 				t.Fatal(err)
 			}
 			old, release := retireInitializedIncarnation(t, r, request)
@@ -280,10 +284,7 @@ func TestInitializationAfterArchiveRetirementAndRecreation(t *testing.T) {
 				t.Fatal("incarnation reused", err)
 			}
 			if retainHead {
-				release.ID = "retained-old-release"
-				if err = r.store.CommitRelease(t.Context(), request.App, release); err != nil {
-					t.Fatal(err)
-				}
+				commitHostTestRelease(t, r.store, request.App, release, "retained-old-release")
 			}
 			request.FirstReleasePlan = prepared.PlanID
 			_, candidateErr := r.store.InitializationCandidate(t.Context(), request.App, request.FirstReleasePlan)
@@ -303,7 +304,11 @@ func TestInitializationAfterArchiveRetirementAndRecreation(t *testing.T) {
 			if planned.Database.IncarnationID != fresh {
 				t.Fatal("initialization bound old data")
 			}
+			op2 := startHostInitOp(t, r.store, planned, "init-after-recreate")
 			if _, err = engine.Apply(t.Context(), request.App, planned.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err = r.store.TransitionOperation(t.Context(), op2.ID, ops.Preflight, ops.Succeeded); err != nil {
 				t.Fatal(err)
 			}
 		})

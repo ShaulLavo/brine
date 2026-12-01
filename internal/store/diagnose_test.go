@@ -83,7 +83,7 @@ func TestReadOnlyRefusesSymlinksAndOpenPermissions(t *testing.T) {
 }
 
 func TestEmptyDirectoryReadDoesNotInitializeStore(t *testing.T) {
-	dir := t.TempDir()
+	dir := stateDir(t)
 	empty, err := EmptyStateDirectory(t.Context(), dir)
 	if err != nil || !empty {
 		t.Fatalf("empty %v %v", empty, err)
@@ -101,7 +101,7 @@ func TestEmptyDirectoryReadDoesNotInitializeStore(t *testing.T) {
 }
 
 func TestEmptyStateDirectoryOnlyReportsAffirmativeAbsence(t *testing.T) {
-	dir := t.TempDir()
+	dir := stateDir(t)
 	empty, err := EmptyStateDirectory(t.Context(), dir)
 	if err != nil || !empty {
 		t.Fatal(empty, err)

@@ -17,16 +17,15 @@ Flags:
 ### `brine archive`
 
 ```text
-Review and retire data archives
+Inspect retained data archives and renew archive credentials
 
 Usage:
   brine archive [command]
 
 Available Commands:
   credentials Renew only one retained archive binding and epoch without activating a replica
-  maintain    Review retained-data verification or local deletion and inspect interrupted deletion
   sqlite      Inspect and resolve prepared SQLite removal without deleting data
-  status      Read archived credential health, retained verification and local deletion state
+  status      Read archived credential health and retention state
 
 Flags:
   -h, --help   help for archive
@@ -86,73 +85,6 @@ Flags:
       --target string       Pinned target name
 ```
 
-### `brine archive maintain`
-
-```text
-Review retained-data verification or local deletion and inspect interrupted deletion
-
-Usage:
-  brine archive maintain [command]
-
-Available Commands:
-  apply       Apply one exact reviewed maintenance plan in a detached operation
-  plan        Review exact verify_retention, purge_archive or expire_archive intent
-  resolve     Inspect and settle only an already-journaled unknown local deletion
-
-Flags:
-  -h, --help   help for maintain
-
-Use "brine archive maintain [command] --help" for more information about a command.
-```
-
-### `brine archive maintain apply`
-
-```text
-Apply one exact reviewed maintenance plan in a detached operation
-
-Usage:
-  brine archive maintain apply ARCHIVE_ID --plan ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for apply
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --plan string              Exact reviewed maintenance plan
-      --target string            Pinned target name
-```
-
-### `brine archive maintain plan`
-
-```text
-Review exact verify_retention, purge_archive or expire_archive intent
-
-Usage:
-  brine archive maintain plan ARCHIVE_ID --kind KIND --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-  -h, --help                help for plan
-      --kind string         verify_retention, purge_archive or expire_archive (required)
-      --target string       Pinned target name
-```
-
-### `brine archive maintain resolve`
-
-```text
-Inspect and settle only an already-journaled unknown local deletion
-
-Usage:
-  brine archive maintain resolve OPERATION_ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for resolve
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --target string            Pinned target name
-```
-
 ### `brine archive sqlite`
 
 ```text
@@ -163,7 +95,7 @@ Usage:
 
 Available Commands:
   inspect     Inspect preparation and disposition progress, including before a manifest exists
-  resolve     Continue retirement or safely abandon the original removal attempt
+  resolve     Settle a proven completed or abandoned SQLite removal attempt
 
 Flags:
   -h, --help   help for sqlite
@@ -188,15 +120,15 @@ Flags:
 ### `brine archive sqlite resolve`
 
 ```text
-Continue retirement or safely abandon the original removal attempt
+Settle a proven completed or abandoned SQLite removal attempt
 
 Usage:
   brine archive sqlite resolve OPERATION_ID --continue|--abandon --target NAME [flags]
 
 Flags:
-      --abandon                  Release the original fences only if runtime and data are unchanged
+      --abandon                  Settle as abandoned and release fences only if runtime and data are unchanged
       --config-dir string        Private client target directory
-      --continue                 Continue with fresh original-source verification
+      --continue                 Record a proven completed retirement without re-issuing renames
   -h, --help                     help for resolve
       --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
       --no-wait                  Return the accepted operation ID without waiting for verification
@@ -206,7 +138,7 @@ Flags:
 ### `brine archive status`
 
 ```text
-Read archived credential health, retained verification and local deletion state
+Read archived credential health and retention state
 
 Usage:
   brine archive status ARCHIVE_ID --target NAME [flags]

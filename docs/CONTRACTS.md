@@ -1516,49 +1516,26 @@ bounded regular 0600 file in the same JSON packet format as `backup credentials
 set` stdin. Existing delivered credentials are reused. Missing credentials stop
 before apply and print a copyable deploy command naming the required file.
 
-### Retained archive maintenance requirements
+### Retained archive status and scoped credential renewal
 
-Retained maintenance plans bind the original archive plan, immutable retirement timestamp and thirty-day deadline, current enrolled requester/policy/target, and the exact archives-parent device/inode for every recorded tree. Early purge requires a distinct reviewed purge plan and apply. Expiry refuses before the exact deadline. A saved plan is not execution authority: recovery requires a durable deletion intent. Deletion journals each tree's intent and receipt; an unknown outcome inspects/adopts only that tree and namespace. A replaced archives parent cannot make an undeleted bundle appear absent. Traversal uses pinned no-follow directory handles and refuses symlinks, hard links, special files, foreign devices/ownership, unsafe modes and bounded-traversal overflow. Host and original replica lifetime locks precede the first deletion intent. Retirement, manifests, bindings, fences, remote prefixes and maintenance history remain immutable. No maintenance interface has remote-delete authority.
+Renewable archive credentials have a distinct archive/binding/epoch scope and immutable private namespace, never an app-name or current-replica lookup. Their metadata records original destination/credential references, current authorization, version, received time and supplied expiry without secret values. The archive delivery service has no replica activation interface; it does not pretend a retained binding is unfenced. Unknown delivery adopts only exact sealed plan/scope metadata and identical private environment bytes. An environment without its receipt remains a reserved, unusable version. Renewal does not extend the original retirement deadline.
 
-Renewable archive credentials have a distinct archive/binding/epoch scope and immutable private namespace, never an app-name or current-replica lookup. Their metadata records original destination/credential references, current authorization, version, received time and supplied expiry without secret values. The archive delivery service has no replica activation interface; it does not pretend a retained binding is unfenced. Unknown delivery adopts only exact sealed plan/scope metadata and identical private environment bytes. An environment without its receipt remains a reserved, unusable version. Renewal does not extend the original retirement deadline. Fresh retention verification must independently restore the original remote source and bound proof validity by the original deadline, credential lifetime and current protected destination-retention evidence. Failed checks preserve the timestamp of the previous proof rather than relabeling it fresh.
+The restricted enrolled dispatcher exposes the archive status and scoped credential services through public target commands:
 
-The restricted enrolled dispatcher exposes the same services through public
-target commands:
-
-- `brine archive maintain plan ARCHIVE_ID --kind KIND --target NAME` records
-  reviewed `verify_retention`, `purge_archive` or `expire_archive` intent without
-  provider or deletion effects. `maintain apply ARCHIVE_ID --plan PLAN_ID`
-  submits the exact plan; another archive ID cannot select it.
 - `brine archive credentials plan ARCHIVE_ID --binding BINDING_ID --epoch EPOCH_ID
   --target NAME` reviews renewal with optional `--expires-at UTC_TIME`.
   `credentials set` takes the same archive/binding/epoch selectors and
   `--plan PLAN_ID`, with bounded private JSON on stdin. No replica activates and
   no secret enters argv or output.
-- `brine archive status ARCHIVE_ID --target NAME` reports unverified, verified,
-  degraded, expired, deletion_pending or local_deleted and preserves the last
-  verification timestamp. It never probes the provider or refreshes proof age.
-  Missing/expired credentials, unknown current destination retention and stale
-  verification are not healthy.
-- `brine archive maintain resolve OPERATION_ID --target NAME` derives the exact
-  original archive and plan from the retained maintenance operation. It
-  inspects an already-journaled unknown local deletion, adopts known effects and
-  completes only its admitted original scope. The original operation outcome
-  stays unchanged. A reviewed plan or missing path alone supplies no deletion
-  authority.
-
-Maintenance apply and resolve use detached jobs with saved idempotency keys and
-operation IDs. `--no-wait` returns acceptance only. A terminal receipt binds
-`kind`, `operation_id`, `original_operation_id`, `plan_id`, `archive_id`,
-`maintenance_kind`, `outcome`, `evidence_sha256` and `completed_at`.
-Verification reports `verified`; purge/expiry report `local_deleted`.
-
-Maintenance admits the original prepared root, exact original held fence and current destination/target policy, checks the original replica managers and both source/archive mounts, and ignores a fresh unrelated app-name writer. Initialized verification independently restores the original source into a private isolated workspace. Original exact-version credentials remain usable until renewed; archive renewals select only their exact sealed original scope. Physical/provider acceptance remains required.
-
-Retained local deletion never crosses mounts, including same-device bind mounts. Directory opens below the admitted root require Linux `openat2` with `RESOLVE_NO_XDEV`, `RESOLVE_NO_SYMLINKS` and `RESOLVE_BENEATH`; namespace and traversal checks require known matching `statx` mount IDs. Preflight rejects mounted live data before unlinking any archive entry. Unknown mount evidence or unsupported kernel facilities refuse deletion; there is no weaker traversal fallback.
-
-Reconciliation snapshots the single tree index whose deletion intent was already in flight when it starts. Only that tree may adopt absence as an unknown prior effect. Later trees in the same run require actual deletion; unexplained absence refuses with recovery required, even after this run writes their intents.
-
-Residual same-identity filesystem race: pinned directory handles do not prevent the owner's own same-UID processes from renaming an already opened subdirectory out of the archive on the same filesystem. Purge can continue unlinking that original directory's contents through its pinned handle after the rename. Brine's lifetime locks coordinate managed writers, not arbitrary same-UID filesystem changes; the archive walker is not a sandbox against the enrolled identity. The owner must avoid manual moves or other unmanaged mutations of archived directories during purge. Mount-boundary checks remain enforced, but do not provide continuous pathname containment against this rename race. Additional ancestor observations would themselves race with the next unlink, so this remains an explicit residual rather than a claimed isolation guarantee.
+- `brine archive status ARCHIVE_ID --target NAME` reports archived credential
+  health and local archive state without probing the provider or modifying
+  archived trees. Missing/expired credentials and unknown current destination
+  retention are not healthy.
+- `brine archive sqlite resolve` settles lost-effect receipts after all archived
+  trees are positively verified in archive storage, or safely abandons an
+  unfinished preparation while releasing only its original fence. Pre-rename
+  or uncertain runtime states refuse `--continue` rather than re-issuing
+  runtime retirement or directory renames.
 
 ## Read-only target readiness
 

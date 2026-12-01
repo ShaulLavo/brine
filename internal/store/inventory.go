@@ -83,13 +83,15 @@ func readControlInventoryTarget(ctx context.Context, tx *sql.Tx, inventory *targ
 
 type controlAppRow struct {
 	name, releaseID, retirement, archive string
-	retired                              bool
+	retired, hasReleases, liveUDP        bool
 }
 
 func readControlApps(ctx context.Context, tx *sql.Tx) (map[string]target.ControlApp, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT a.name,COALESCE(a.current_release_id,''),COALESCE(a.retiring_operation_id,''),
-        COALESCE(a.archive_id,''),a.retired_at IS NOT NULL FROM apps a
-        WHERE a.current_release_id IS NOT NULL OR EXISTS (SELECT 1 FROM udp_reservations u WHERE u.incarnation=a.id) ORDER BY a.rowid`)
+        COALESCE(a.archive_id,''),a.retired_at IS NOT NULL,EXISTS (SELECT 1 FROM releases r WHERE r.app_id=a.id),
+        EXISTS (SELECT 1 FROM udp_reservations u WHERE u.incarnation=a.id AND u.state<>'released') FROM apps a
+        WHERE a.current_release_id IS NOT NULL OR EXISTS (SELECT 1 FROM releases r WHERE r.app_id=a.id)
+           OR EXISTS (SELECT 1 FROM udp_reservations u WHERE u.incarnation=a.id) ORDER BY a.rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +99,7 @@ func readControlApps(ctx context.Context, tx *sql.Tx) (map[string]target.Control
 	var records []controlAppRow
 	for rows.Next() {
 		var row controlAppRow
-		if err := rows.Scan(&row.name, &row.releaseID, &row.retirement, &row.archive, &row.retired); err != nil {
+		if err := rows.Scan(&row.name, &row.releaseID, &row.retirement, &row.archive, &row.retired, &row.hasReleases, &row.liveUDP); err != nil {
 			return nil, err
 		}
 		records = append(records, row)
@@ -118,11 +120,13 @@ func readControlApps(ctx context.Context, tx *sql.Tx) (map[string]target.Control
 
 func projectControlApp(ctx context.Context, tx *sql.Tx, app target.ControlApp, row controlAppRow) (target.ControlApp, error) {
 	app.Name = row.name
-	app.NeverReleased = row.releaseID == ""
+	app.NeverReleased = row.releaseID == "" && !row.hasReleases
 	if !row.retired {
-		app.Status = target.KnownStatus
-		if row.releaseID == "" {
-			app.Status = target.Unknown
+		app.Status = target.Unknown
+		if row.releaseID != "" {
+			app.Status = target.KnownStatus
+		} else if !row.hasReleases && !row.liveUDP {
+			app.Status = target.Absent
 		}
 		return app, nil
 	}
@@ -166,7 +170,7 @@ func recordedAppRetirement(ctx context.Context, tx *sql.Tx, row controlAppRow) (
 }
 
 func markPendingRemovals(ctx context.Context, tx *sql.Tx, apps map[string]target.ControlApp, own map[string]bool) error {
-	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.app,o.plan_id FROM operations o JOIN plans p ON p.id=o.plan_id WHERE json_extract(p.canonical,'$.lifecycle')='remove_app' AND json_extract(p.canonical,'$.kind')='update' AND o.state NOT IN ('succeeded','failed','rolled_back')`)
+	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.app,o.plan_id FROM operations o JOIN plans p ON p.id=o.plan_id WHERE json_extract(CAST(p.canonical AS TEXT),'$.lifecycle')='remove_app' AND json_extract(CAST(p.canonical AS TEXT),'$.kind')='update' AND o.state NOT IN ('succeeded','failed','rolled_back')`)
 	if err != nil {
 		return err
 	}
@@ -175,14 +179,11 @@ func markPendingRemovals(ctx context.Context, tx *sql.Tx, apps map[string]target
 	for rows.Next() {
 		var op pending
 		if err = rows.Scan(&op.id, &op.app, &op.plan); err != nil {
-			rows.Close()
-			return err
+			return errors.Join(err, rows.Close())
 		}
 		pendingOps = append(pendingOps, op)
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	for _, op := range pendingOps {

@@ -246,7 +246,7 @@ func (s *Store) LoadBrineState(ctx context.Context, identity target.Identity, ge
 	if err != nil {
 		return result, err
 	}
-	rows, err = tx.QueryContext(ctx, "SELECT a.name,a.id FROM apps a WHERE a.retired_at IS NULL AND (a.current_release_id IS NOT NULL OR EXISTS (SELECT 1 FROM databases WHERE app_id=a.id)) ORDER BY a.name")
+	rows, err = tx.QueryContext(ctx, "SELECT a.name,a.id FROM apps a WHERE a.retired_at IS NULL AND EXISTS (SELECT 1 FROM databases WHERE app_id=a.id) ORDER BY a.name")
 	if err != nil {
 		return result, err
 	}

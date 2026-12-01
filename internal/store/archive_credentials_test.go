@@ -11,13 +11,40 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
 )
+
+func retiredStoredArchive(t *testing.T, s *Store) (archive.Plan, archive.Disposition) {
+	t.Helper()
+	ctx := context.Background()
+	p, o, _ := preparedStoredArchive(t, s)
+	cur := archive.Disposition{}
+	for _, step := range []archive.Disposition{
+		{ArchiveID: p.ArchiveID, Sequence: 1, Stage: archive.CleanupIntent},
+		{ArchiveID: p.ArchiveID, Sequence: 2, Stage: archive.RuntimeRetired},
+		{ArchiveID: p.ArchiveID, Sequence: 3, Stage: archive.RenameIntent},
+		{ArchiveID: p.ArchiveID, Sequence: 4, Stage: archive.Renamed},
+	} {
+		var err error
+		cur, err = s.AdvanceArchiveDisposition(ctx, o, cur, step)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	final := archive.Disposition{ArchiveID: p.ArchiveID, Sequence: 5, Stage: archive.Retired, CommittedAt: now, RetainUntil: now.Add(30 * 24 * time.Hour)}
+	done, err := s.FinishArchiveDisposition(ctx, o, cur, final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, done
+}
 
 func TestArchiveCredentialsPersistExactOriginalScopeWithoutActivation(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	_, p, d := storedMaintenancePlan(t, s)
+	p, d := retiredStoredArchive(t, s)
 	binding := sqliteArchiveDatabase(t, p.Candidate.Databases[0]).Epochs[0]
 	scope := backupcredentials.ArchiveScope{ArchiveID: string(p.ArchiveID), Binding: string(binding.BindingID), Epoch: string(binding.EpochID), CredentialRef: binding.Destination.CredentialRef, Destination: string(binding.Destination.Reference), TargetHash: p.TargetHash, PolicyHash: p.PolicyHash, RetainUntil: d.RetainUntil}
 	root := t.TempDir()

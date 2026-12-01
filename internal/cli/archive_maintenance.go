@@ -10,15 +10,11 @@ import (
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
 	"github.com/ShaulLavo/brine/internal/data"
-	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/spf13/cobra"
 )
 
 type ArchiveMaintenanceOperations interface {
-	Plan(context.Context, data.ArchiveID, archive.MaintenanceKind) (archive.MaintenancePlan, error)
-	Apply(context.Context, data.ArchiveID, string) (archive.MaintenanceOutcome, error)
-	ReconcileDelete(context.Context, data.ArchiveID) (archive.Deletion, error)
 	Status(context.Context, data.ArchiveID) (archive.MaintenanceStatus, error)
 }
 type ArchiveCredentialOperations interface {
@@ -36,45 +32,13 @@ func archiveMaintenanceResult(cmd *cobra.Command, value any, err error) error {
 	return json.NewEncoder(cmd.OutOrStdout()).Encode(result.Success(cmd.CommandPath(), value))
 }
 
-func newArchiveMaintainCmd(deps Dependencies) *cobra.Command {
-	var planned bool
-	var id, kind string
-	command := &cobra.Command{Use: "archive-maintain ARCHIVE_ID", Hidden: true, Short: "Review retention verification or local deletion, then apply the exact saved plan", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		validKind := kind == string(archive.VerifyRetention) || kind == string(archive.PurgeArchive) || kind == string(archive.ExpireArchive)
-		if !data.ValidID(args[0]) || planned && (id != "" || !validKind) || !planned && (!jobs.ValidPlanID(id) || kind != "") {
-			return result.New(result.InvalidUsage, nil)
-		}
-		if deps.HostArchiveMaintenance == nil {
-			return result.New(result.DependencyMissing, nil)
-		}
-		if planned {
-			value, err := deps.HostArchiveMaintenance.Plan(cmd.Context(), data.ArchiveID(args[0]), archive.MaintenanceKind(kind))
-			return archiveMaintenanceResult(cmd, value, err)
-		}
-		value, err := deps.HostArchiveMaintenance.Apply(cmd.Context(), data.ArchiveID(args[0]), id)
-		return archiveMaintenanceResult(cmd, value, err)
-	}}
-	command.Flags().BoolVar(&planned, "plan", false, "Record exact immutable maintenance intent without deleting data or contacting the provider")
-	command.Flags().StringVar(&kind, "kind", "", "Plan verify_retention, purge_archive (deliberate early local deletion), or expire_archive")
-	command.Flags().StringVar(&id, "plan-id", "", "Apply this exact reviewed plan for this archive ID")
-	return command
-}
-
-func newArchiveMaintenanceReadCmd(deps Dependencies, reconcile bool) *cobra.Command {
-	name, short := "archive-status", "Read retained archive health without refreshing restore evidence"
-	if reconcile {
-		name, short = "archive-purge-reconcile", "Reconcile only already journaled local archive deletion"
-	}
-	return &cobra.Command{Use: name + " ARCHIVE_ID", Hidden: true, Short: short, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+func newArchiveStatusCmd(deps Dependencies) *cobra.Command {
+	return &cobra.Command{Use: "archive-status ARCHIVE_ID", Hidden: true, Short: "Read retained archive health without contacting the provider", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !data.ValidID(args[0]) {
 			return result.New(result.InvalidUsage, nil)
 		}
 		if deps.HostArchiveMaintenance == nil {
 			return result.New(result.DependencyMissing, nil)
-		}
-		if reconcile {
-			value, err := deps.HostArchiveMaintenance.ReconcileDelete(cmd.Context(), data.ArchiveID(args[0]))
-			return archiveMaintenanceResult(cmd, value, err)
 		}
 		value, err := deps.HostArchiveMaintenance.Status(cmd.Context(), data.ArchiveID(args[0]))
 		return archiveMaintenanceResult(cmd, value, err)
@@ -141,27 +105,6 @@ func (l lazyArchiveMaintenance) service(ctx context.Context) (archive.Maintenanc
 	}
 	return l.runtime.services.ArchiveMaintenance, nil
 }
-func (l lazyArchiveMaintenance) Plan(ctx context.Context, id data.ArchiveID, kind archive.MaintenanceKind) (archive.MaintenancePlan, error) {
-	s, err := l.service(ctx)
-	if err != nil {
-		return archive.MaintenancePlan{}, err
-	}
-	return s.Plan(ctx, id, kind)
-}
-func (l lazyArchiveMaintenance) Apply(ctx context.Context, archiveID data.ArchiveID, id string) (archive.MaintenanceOutcome, error) {
-	s, err := l.service(ctx)
-	if err != nil {
-		return archive.MaintenanceOutcome{}, err
-	}
-	return s.Apply(ctx, archiveID, id)
-}
-func (l lazyArchiveMaintenance) ReconcileDelete(ctx context.Context, id data.ArchiveID) (archive.Deletion, error) {
-	s, err := l.service(ctx)
-	if err != nil {
-		return archive.Deletion{}, err
-	}
-	return s.ReconcileDelete(ctx, id)
-}
 func (l lazyArchiveMaintenance) Status(ctx context.Context, id data.ArchiveID) (archive.MaintenanceStatus, error) {
 	s, err := l.service(ctx)
 	if err != nil {
@@ -195,7 +138,7 @@ func (l lazyArchiveCredentials) DeliverScoped(ctx context.Context, archiveID, bi
 
 func archiveCommandPath(path string) bool {
 	switch path {
-	case "brine host archive-prepare", "brine host archive-retire", "brine host archive-abandon", "brine host archive-reconcile", "brine host archive-maintain", "brine host archive-status", "brine host archive-purge-reconcile", "brine host archive-credentials":
+	case "brine host archive-prepare", "brine host archive-retire", "brine host archive-abandon", "brine host archive-reconcile", "brine host archive-status", "brine host archive-credentials":
 		return true
 	default:
 		return false

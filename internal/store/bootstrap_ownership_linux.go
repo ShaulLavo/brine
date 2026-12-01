@@ -110,6 +110,7 @@ func removeUntouchedStore(ctx context.Context, dir string, expected BootstrapPro
 			return err
 		}
 	}
+	// #nosec G304 -- Verified private control-store directory opened only to fsync removals.
 	directory, err := os.Open(dir)
 	if err != nil {
 		return err

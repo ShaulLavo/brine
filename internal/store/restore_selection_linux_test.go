@@ -150,12 +150,26 @@ func (f sqlitePointFixture) prepareSuccessor() string {
 	task := sqliteprep.Task{OperationID: "prepare-operation", Kind: input.Kind,
 		Requester: "deploy:" + strings.Repeat("1", 64), App: input.App, InputSHA256: sqliteHash(raw)}
 	cutoff := f.point.RecordedAt.Format(time.RFC3339Nano)
-	scopeRaw := pointFixtureJSON(f.t, f.scope)
+	preparedAt := f.point.RecordedAt.Add(time.Second)
+	loc := sqliteprep.Location{Device: 1, Inode: 2, MountID: 3, Mode: 0700}
+	absent := sqliteprep.Member{Presence: sqliteprep.Absent}
+	stopped := sqliteprep.StoppedBundle{Location: loc, DB: absent, WAL: absent, SHM: absent, Journal: absent}
+	source := sqliteprep.RemoteSource{Origin: f.point.ID, Point: f.point, Cutoff: f.point.RecordedAt, UploadedAt: f.point.RecordedAt}
+	verification := pointFixtureReceipt(task.OperationID, f.point, f.point.RecordedAt, preparedAt)
+	prepared := sqliteprep.PreparedPoint{
+		PreparationID: selector, IntentSHA256: strings.Repeat("5", 64),
+		Stopped: stopped, Source: source, Verification: verification,
+		PreparedAt: preparedAt, ExpiresAt: preparedAt.Add(sqliteprep.PointLifetime),
+	}
+	scopeRaw := pointFixtureJSON(f.t, preparedPointRecord{Scope: f.scope, Point: prepared})
 	fence := data.QuiescenceFence{ID: data.FenceID(strings.Repeat("6", 32)), IncarnationID: f.scope.IncarnationID,
 		DatabaseID: f.scope.DatabaseID, OperationID: task.OperationID, State: data.FenceHeld}
-	hash := preparedSQLitePointHash(sqlitePointRow{id: selector, scope: scopeRaw, cutoff: cutoff}, f.point.ID)
+	hash, err := sqliteprep.Fingerprint(prepared)
+	if err != nil {
+		f.t.Fatal(err)
+	}
 	receipt := sqliteprep.Receipt{Task: task, PreparationID: selector, SourcePointID: f.point.ID,
-		PreparedSHA256: hash, Fence: fence, Outcome: sqliteprep.PreparedOutcome, CompletedAt: f.point.RecordedAt}
+		PreparedSHA256: hash, Fence: fence, Outcome: sqliteprep.PreparedOutcome, CompletedAt: preparedAt}
 	receiptRaw, err := sqliteprep.Encode(receipt)
 	if err != nil {
 		f.t.Fatal(err)

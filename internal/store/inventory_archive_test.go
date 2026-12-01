@@ -43,9 +43,7 @@ func TestArchiveOnlyRetirementThroughProductionCollector(t *testing.T) {
 					t.Fatal(err)
 				}
 				r := Release{ID: "archived-release", PlanID: id, Image: created.Image, HostPort: created.HostPort, Secrets: created.Secrets, Units: []target.Unit{{Name: p.Candidate.App + ".container", Hash: "sha256:" + strings.Repeat("b", 64)}}, CaddyFile: target.CaddyFile{Name: p.Candidate.App + ".caddy", Hash: "sha256:" + strings.Repeat("c", 64)}}
-				if err = s.CommitRelease(ctx, p.Candidate.App, r); err != nil {
-					t.Fatal(err)
-				}
+				r = commitTestRelease(t, s, p.Candidate.App, r, "archived-release")
 				p.Candidate.ReleaseID, p.Generation = r.ID, 1
 				archiveID, err := data.NewID()
 				if err != nil {
@@ -80,8 +78,8 @@ func TestArchiveOnlyRetirementThroughProductionCollector(t *testing.T) {
 				t.Fatal("archive retirement lost deployment target", control, err)
 			}
 			var removals int
-			if err = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM app_removals").Scan(&removals); err != nil || removals != 0 {
-				t.Fatal("archive-only fixture has removal receipts", removals, err)
+			if err = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM apps WHERE retired_at IS NOT NULL AND archive_id IS NULL").Scan(&removals); err != nil || removals != 0 {
+				t.Fatal("archive-only fixture has non-archive removal receipts", removals, err)
 			}
 			for _, recreate := range []bool{false, true} {
 				if recreate {
@@ -160,9 +158,7 @@ func TestPreparedOnlyAppAlongsideCommittedRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := Release{ID: "deployed-release", PlanID: id, Image: created.Image, HostPort: created.HostPort, Secrets: created.Secrets, Units: []target.Unit{{Name: "hello.container", Hash: "sha256:" + strings.Repeat("b", 64)}}, CaddyFile: target.CaddyFile{Name: "hello.caddy", Hash: "sha256:" + strings.Repeat("c", 64)}}
-	if err = s.CommitRelease(ctx, "hello", r); err != nil {
-		t.Fatal(err)
-	}
+	r = commitTestRelease(t, s, "hello", r, "deployed-release")
 	in.Snapshot, err = collector.Collect(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -8,6 +8,71 @@ import (
 	"github.com/ShaulLavo/brine/internal/data"
 )
 
+type MaintenanceAdmission struct {
+	TargetHash        string
+	PolicyHash        string
+	RetentionAdmitted bool
+}
+
+type MaintenanceJournal interface {
+	LoadArchivePlanByArchive(context.Context, data.ArchiveID) (Plan, error)
+	ReadArchiveDisposition(context.Context, data.ArchiveID) (Disposition, bool, error)
+	ReadArchiveManifest(context.Context, data.ArchiveID) (Manifest, error)
+}
+
+type MaintenanceHost interface {
+	ArchiveMaintenanceAdmission(context.Context, Plan, Disposition) (MaintenanceAdmission, error)
+	ArchiveCredentialHealth(context.Context, Plan) ([]CredentialHealth, error)
+}
+
+type MaintenanceService struct {
+	Journal   MaintenanceJournal
+	Host      MaintenanceHost
+	Requester string
+	Authorize func(context.Context) error
+	Lock      func(context.Context) (func() error, error)
+	Now       func() time.Time
+}
+
+func (s MaintenanceService) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s MaintenanceService) guard(ctx context.Context) (func() error, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if s.Journal == nil || s.Host == nil || s.Authorize == nil || s.Lock == nil || !requesterName.MatchString(s.Requester) {
+		return nil, ErrRefused
+	}
+	if err := s.Authorize(ctx); err != nil {
+		return nil, err
+	}
+	return s.Lock(ctx)
+}
+
+func (s MaintenanceService) retained(ctx context.Context, id data.ArchiveID) (Plan, Disposition, Manifest, error) {
+	if !data.ValidID(string(id)) {
+		return Plan{}, Disposition{}, Manifest{}, ErrRefused
+	}
+	p, err := s.Journal.LoadArchivePlanByArchive(ctx, id)
+	if err != nil || !p.Valid() || p.ArchiveID != id || p.Requester != s.Requester {
+		return Plan{}, Disposition{}, Manifest{}, ErrRefused
+	}
+	d, exists, err := s.Journal.ReadArchiveDisposition(ctx, id)
+	if err != nil || !exists || d.Stage != Retired || d.ArchiveID != id || !d.RetainUntil.Equal(d.CommittedAt.Add(30*24*time.Hour)) {
+		return Plan{}, Disposition{}, Manifest{}, ErrRefused
+	}
+	m, err := s.Journal.ReadArchiveManifest(ctx, id)
+	if err != nil || !m.Valid() || m.Plan.ID != p.ID || m.Plan.ArchiveID != id {
+		return Plan{}, Disposition{}, Manifest{}, ErrRefused
+	}
+	return p, d, m, nil
+}
+
 // CredentialHealth contains metadata only, never environment bytes or values.
 type CredentialHealth struct {
 	BindingID     data.ReplicaBindingID `json:"binding_id"`
@@ -27,43 +92,21 @@ type MaintenanceStatus struct {
 	RetiredAt   time.Time          `json:"retired_at"`
 	RetainUntil time.Time          `json:"retain_until"`
 	Reason      string             `json:"reason,omitempty"`
-	Proof       *RetentionProof    `json:"last_verification,omitempty"`
-	Deletion    *Deletion          `json:"deletion,omitempty"`
 	Credentials []CredentialHealth `json:"credentials,omitempty"`
 }
 
-// Status never contacts the provider or refreshes evidence. "verified" reports a
-// still-valid previous independent restore, not a new reachability assertion.
+// Status never contacts the provider or refreshes evidence.
 func (s MaintenanceService) Status(ctx context.Context, id data.ArchiveID) (out MaintenanceStatus, err error) {
 	release, err := s.guard(ctx)
 	if err != nil {
 		return out, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	p, d, manifest, err := s.retained(ctx, id)
+	p, d, _, err := s.retained(ctx, id)
 	if err != nil {
 		return out, err
 	}
-	out = MaintenanceStatus{ArchiveID: id, State: "unverified", ObservedAt: s.now(), RetiredAt: d.CommittedAt, RetainUntil: d.RetainUntil}
-	proof, err := s.Journal.ReadRetentionProof(ctx, id)
-	if err != nil {
-		return out, err
-	}
-	if !proof.VerifiedAt.IsZero() {
-		out.Proof = &proof
-	}
-	deletion, err := s.Journal.ReadArchiveDeletion(ctx, id)
-	if err != nil {
-		return out, err
-	}
-	if deletion.Sequence != 0 {
-		out.Deletion = &deletion
-		out.State = "deletion_pending"
-		if deletion.Stage == DeletionComplete {
-			out.State = "local_deleted"
-		}
-		return out, nil
-	}
+	out = MaintenanceStatus{ArchiveID: id, State: "retained", ObservedAt: s.now(), RetiredAt: d.CommittedAt, RetainUntil: d.RetainUntil}
 	if !out.ObservedAt.Before(d.RetainUntil) {
 		out.State = "expired"
 		return out, nil
@@ -101,15 +144,16 @@ func (s MaintenanceService) Status(ctx context.Context, id data.ArchiveID) (out 
 			return out, nil
 		}
 	}
-	if out.Proof != nil {
-		if proof.PolicyHash == admission.PolicyHash && proof.TargetHash == admission.TargetHash && RetentionProofMatches(proof, p, d, manifest, out.ObservedAt) {
-			out.State = "verified"
-		} else {
-			out.State = "degraded"
-			out.Reason = "verification_stale"
+	return out, nil
+}
+
+func verifyArchiveAllocations(p Plan) error {
+	for _, d := range p.Candidate.Databases {
+		if err := verifyDatabaseAllocation(d, p.ArchiveID, true); err != nil {
+			return err
 		}
 	}
-	return out, nil
+	return nil
 }
 
 func credentialHealthMatches(p Plan, health []CredentialHealth, now time.Time) bool {

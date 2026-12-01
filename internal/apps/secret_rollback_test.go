@@ -33,10 +33,18 @@ type secretHistoryRelease struct {
 // secretHistory commits older, previous and current releases through the real
 // store. Each release binds the newest version visible when it was planned;
 // the live inventory retains every version.
-func secretHistory(t *testing.T, refs []policy.Secret) (Service, *store.Store, target.Snapshot) {
+func secretHistory(t *testing.T, refs []policy.Secret) (Service, *store.Store, target.Snapshot, map[string]string) {
 	t.Helper()
 	service, fake, snap := fixture(t)
-	db, err := store.OpenReadWrite(t.Context(), t.TempDir())
+	dir := t.TempDir()
+	// #nosec G302 -- Private fixture state directory requires owner traversal.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,20 +64,21 @@ func secretHistory(t *testing.T, refs []policy.Secret) (Service, *store.Store, t
 	current := fake.state.Releases[0]
 	old, newer := fake.desired["old-plan"], current.Desired
 	old.Secrets, newer.Secrets = refs, refs
+	ids := map[string]string{}
 	for _, r := range []secretHistoryRelease{
 		{"older", old, fake.previous.Image, []target.Secret{tokenV1, keyV1}},
 		{"previous", old, fake.previous.Image, []target.Secret{tokenV1, tokenV2, keyV1}},
 		{"current", newer, current.Image, []target.Secret{tokenV1, tokenV2, tokenV3, keyV1, keyV2}},
 	} {
-		commitSecretRelease(t, db, empty, current, snap.CaddyConfig.Value.Generation, r)
+		ids[r.id] = commitSecretRelease(t, db, empty, current, snap.CaddyConfig.Value.Generation, r)
 	}
 	(*snap.Apps.Value)[0].Secrets = target.Known([]target.Secret{tokenV1, tokenV2, tokenV3, keyV1, keyV2})
 	service.Store = db
 	service.Inventory = inventory{snap}
-	return service, db, snap
+	return service, db, snap, ids
 }
 
-func commitSecretRelease(t *testing.T, db *store.Store, base target.Snapshot, current plan.CurrentRelease, generation uint64, r secretHistoryRelease) {
+func commitSecretRelease(t *testing.T, db *store.Store, base target.Snapshot, current plan.CurrentRelease, generation uint64, r secretHistoryRelease) string {
 	t.Helper()
 	base.Apps = target.Known([]target.App{{Name: "hello", Image: target.Observation[target.Image]{Status: target.Absent}, AllocatedHostPort: target.Observation[target.Port]{Status: target.Absent}, QuadletUnits: target.Known([]target.Unit{}), Secrets: target.Known(r.visible), UDPPublication: target.Observation[target.UDPPublication]{Status: target.Absent}}})
 	p, err := plan.Build(plan.Input{Desired: r.desired, Snapshot: base, Image: r.image, State: plan.BrineState{Target: base.Identity, Generation: *base.Generation.Value, Releases: []plan.CurrentRelease{}}})
@@ -80,10 +89,23 @@ func commitSecretRelease(t *testing.T, db *store.Store, base target.Snapshot, cu
 	if err != nil {
 		t.Fatal(err)
 	}
-	release := ops.Release{ID: r.id, PlanID: id, Image: r.image, HostPort: p.HostPort, Secrets: p.Secrets, Units: current.Units, CaddyFile: current.CaddyFile, CaddyGeneration: generation}
+	op, _, err := db.CreateOperation(t.Context(), ops.Intent{Kind: ops.Deploy, PlanID: id}, "agent", "secret-"+r.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]ops.State{{ops.Queued, ops.Preflight}, {ops.Preflight, ops.Preparing}, {ops.Preparing, ops.Committing}} {
+		if err := db.TransitionOperation(t.Context(), op.ID, pair[0], pair[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release := ops.Release{ID: op.ID, PlanID: id, Image: r.image, HostPort: p.HostPort, Secrets: p.Secrets, Units: current.Units, CaddyFile: current.CaddyFile, CaddyGeneration: generation}
 	if err := db.CommitRelease(t.Context(), "hello", release); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.TransitionOperation(t.Context(), op.ID, ops.Committing, ops.Succeeded); err != nil {
+		t.Fatal(err)
+	}
+	return op.ID
 }
 
 func bindingNames(bindings []plan.SecretBinding) []string {
@@ -132,12 +154,16 @@ func TestRollbackBindsRecordedSecretVersions(t *testing.T) {
 		{"older", []string{"API_KEY=" + keyV1.Name + "#" + keyV1.ID, "TOKEN=" + tokenV1.Name + "#" + tokenV1.ID}},
 	} {
 		t.Run("release_"+expectedRelease(tc.release), func(t *testing.T) {
-			service, db, snap := secretHistory(t, refs)
-			recorded, err := db.ReleaseByID(t.Context(), "hello", expectedRelease(tc.release))
+			service, db, snap, ids := secretHistory(t, refs)
+			targetID := ""
+			if tc.release != "" {
+				targetID = ids[tc.release]
+			}
+			recorded, err := db.ReleaseByID(t.Context(), "hello", ids[expectedRelease(tc.release)])
 			if err != nil || !slices.Equal(bindingNames(recorded.Secrets), tc.want) {
 				t.Fatal("fixture history", bindingNames(recorded.Secrets), err)
 			}
-			planned, err := service.Rollback(t.Context(), "hello", tc.release)
+			planned, err := service.Rollback(t.Context(), "hello", targetID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -162,10 +188,10 @@ func TestRollbackMissingRecordedSecretVersionConflicts(t *testing.T) {
 		"replaced_id": {{Name: tokenV1.Name, ID: "fixture-token-other"}, tokenV2, tokenV3, keyV1, keyV2},
 	} {
 		t.Run(name, func(t *testing.T) {
-			service, db, snap := secretHistory(t, refs)
+			service, db, snap, ids := secretHistory(t, refs)
 			(*snap.Apps.Value)[0].Secrets = target.Known(replacement)
 			service.Inventory = inventory{snap}
-			planned, err := service.Rollback(t.Context(), "hello", "older")
+			planned, err := service.Rollback(t.Context(), "hello", ids["older"])
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -183,7 +209,7 @@ func TestRollbackMissingRecordedSecretVersionConflicts(t *testing.T) {
 				}
 			}
 			head, err := db.CurrentRelease(t.Context(), "hello")
-			if err != nil || head.ID != "current" {
+			if err != nil || head.ID != ids["current"] {
 				t.Fatal(head.ID, err)
 			}
 		})
@@ -191,7 +217,7 @@ func TestRollbackMissingRecordedSecretVersionConflicts(t *testing.T) {
 }
 
 func TestRollbackWithoutSecretsKeepsPlannerOutput(t *testing.T) {
-	service, db, snap := secretHistory(t, nil)
+	service, db, snap, _ := secretHistory(t, nil)
 	planned, err := service.Rollback(t.Context(), "hello", "")
 	if err != nil {
 		t.Fatal(err)

@@ -40,6 +40,13 @@ func (s *Store) CreateOperation(ctx context.Context, intent ops.Intent, requeste
 }
 
 func createOperationTx(ctx context.Context, tx *sql.Tx, intent ops.Intent, requester, idempotencyKey string, input []byte) (Operation, bool, error) {
+	if input == nil && (isSQLiteTaskKind(intent.Kind) || isSQLiteRetireKind(intent.Kind)) {
+		loaded, err := loadSavedTaskInput(ctx, tx, intent)
+		if err != nil {
+			return Operation{}, false, err
+		}
+		input = loaded
+	}
 	old, err := scanOperation(tx.QueryRowContext(ctx, "SELECT id,COALESCE(plan_id,''),requester,idempotency_key,state,created_at,updated_at,kind,app,secret_ref,recovery_of FROM operations WHERE requester=? AND idempotency_key=?", requester, idempotencyKey))
 	if err == nil {
 		if old.PlanID != intent.PlanID || old.Kind != intent.Kind || old.RecoveryOf != intent.RecoveryOf || (intent.Kind == ops.SecretSet || intent.Kind.IsTask() || intent.Kind == ops.Resolve && intent.PlanID == "") && (old.App != intent.App || old.SecretRef != intent.SecretRef) {

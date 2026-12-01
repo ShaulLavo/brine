@@ -21,6 +21,4 @@ func (s *Store) AcquireLaunchLock(context.Context) (Lock, error) { return nil, e
 
 func (s *Store) TryAcquireHostLock(context.Context) (Lock, error) { return nil, errHostOnly }
 
-func secureStateDir(string) error { return errHostOnly }
-
 func readOnlyOwner(string) error { return errHostOnly }

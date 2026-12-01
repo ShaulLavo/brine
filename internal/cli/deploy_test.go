@@ -284,7 +284,7 @@ func (h *firstDeployHost) Call(ctx context.Context, _ transport.Target, r dispat
 					h.credentialStates[database] = true
 				}
 			} else {
-				receipt = datainit.Operation{ID: strings.Repeat("1", 32), PlanID: reference, State: "succeeded", Fence: data.FenceID(strings.Repeat("2", 32))}
+				receipt = datainit.Operation{ID: operation.ID, PlanID: reference, State: "succeeded", Fence: data.FenceID(strings.Repeat("2", 32))}
 				if !failed {
 					h.initialized = true
 					h.initializedStates[database] = true

@@ -43,7 +43,6 @@ func checkRemovalClaimNegative(t *testing.T, name string) {
 		}
 		task = op.ID
 	case "input":
-		execRemovalFixture(t, r.fx.s, "DROP TRIGGER operation_identity")
 		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE operations SET secret_ref=? WHERE id=?", strings.Repeat("f", 64), task); err != nil {
 			t.Fatal(err)
 		}
@@ -58,13 +57,11 @@ func checkRemovalClaimNegative(t *testing.T, name string) {
 	case "target":
 		r.guard.authority.Load().target = "sha256:" + strings.Repeat("c", 64)
 	case "credential":
-		execRemovalFixture(t, r.fx.s, "DROP TRIGGER data_credential_records_no_update")
-		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE data_credential_records SET canonical=json_set(canonical,'$.version',2) WHERE binding_id=? AND kind='receipt'", r.fx.reserved.Replica.BindingID); err != nil {
+		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE secrets SET artifact=CAST(json_set(CAST(artifact AS TEXT),'$.version',2) AS BLOB) WHERE database_id=? AND kind='active_credential'", r.fx.reserved.Database.DatabaseID); err != nil {
 			t.Fatal(err)
 		}
 	case "location":
-		execRemovalFixture(t, r.fx.s, "DROP TRIGGER data_allocations_no_update")
-		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE data_allocations SET canonical=json_set(canonical,'$.directory_inode',999) WHERE database_id=?", ref.DatabaseID); err != nil {
+		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE databases SET allocation=CAST(json_set(CAST(allocation AS TEXT),'$.directory_inode',999) AS BLOB) WHERE id=?", ref.DatabaseID); err != nil {
 			t.Fatal(err)
 		}
 	case "expiry":
@@ -82,7 +79,7 @@ func checkRemovalClaimNegative(t *testing.T, name string) {
 	if _, err := r.fx.s.ClaimRemoval(t.Context(), p, task, hold); err == nil {
 		t.Fatal("crossed authority admitted", name)
 	}
-	if r.fx.count("SELECT count(*) FROM data_archive_operations WHERE plan_id=?", r.plan.ID) != 0 || r.fx.count("SELECT count(*) FROM data_sqlite_archive_claims") != 0 || r.fx.count("SELECT count(*) FROM data_sqlite_point_consumers WHERE preparation_id=?", ref.PreparationID) != 0 {
+	if r.fx.count("SELECT count(*) FROM plans WHERE kind=?", archiveStateKind) != 0 || r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND id=? AND json_extract(CAST(canonical AS TEXT),'$.consumer') IS NOT NULL", sqlitePrepPlanKind, sqlitePrepKey(ref.PreparationID)) != 0 {
 		t.Fatal("refusal left a partial claim")
 	}
 }
@@ -153,7 +150,7 @@ func checkRemovalAbandonChange(t *testing.T, late bool) {
 	if err == nil {
 		t.Fatal("changed WAL released original fence")
 	}
-	if r.fx.count("SELECT count(*) FROM data_sqlite_archive_completions") != 0 || r.fx.count("SELECT count(*) FROM data_sqlite_consumer_completions") != 0 {
+	if r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.completion') IS NOT NULL", archiveStateKind) != 0 {
 		t.Fatal("abandon partially committed")
 	}
 	ref := r.plan.Removal.Points[0]
@@ -163,8 +160,7 @@ func checkRemovalAbandonChange(t *testing.T, late bool) {
 func TestSQLiteRetireAbandonDoesNotNeedRemoteCredentials(t *testing.T) {
 	r := newRemovalFixture(t, false)
 	o := r.claim()
-	execRemovalFixture(t, r.fx.s, "DROP TRIGGER data_credential_records_no_update")
-	if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE data_credential_records SET canonical=json_set(canonical,'$.expires_at','2000-01-01T00:00:00Z') WHERE kind='receipt'"); err != nil {
+	if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE secrets SET artifact=CAST(json_set(CAST(artifact AS TEXT),'$.expires_at','2000-01-01T00:00:00Z') AS BLOB) WHERE kind='active_credential'"); err != nil {
 		t.Fatal(err)
 	}
 	receipt := r.abandon(o)
@@ -174,23 +170,21 @@ func TestSQLiteRetireAbandonDoesNotNeedRemoteCredentials(t *testing.T) {
 func TestSQLiteRetireConsumerRawSQLAndProtectedReadCorruption(t *testing.T) {
 	r := newRemovalFixture(t, false)
 	r.preflight()
-	p := r.fx.preparation(r.plan.Removal.Points[0].PreparationID)
 	ref := r.plan.Removal.Points[0]
-	now := time.Now().UTC()
-	c := sqliteprep.Consumer{PreparationID: ref.PreparationID, OperationID: r.task.ID, Requester: r.task.Requester, App: r.task.App, InputSHA256: r.task.SecretRef, Kind: sqliteprep.ReviewedConsumer, PreparedSHA256: ref.PreparedSHA256, ReviewedPlanSHA256: strings.TrimPrefix(r.plan.ID, "sha256:"), PolicySHA256: p.intent.Scope.PolicySHA256, RetentionSHA256: ref.RetentionSHA256, Bounds: &r.plan.Removal.Bounds, ClaimedAt: now, RecoverUntil: now.Add(time.Duration(r.plan.Removal.Bounds.RecoveryWindowSeconds) * time.Second)}
-	raw, err := sqliteprep.Encode(c)
+	r.hold()
+	if _, err := r.fx.s.ClaimRemoval(t.Context(), r.plan, r.task.ID, r.guard); err != nil {
+		t.Fatal(err)
+	}
+	rec, _, _, err := readSQLitePrepRecord(t.Context(), r.fx.s.db, ref.PreparationID)
+	if err != nil || rec.Consumer == nil {
+		t.Fatal("missing preparation consumer", err)
+	}
+	rec.Consumer.Requester = "deploy:" + strings.Repeat("b", 64)
+	raw, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = r.fx.s.db.ExecContext(t.Context(), "INSERT INTO data_sqlite_point_consumers VALUES(?,?,?,NULL,?)", c.PreparationID, c.OperationID, c.Kind, raw); err == nil {
-		t.Fatal("raw consumer without exact archive claim admitted")
-	}
-	r.hold()
-	if _, err = r.fx.s.ClaimRemoval(t.Context(), r.plan, r.task.ID, r.guard); err != nil {
-		t.Fatal(err)
-	}
-	execRemovalFixture(t, r.fx.s, "DROP TRIGGER data_sqlite_point_consumers_no_update")
-	if _, err = r.fx.s.db.ExecContext(t.Context(), "UPDATE data_sqlite_point_consumers SET canonical=json_set(canonical,'$.requester',?) WHERE preparation_id=?", "deploy:"+strings.Repeat("b", 64), ref.PreparationID); err != nil {
+	if _, err = r.fx.s.db.ExecContext(t.Context(), "UPDATE plans SET canonical=?,content_hash=? WHERE id=? AND kind=?", raw, digest(raw), sqlitePrepKey(ref.PreparationID), sqlitePrepPlanKind); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = readSQLitePreparation(t.Context(), r.fx.s.db, ref.PreparationID); err == nil {
@@ -201,12 +195,7 @@ func TestSQLiteRetireConsumerRawSQLAndProtectedReadCorruption(t *testing.T) {
 func TestSQLiteRetireImmutableMappingsRefuseReplaceUpdateDelete(t *testing.T) {
 	r := newRemovalFixture(t, false)
 	o := r.claim()
-	tables := map[string]string{"data_sqlite_archive_attempts": "archive_operation_id", "data_sqlite_archive_claims": "preparation_id"}
-	for table, column := range tables {
-		assertRemovalMappingImmutable(t, r.fx.s, table, column)
-	}
 	receipt := r.abandon(o)
-	assertRemovalMappingImmutable(t, r.fx.s, "data_sqlite_archive_completions", "archive_id")
 	raw, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)
@@ -215,15 +204,6 @@ func TestSQLiteRetireImmutableMappingsRefuseReplaceUpdateDelete(t *testing.T) {
 		t.Fatal("generic success overwrote protected success", err)
 	}
 	r.assertSuccess(receipt)
-}
-
-func assertRemovalMappingImmutable(t *testing.T, s *Store, table, column string) {
-	t.Helper()
-	for _, statement := range []string{"UPDATE " + table + " SET " + column + "=" + column, "DELETE FROM " + table, "INSERT OR REPLACE INTO " + table + " SELECT * FROM " + table} {
-		if _, err := s.db.ExecContext(t.Context(), statement); err == nil {
-			t.Fatal("protected mapping mutable", statement)
-		}
-	}
 }
 
 func TestSQLiteRemovalGuardRejectsForeignClosedAndDuplicateSources(t *testing.T) {
@@ -348,9 +328,7 @@ func checkRemovalCandidateNegative(t *testing.T, name string) {
 		r.abandon(o)
 		_ = r.guard.Close()
 	case "unrelated_fence":
-		if _, err := r.fx.s.HoldDataFence(t.Context(), r.fx.reserved.Database.DatabaseID, "unrelated-owner"); err != nil {
-			t.Fatal(err)
-		}
+		holdTestFence(t, r.fx.s, r.fx.reserved.Database.DatabaseID, r.fx.app, "unrelated-owner")
 	}
 	if _, _, err := r.fx.s.RemovalCandidate(t.Context(), r.fx.app); err == nil {
 		t.Fatal("unavailable point admitted", name)
@@ -380,26 +358,27 @@ func checkRemovalReadCorruption(t *testing.T, name string) {
 	r.abandon(r.claim())
 	switch name {
 	case "task":
-		execRemovalFixture(t, r.fx.s, "DROP TRIGGER operation_identity")
 		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE operations SET requester=? WHERE id=?", "deploy:"+strings.Repeat("c", 64), r.task.ID); err != nil {
 			t.Fatal(err)
 		}
 	case "input":
-		execRemovalFixture(t, r.fx.s, "DROP TRIGGER data_sqlite_retire_inputs_no_update")
-		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE data_sqlite_retire_inputs SET canonical=json_set(canonical,'$.app','other') WHERE id=?", r.task.SecretRef); err != nil {
+		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE operations SET input=CAST(json_set(CAST(input AS TEXT),'$.app','other') AS BLOB) WHERE id=?", r.task.ID); err != nil {
 			t.Fatal(err)
 		}
 	case "claim":
-		execRemovalFixture(t, r.fx.s, "DROP TRIGGER data_sqlite_archive_claims_no_update")
-		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE data_sqlite_archive_claims SET original_fence_owner='other'"); err != nil {
+		state, err := readArchiveStateByArchive(t.Context(), r.fx.s.db, r.plan.ArchiveID)
+		if err != nil || len(state.Claims) == 0 {
 			t.Fatal(err)
 		}
+		state.Claims[0].OriginalFenceOwner = "other"
+		overwriteArchiveState(t, r.fx.s, state)
 	case "completion":
-		execRemovalFixture(t, r.fx.s, "DROP TRIGGER data_sqlite_archive_completions_no_update")
-		original := r.fx.preparation(r.plan.Removal.Points[0].PreparationID).intent.Task.OperationID
-		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE data_sqlite_archive_completions SET completing_operation_id=?", original); err != nil {
+		state, err := readArchiveStateByArchive(t.Context(), r.fx.s.db, r.plan.ArchiveID)
+		if err != nil || state.Completion == nil {
 			t.Fatal(err)
 		}
+		state.Completion.CompletingOperationID = r.fx.preparation(r.plan.Removal.Points[0].PreparationID).intent.Task.OperationID
+		overwriteArchiveState(t, r.fx.s, state)
 	}
 	if _, _, err := r.fx.s.ReadSQLiteRetireSuccess(t.Context(), r.task); err == nil {
 		t.Fatal("crossed protected join trusted by success reader", name)

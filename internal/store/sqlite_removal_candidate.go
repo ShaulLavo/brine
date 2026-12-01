@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -32,9 +33,6 @@ func (s *Store) RemovalCandidate(ctx context.Context, app string) (archive.Candi
 func readRemovalCandidate(ctx context.Context, tx *sql.Tx, app string, now time.Time) (archive.Candidate, []archive.PreparedRef, error) {
 	if err := guardArchiveUDP(ctx, tx, app); err != nil {
 		return archive.Candidate{}, nil, result.New(result.UDPReleaseRequired, err)
-	}
-	if err := guardRemovalEngines(ctx, tx, app); err != nil {
-		return archive.Candidate{}, nil, err
 	}
 	c, err := readArchiveCandidateFor(ctx, tx, app, "", true)
 	if err != nil {
@@ -75,17 +73,26 @@ func sqliteArchiveFenceAllowed(ctx context.Context, q dataQuerier, f data.Quiesc
 }
 
 func readRemovalRef(ctx context.Context, q dataQuerier, database data.DatabaseID, now time.Time) (archive.PreparedRef, bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT p.id FROM data_sqlite_preparations p JOIN data_fences f ON f.id=p.fence_id WHERE p.database_id=? AND f.state='held' AND NOT EXISTS(SELECT 1 FROM data_sqlite_point_consumers c WHERE c.preparation_id=p.id) ORDER BY p.id`, database)
+	var fenceID sql.NullString
+	if err := q.QueryRowContext(ctx, "SELECT fence_id FROM databases WHERE id=?", database).Scan(&fenceID); err != nil {
+		return archive.PreparedRef{}, false, err
+	}
+	if !fenceID.Valid || fenceID.String == "" {
+		return archive.PreparedRef{}, false, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT id FROM plans
+		WHERE kind=? AND database_id=? AND json_extract(CAST(canonical AS TEXT),'$.intent.fence.id')=? AND json_extract(CAST(canonical AS TEXT),'$.consumer') IS NULL
+		ORDER BY id`, sqlitePrepPlanKind, database, fenceID.String)
 	if err != nil {
 		return archive.PreparedRef{}, false, err
 	}
 	var ids []string
 	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
+		var key string
+		if err = rows.Scan(&key); err != nil {
 			return archive.PreparedRef{}, false, errors.Join(err, rows.Close())
 		}
-		ids = append(ids, id)
+		ids = append(ids, strings.TrimPrefix(key, sqlitePrepPlanKind+":"))
 	}
 	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 		return archive.PreparedRef{}, false, err
@@ -126,8 +133,8 @@ func checkRemovalPreparedHistory(ctx context.Context, q dataQuerier, p sqlitePre
 		return errors.Join(ErrConflict, err)
 	}
 	var raw []byte
-	if err = q.QueryRowContext(ctx, "SELECT canonical FROM operation_outcomes WHERE operation_id=?", op.ID).Scan(&raw); err != nil {
-		return err
+	if err = q.QueryRowContext(ctx, "SELECT outcome FROM operations WHERE id=?", op.ID).Scan(&raw); err != nil || len(raw) == 0 {
+		return errors.Join(&IntegrityError{}, err)
 	}
 	outcome, err := ops.DecodeTaskOutcome(op, raw)
 	if err != nil {
@@ -139,8 +146,8 @@ func checkRemovalPreparedHistory(ctx context.Context, q dataQuerier, p sqlitePre
 	}
 	encoded, err := json.Marshal(p.point.Source.Point)
 	var source []byte
-	readErr := q.QueryRowContext(ctx, "SELECT canonical FROM data_restore_points WHERE id=? AND binding_id=? AND epoch_id=?", p.point.Source.Point.ID, p.intent.Scope.BindingID, p.intent.Scope.EpochID).Scan(&source)
-	if err != nil || readErr != nil || string(source) != string(encoded) {
+	readErr := q.QueryRowContext(ctx, "SELECT source FROM backup_points WHERE id=? AND binding_id=? AND epoch_id=? AND origin_id IS NULL", p.point.Source.Point.ID, p.intent.Scope.BindingID, p.intent.Scope.EpochID).Scan(&source)
+	if err != nil || readErr != nil || !bytes.Equal(source, encoded) {
 		return &IntegrityError{}
 	}
 	return nil
@@ -184,18 +191,6 @@ func matchingRemovalDefinitions(d archive.SQLiteDatabase, scope sqliteprep.Scope
 	}
 	if scope.Schema.Marker == data.EmptyMarker && (len(d.Definitions) == 0 || scope.EmptyAllocation != nil && !d.Written) {
 		return d.Definitions
-	}
-	return nil
-}
-
-func guardRemovalEngines(ctx context.Context, q dataQuerier, app string) error {
-	var count int
-	err := q.QueryRowContext(ctx, `SELECT count(*) FROM data_engine_kinds k JOIN data_databases d ON d.id=k.database_id JOIN data_active_incarnations a ON a.incarnation_id=d.incarnation_id WHERE a.app=? AND k.engine!='sqlite'`, app).Scan(&count)
-	if err != nil {
-		return err
-	}
-	if count != 0 {
-		return result.New(result.PersistentArchiveRequired, nil)
 	}
 	return nil
 }

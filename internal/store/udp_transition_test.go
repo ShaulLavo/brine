@@ -84,6 +84,14 @@ func requireUDPState(t testing.TB, s *Store, op Operation, p plan.Plan, want str
 		t.Fatalf("UDP state %s, want %s: %v", got, want, err)
 	}
 }
+func advanceUDPOpToCommitting(t testing.TB, s *Store, id OpID) {
+	t.Helper()
+	for _, pair := range [][2]ops.State{{ops.Queued, ops.Preflight}, {ops.Preflight, ops.Preparing}, {ops.Preparing, ops.Committing}} {
+		if err := s.TransitionOperation(t.Context(), id, pair[0], pair[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 func TestUDPPreparationCommitMoveRevertAndRelease(t *testing.T) {
 	s := openTest(t)
 	in := udpStoreInput(t)
@@ -99,10 +107,14 @@ func TestUDPPreparationCommitMoveRevertAndRelease(t *testing.T) {
 		}
 	}
 	requireUDPState(t, s, op, p, "prepared")
+	advanceUDPOpToCommitting(t, s, op.ID)
 	for range 2 {
 		if err := s.CommitRelease(t.Context(), p.App, r); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := s.TransitionOperation(t.Context(), op.ID, ops.Committing, ops.Succeeded); err != nil {
+		t.Fatal(err)
 	}
 	requireUDPState(t, s, op, p, "committed")
 	in = udpCommittedInput(t, s, in, r)
@@ -127,8 +139,12 @@ func TestUDPPreparationCommitMoveRevertAndRelease(t *testing.T) {
 	if err := s.PrepareUDP(t.Context(), move.ID, next); err != nil {
 		t.Fatal(err)
 	}
+	advanceUDPOpToCommitting(t, s, move.ID)
 	r = udpStoredRelease(t, move, next, in.Desired)
 	if err := s.CommitRelease(t.Context(), next.App, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(t.Context(), move.ID, ops.Committing, ops.Succeeded); err != nil {
 		t.Fatal(err)
 	}
 	requireUDPState(t, s, move, next, "committed")
@@ -141,8 +157,12 @@ func TestUDPPreparationCommitMoveRevertAndRelease(t *testing.T) {
 	if err := s.PrepareUDP(t.Context(), release.ID, p); err != nil {
 		t.Fatal(err)
 	}
+	advanceUDPOpToCommitting(t, s, release.ID)
 	r = udpStoredRelease(t, release, p, in.Desired)
 	if err := s.CommitRelease(t.Context(), p.App, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(t.Context(), release.ID, ops.Committing, ops.Succeeded); err != nil {
 		t.Fatal(err)
 	}
 	requireUDPState(t, s, release, p, "committed")
@@ -225,6 +245,7 @@ func TestUDPResolutionSettlesOnlyItsSourceFamily(t *testing.T) {
 	if err := s.PrepareUDP(t.Context(), successor.ID, p); err != nil {
 		t.Fatal(err)
 	}
+	advanceUDPOpToCommitting(t, s, successor.ID)
 	r := udpStoredRelease(t, successor, p, in.Desired)
 	if err := s.CommitRelease(t.Context(), p.App, r); err != nil {
 		t.Fatal(err)
@@ -242,8 +263,12 @@ func TestUDPRemovalSettlementIsAtomic(t *testing.T) {
 	if err := s.PrepareUDP(t.Context(), op.ID, p); err != nil {
 		t.Fatal(err)
 	}
+	advanceUDPOpToCommitting(t, s, op.ID)
 	r := udpStoredRelease(t, op, p, in.Desired)
 	if err := s.CommitRelease(t.Context(), p.App, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(t.Context(), op.ID, ops.Committing, ops.Succeeded); err != nil {
 		t.Fatal(err)
 	}
 	in = udpCommittedInput(t, s, in, r)
@@ -258,6 +283,7 @@ func TestUDPRemovalSettlementIsAtomic(t *testing.T) {
 	if err := s.PrepareUDP(t.Context(), op.ID, p); err != nil {
 		t.Fatal(err)
 	}
+	advanceUDPOpToCommitting(t, s, op.ID)
 	if err := s.RetireApp(t.Context(), op.ID, p.App, "wrong release"); err == nil {
 		t.Fatal("wrong release retired")
 	}

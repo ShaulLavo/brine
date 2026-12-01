@@ -4,6 +4,7 @@ package store
 
 import (
 	"bytes"
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
@@ -104,7 +105,7 @@ func checkRemovalRecoveryNegative(t *testing.T, name string) {
 	if err := r.fx.s.RecordSQLiteRemovalRecovery(t.Context(), task, o, evidence, r.guard); err == nil {
 		t.Fatal("crossed recovery admitted", name)
 	}
-	if n := r.fx.count("SELECT count(*) FROM data_sqlite_archive_recovery"); n != 0 {
+	if n := r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.recovery') IS NOT NULL", archiveStateKind); n != 0 {
 		t.Fatal("partial recovery evidence committed", n)
 	}
 }
@@ -120,7 +121,7 @@ func TestSQLiteRemovalRecoveryLateTerminalClockRefuses(t *testing.T) {
 	r.fx.s.removalClock = func() time.Time { return at }
 	old := removalReadyToFinish(t, r, o)
 	_, _, err := r.fx.s.FinishRemoval(t.Context(), r.task.ID, o, old, archive.Disposition{ArchiveID: r.plan.ArchiveID, Sequence: old.Sequence + 1, Stage: archive.Retired}, r.guard)
-	if err == nil || r.fx.count("SELECT count(*) FROM data_sqlite_archive_completions") != 0 {
+	if err == nil || r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.completion') IS NOT NULL", archiveStateKind) != 0 {
 		t.Fatal("late terminal completion used stale recovery evidence", err)
 	}
 }
@@ -157,6 +158,17 @@ func TestSQLiteRemovalRecoveryProtectedPolicyRetentionRefresh(t *testing.T) {
 	}
 }
 
+func overwriteArchiveState(t *testing.T, s *Store, state archiveStateRecord) {
+	t.Helper()
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(t.Context(), "UPDATE plans SET canonical=?,content_hash=? WHERE id=? AND kind=?", raw, digest(raw), archiveStateKey(state.ArchiveID), archiveStateKind); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSQLiteRemovalRecoveryReadbackRejectsCorruptProtectedProof(t *testing.T) {
 	r := newRemovalFixture(t, false)
 	o := r.preparedArchive(r.claim())
@@ -165,10 +177,12 @@ func TestSQLiteRemovalRecoveryReadbackRejectsCorruptProtectedProof(t *testing.T)
 		t.Fatal(err)
 	}
 	r.retire(o)
-	execRemovalFixture(t, r.fx.s, "DROP TRIGGER data_sqlite_archive_recovery_no_update")
-	if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE data_sqlite_archive_recovery SET canonical=json_set(canonical,'$.evidence[0].verification.schema.marker','crossed')"); err != nil {
-		t.Fatal(err)
+	state, err := readArchiveStateByArchive(t.Context(), r.fx.s.db, r.plan.ArchiveID)
+	if err != nil || state.Recovery == nil || len(state.Recovery.Evidence) == 0 {
+		t.Fatal("missing recovery record", err)
 	}
+	state.Recovery.Evidence[0].Verification.Schema.Marker = "crossed"
+	overwriteArchiveState(t, r.fx.s, state)
 	if _, _, err := r.fx.s.ReadSQLiteRetireSuccess(t.Context(), r.task); err == nil {
 		t.Fatal("committed-success reader trusted corrupt restore proof")
 	}

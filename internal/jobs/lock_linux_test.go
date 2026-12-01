@@ -66,6 +66,13 @@ func TestHostLockProcessHelper(t *testing.T) {
 
 func TestRunnerLockUnavailableAfterAnotherProcess(t *testing.T) {
 	dir := t.TempDir()
+	// #nosec G302 -- Private fixture state directory requires owner traversal.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := store.OpenReadWrite(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)

@@ -5,21 +5,15 @@ package host
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"path/filepath"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/replication"
-	"github.com/ShaulLavo/brine/internal/restore"
 )
 
 // Retired maintenance checks original binding identities and both original and
@@ -59,6 +53,7 @@ func (h archiveHost) maintenanceQuiescent(ctx context.Context, p archive.Plan) e
 	}
 	return nil
 }
+
 func (h archiveHost) ArchiveMaintenanceAdmission(ctx context.Context, p archive.Plan, d archive.Disposition) (out archive.MaintenanceAdmission, err error) {
 	if !p.Valid() || d.Stage != archive.Retired || d.ArchiveID != p.ArchiveID || !d.RetainUntil.Equal(d.CommittedAt.Add(30*24*time.Hour)) {
 		return out, archive.ErrRefused
@@ -90,7 +85,6 @@ func (h archiveHost) ArchiveMaintenanceAdmission(ctx context.Context, p archive.
 	sum := sha256.Sum256(raw)
 	out.TargetHash = "sha256:" + hex.EncodeToString(sum[:])
 	out.PolicyHash = pol.Hash()
-	out.PurgeAllowed = pol.AllowsArchivePurge()
 	out.RetentionAdmitted = true
 	if out.TargetHash != p.TargetHash {
 		return out, archive.ErrRefused
@@ -102,17 +96,10 @@ func (h archiveHost) ArchiveMaintenanceAdmission(ctx context.Context, p archive.
 		}
 		out.RetentionAdmitted = out.RetentionAdmitted && admitted
 	}
-
 	if h.maintenanceQuiescent(ctx, p) != nil {
 		return out, archive.ErrRefused
 	}
 	return out, nil
-}
-func (h archiveHost) DeleteArchivedTree(ctx context.Context, p archive.Plan, reviewed archive.MaintenancePlan, index int, adopt bool) error {
-	if index < 0 || index >= len(p.Trees) || len(reviewed.Parents) != len(p.Trees) || reviewed.ArchiveID != p.ArchiveID || reviewed.ArchivePlanID != p.ID {
-		return archive.ErrRefused
-	}
-	return data.DeleteArchiveTree(ctx, p.Trees[index], p.Candidate.Incarnation, p.ArchiveID, reviewed.Parents[index], adopt)
 }
 
 func (h archiveHost) archiveCredentialScope(ctx context.Context, id, binding, epoch string) (out backupcredentials.ArchiveScope, err error) {
@@ -131,10 +118,6 @@ func (h archiveHost) archiveCredentialScope(ctx context.Context, id, binding, ep
 	if err != nil {
 		return out, err
 	}
-	cursor, err := h.service.Store.ReadArchiveDeletion(ctx, p.ArchiveID)
-	if err != nil || cursor.Sequence != 0 {
-		return out, archive.ErrRefused
-	}
 	for _, tree := range p.Trees {
 		if data.VerifyArchivedTree(tree, p.Candidate.Incarnation, p.ArchiveID) != nil {
 			return out, archive.ErrRefused
@@ -148,146 +131,6 @@ func (h archiveHost) archiveCredentialScope(ctx context.Context, id, binding, ep
 		}
 	}
 	return out, archive.ErrRefused
-}
-
-func (h archiveHost) retainedCredentials(ctx context.Context, id data.ArchiveID, binding data.ReplicaBinding, deadline time.Time) (out restore.Credentials, validUntil time.Time, err error) {
-	r, err := h.service.Store.ReadArchiveCredentialReceipt(ctx, id, binding.BindingID, binding.EpochID)
-	if errors.Is(err, sql.ErrNoRows) {
-		// The exact original credential version remains authorized until renewed;
-		// this is not an app-name/latest-version fallback or version-skew path.
-		out, err = h.originalArchiveCredentials(ctx, id, binding)
-		validUntil = deadline
-		if !out.ExpiresAt.IsZero() && out.ExpiresAt.Before(validUntil) {
-			validUntil = out.ExpiresAt
-		}
-		out.ExpiresAt = validUntil
-		return out, validUntil, err
-	}
-	if err != nil || r.Plan.Scope.CredentialRef != binding.Destination.CredentialRef || r.Plan.Scope.Destination != string(binding.Destination.Reference) || !r.Plan.Scope.RetainUntil.Equal(deadline) || r.Admit(time.Now().UTC(), 3*time.Minute) != nil {
-		return out, validUntil, archive.ErrRefused
-	}
-	files := backupcredentials.Files{Root: filepath.Join(h.stateRoot, "credentials")}
-	sealed, err := files.ArchiveReceipt(r.Plan.Scope.FileReference(), r.Plan.Version)
-	if err != nil || !reflect.DeepEqual(sealed, r) {
-		return out, validUntil, archive.ErrRefused
-	}
-	packet, err := files.Read(r.Plan.Scope.FileReference(), r.Plan.Version)
-	if err != nil {
-		return out, validUntil, archive.ErrRefused
-	}
-	defer packet.Clear()
-	out.ReceivedAt = r.ReceivedAt
-	validUntil = deadline
-	if r.Plan.ExpiresAt != nil {
-		out.ExpiresAt = *r.Plan.ExpiresAt
-		if out.ExpiresAt.Before(validUntil) {
-			validUntil = out.ExpiresAt
-		}
-	}
-	environment := packet.Environment()
-	defer clear(environment)
-	for _, entry := range environment {
-		key, value, _ := strings.Cut(entry, "=")
-		switch key {
-		case "AWS_ACCESS_KEY_ID":
-			out.AccessKey = value
-		case "AWS_SECRET_ACCESS_KEY":
-			out.SecretKey = value
-		case "AWS_SESSION_TOKEN":
-			out.SessionToken = value
-		}
-	}
-	// The restore budget must fit both issuer expiry and the immutable archive deadline.
-	out.ExpiresAt = validUntil
-	return out, validUntil, nil
-}
-func (h archiveHost) VerifyArchiveRetention(ctx context.Context, p archive.Plan, m archive.Manifest, d archive.Disposition) (out archive.RetentionProof, err error) {
-	if !m.Valid() || m.Plan.ID != p.ID {
-		return out, archive.ErrRefused
-	}
-	if _, err = h.ArchiveMaintenanceAdmission(ctx, p, d); err != nil {
-		return out, err
-	}
-	pol, err := h.service.Policy.Load(ctx)
-	if err != nil {
-		return out, archive.ErrRefused
-	}
-	validUntil := d.RetainUntil
-	for i, variant := range p.Candidate.Databases {
-		database, sqlite := variant.SQLite()
-		if !sqlite {
-			return out, archive.ErrRefused
-		}
-		coverage, sqliteCoverage := m.Coverage[i].SQLite()
-		if !sqliteCoverage {
-			return out, archive.ErrRefused
-		}
-		if database.Allocation == nil || data.VerifyArchivedAllocation(database.Binding, *database.Allocation, p.ArchiveID) != nil {
-			return out, archive.ErrRefused
-		}
-		if !database.Written {
-			if data.VerifyArchivedEmpty(database.Binding, *database.Allocation, p.ArchiveID) != nil {
-				return out, archive.ErrRefused
-			}
-			continue
-		}
-		if len(database.Epochs) != 1 || coverage.Point == nil || coverage.Receipt == nil {
-			return out, archive.ErrRefused
-		}
-		observed := data.ObserveArchivedSchema(ctx, database.Binding, *database.Allocation, p.ArchiveID, database.Definitions)
-		if !archiveDispositionSchemaMatches(observed, coverage.Observation, false) {
-			return out, archive.ErrRefused
-		}
-		binding := database.Epochs[0]
-		retention, ok := pol.BackupRetention(binding.Destination.Reference)
-		if !ok || !retention.Admits(binding.Destination, time.Now().UTC()) {
-			return out, archive.ErrRefused
-		}
-		verifiedAt, err := time.Parse(time.RFC3339Nano, retention.VerifiedAt)
-		if err != nil {
-			return out, archive.ErrRefused
-		}
-		// RetentionEvidence.Valid bounds this conversion to thirty days.
-		retentionUntil := verifiedAt.Add(time.Duration(retention.FreshnessSeconds) * time.Second) //nolint:gosec // Admits checked the bounded freshness value.
-		if retentionUntil.Before(validUntil) {
-			validUntil = retentionUntil
-		}
-		credentials, credentialsUntil, err := h.retainedCredentials(ctx, p.ArchiveID, binding, d.RetainUntil)
-		if err != nil {
-			return out, err
-		}
-		if credentialsUntil.Before(validUntil) {
-			validUntil = credentialsUntil
-		}
-		remote := restore.Binding{ID: string(binding.BindingID), Epoch: string(binding.EpochID), CredentialRef: binding.Destination.CredentialRef, Destination: restore.Destination{Endpoint: binding.Destination.Endpoint, Region: binding.Destination.Region, Bucket: binding.Destination.Bucket, Prefix: strings.TrimSuffix(binding.RemotePrefix, "/"), PathStyle: binding.Destination.PathStyle}}
-		request := requestAtPoint(restore.SQLiteRequest{OperationID: fmt.Sprintf("archive-retention-%s-%s-%d", p.ArchiveID, database.Binding.DatabaseID, time.Now().UnixNano()), Budget: 3 * time.Minute}, *coverage.Point)
-		request.Coverage = &restore.CoverageEvidence{Source: request.Source, CoveredThrough: coverage.WritersQuiescedAt}
-		for _, invariant := range database.Invariants {
-			request.Invariants = append(request.Invariants, restore.Invariant{Kind: restore.InvariantKind(invariant.Kind), Table: invariant.Table, Column: invariant.Column, Count: invariant.Count, Minimum: invariant.Minimum, Maximum: invariant.Maximum})
-		}
-		if err := ensurePrivateChild(h.stateRoot, "archive-restores"); err != nil {
-			return out, err
-		}
-		engine := h.archiveRestoreEngine(database, remote, credentials)
-		receipt, err := checkSQLiteRestore(ctx, &engine, request)
-		if err != nil || receipt.OperationID != request.OperationID || !archiveRecoveryReceiptMatches(m.Coverage[i], receipt, time.Now().UTC()) || len(database.Invariants) > 0 && receipt.InvariantCheck != "passed" {
-			return out, archive.ErrRefused
-		}
-		out.Receipts = append(out.Receipts, receipt)
-	}
-	out.ArchiveID = p.ArchiveID
-	out.VerifiedAt = time.Now().UTC()
-	out.RetainUntil = d.RetainUntil
-	out.ValidUntil = out.VerifiedAt.Add(archive.MaxEvidenceAge)
-	if validUntil.Before(out.ValidUntil) {
-		out.ValidUntil = validUntil
-	}
-	admission, err := h.ArchiveMaintenanceAdmission(ctx, p, d)
-	out.PolicyHash, out.TargetHash = admission.PolicyHash, admission.TargetHash
-	if err != nil || !archive.RetentionProofMatches(out, p, d, m, time.Now().UTC()) {
-		return archive.RetentionProof{}, archive.ErrRefused
-	}
-	return out, nil
 }
 
 var _ archive.MaintenanceHost = archiveHost{}

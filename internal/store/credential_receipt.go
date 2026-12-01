@@ -18,7 +18,7 @@ func readCredentialReceipt(ctx context.Context, q catalogQuery, binding data.Rep
 	}
 	row := q.QueryRowContext(ctx, `SELECT s.id,s.name,s.version,s.artifact FROM secrets s
 		JOIN databases d ON d.id=s.database_id AND d.app_id=s.app_id
-		WHERE d.binding_id=? AND (?=0 OR s.version=?) ORDER BY s.version DESC LIMIT 1`, binding, version, version)
+		WHERE s.kind='active_credential' AND d.binding_id=? AND (?=0 OR s.version=?) ORDER BY s.version DESC LIMIT 1`, binding, version, version)
 	record, err := scanCredentialReceipt(row)
 	if err == nil && record.BindingID != binding {
 		return CredentialRecord{}, &IntegrityError{}
@@ -31,8 +31,8 @@ func (s *Store) CredentialReceiptForReference(ctx context.Context, ref string, v
 		return CredentialRecord{}, ErrInvalid
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT id,name,version,artifact FROM secrets
-		WHERE database_id IS NOT NULL AND name=? AND version=? AND
-		  (SELECT count(*) FROM secrets WHERE database_id IS NOT NULL AND name=? AND version=?)=1`,
+		WHERE kind='active_credential' AND name=? AND version=? AND
+		  (SELECT count(*) FROM secrets WHERE kind='active_credential' AND name=? AND version=?)=1`,
 		ref, version, ref, version)
 	return scanCredentialReceipt(row)
 }

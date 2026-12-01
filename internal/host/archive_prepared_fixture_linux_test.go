@@ -275,7 +275,7 @@ func newRemovalSources(t *testing.T, two bool) ([]*sqlitePrepRig, policy.Policy)
 	pol := removalPolicy(t, desired.Databases[0].PersistentRoot, desired.BackupRetention[0])
 	desired.PolicyHash = pol.Hash()
 	r := &sqlitePrepRig{t: t, root: shortReplicaStateRoot(t), proc: t.TempDir(), home: privateRemovalDirectory(t)}
-	state, err := store.OpenReadWrite(t.Context(), r.root)
+	state, err := openInitializedStore(t, r.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,9 +435,7 @@ func commitRemovalRelease(t *testing.T, r *sqlitePrepRig, desired policy.Desired
 		t.Fatal(err)
 	}
 	release := store.Release{ID: "removal-source-release", PlanID: id, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: []target.Unit{{Name: unit.Name(), Hash: unit.Hash()}}, CaddyFile: target.CaddyFile{Name: "hello.caddy", Hash: fmt.Sprintf("sha256:%x", sha256.Sum256(raw))}}
-	if err = r.state.CommitRelease(t.Context(), "hello", release); err != nil {
-		t.Fatal(err)
-	}
+	commitHostTestRelease(t, r.state, "hello", release, "removal-source-release")
 }
 func removalReleasePlan(t *testing.T, r *sqlitePrepRig, desired policy.Desired, facts DataFacts) plan.Plan {
 	t.Helper()
@@ -474,7 +472,7 @@ func newUnclaimedEmptyRemovalHostRig(t *testing.T, two bool) *removalHostRig {
 	t.Helper()
 	_, desired, facts := persistentHostFixture(t)
 	root := shortReplicaStateRoot(t)
-	state, err := store.OpenReadWrite(t.Context(), root)
+	state, err := openInitializedStore(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}

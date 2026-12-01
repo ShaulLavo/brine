@@ -44,11 +44,10 @@ func crossedRemovalCredential(t *testing.T, field string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execRemovalFixture(t, r.fx.s, "DROP TRIGGER data_credential_records_no_update")
 	query := map[string]string{
-		"app":     "UPDATE data_credential_records SET canonical=json_set(canonical,'$.app','other') WHERE id=?",
-		"version": "UPDATE data_credential_records SET canonical=json_set(canonical,'$.version',2) WHERE id=?",
-		"id":      "UPDATE data_credential_records SET canonical=json_set(canonical,'$.id','ffffffffffffffffffffffffffffffff') WHERE id=?",
+		"app":     "UPDATE secrets SET artifact=CAST(json_set(CAST(artifact AS TEXT),'$.app','other') AS BLOB) WHERE id=?",
+		"version": "UPDATE secrets SET artifact=CAST(json_set(CAST(artifact AS TEXT),'$.version',2) AS BLOB) WHERE id=?",
+		"id":      "UPDATE secrets SET artifact=CAST(json_set(CAST(artifact AS TEXT),'$.id','ffffffffffffffffffffffffffffffff') AS BLOB) WHERE id=?",
 	}[field]
 	if _, err := r.fx.s.db.ExecContext(t.Context(), query, record.ID); err != nil {
 		t.Fatal(err)

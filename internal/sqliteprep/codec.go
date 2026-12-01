@@ -49,15 +49,8 @@ func decode[T record](raw []byte, v T) (T, error) {
 	}
 	return v, nil
 }
-func DecodeInput(raw []byte) (Input, error)   { v, err := decode(raw, &Input{}); return *v, err }
-func DecodeIntent(raw []byte) (Intent, error) { v, err := decode(raw, &Intent{}); return *v, err }
-func DecodeEvent(raw []byte) (Event, error)   { v, err := decode(raw, &Event{}); return *v, err }
-func DecodePreparedPoint(raw []byte) (PreparedPoint, error) {
-	v, err := decode(raw, &PreparedPoint{})
-	return *v, err
-}
-func DecodeReceipt(raw []byte) (Receipt, error)   { v, err := decode(raw, &Receipt{}); return *v, err }
-func DecodeConsumer(raw []byte) (Consumer, error) { v, err := decode(raw, &Consumer{}); return *v, err }
+func DecodeInput(raw []byte) (Input, error)     { v, err := decode(raw, &Input{}); return *v, err }
+func DecodeReceipt(raw []byte) (Receipt, error) { v, err := decode(raw, &Receipt{}); return *v, err }
 func DecodeAbandonStop(raw []byte) (AbandonStop, error) {
 	v, err := decode(raw, &AbandonStop{})
 	return *v, err

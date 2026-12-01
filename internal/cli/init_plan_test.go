@@ -55,7 +55,15 @@ func (r *initRegistryTransport) RoundTrip(request *http.Request) (*http.Response
 func initFixtureHash(raw []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(raw)) }
 
 func TestInitGeneratedSpecPlans(t *testing.T) {
-	state, err := store.OpenReadWrite(t.Context(), t.TempDir())
+	stateDir := t.TempDir()
+	// #nosec G302 -- Private fixture state directory requires owner traversal.
+	if err := os.Chmod(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Initialize(t.Context(), stateDir); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.OpenReadWrite(t.Context(), stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}

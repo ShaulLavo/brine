@@ -19,9 +19,7 @@ func inventoryRemoval(t *testing.T) (*Store, ops.Operation, Release) {
 	ctx := context.Background()
 	r := release(t, s, "initial-release")
 	r.Units = r.Units[:1]
-	if err := s.CommitRelease(ctx, "hello", r); err != nil {
-		t.Fatal(err)
-	}
+	r = commitTestRelease(t, s, "hello", r, "initial-release")
 	in := fixture(t)
 	var err error
 	_, in.Desired, err = s.LoadPlan(ctx, r.PlanID)
@@ -95,10 +93,7 @@ func TestInventoryAbsenceNeedsSettledRetirement(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(state, read) {
 		t.Fatal("restricted read differs", read, err)
 	}
-	r.ID = "replacement"
-	if err := s.CommitRelease(context.Background(), "hello", r); err != nil {
-		t.Fatal(err)
-	}
+	commitTestRelease(t, s, "hello", r, "replacement")
 	assertInventoryApp(t, s, target.KnownStatus, 3)
 }
 
@@ -139,12 +134,10 @@ func TestInventoryAbsenceFollowsSuccessfulResolutionDescendants(t *testing.T) {
 
 func TestInventoryDoesNotInventAbsenceFromRetainedHistory(t *testing.T) {
 	s := openTest(t)
-	r := release(t, s, "history")
-	if err := s.CommitRelease(context.Background(), "hello", r); err != nil {
-		t.Fatal(err)
-	}
+	r := commitTestRelease(t, s, "hello", release(t, s, "history"), "history")
+	_ = r
 	assertInventoryApp(t, s, target.KnownStatus, 1)
-	if _, err := s.db.Exec("DELETE FROM release_heads WHERE app='hello'"); err != nil {
+	if _, err := s.db.Exec("UPDATE apps SET current_release_id=NULL WHERE name='hello' AND retired_at IS NULL"); err != nil {
 		t.Fatal(err)
 	}
 	assertInventoryApp(t, s, target.Unknown, 1)
@@ -192,12 +185,9 @@ func TestInventoryOldRetirementCannotRetireRecreatedRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertInventoryApp(t, s, target.Absent, 2)
-	r.ID = "recreated-release"
-	if err := s.CommitRelease(ctx, "hello", r); err != nil {
-		t.Fatal(err)
-	}
+	commitTestRelease(t, s, "hello", r, "recreated-release")
 	assertInventoryApp(t, s, target.KnownStatus, 3)
-	if _, err := s.db.Exec("DELETE FROM release_heads WHERE app='hello'"); err != nil {
+	if _, err := s.db.Exec("UPDATE apps SET current_release_id=NULL WHERE name='hello' AND retired_at IS NULL"); err != nil {
 		t.Fatal(err)
 	}
 	assertInventoryReadersUnknown(t, s, 3)
