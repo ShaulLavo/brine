@@ -502,7 +502,7 @@ func TestRealSSHDControlMasterReuseAndCounts(t *testing.T) {
 	known := filepath.Join(keyDir, "pins", "fixture.known_hosts")
 	missingSock := filepath.Join(keyDir, "missing.sock")
 	// #nosec G204 -- Test executes ssh test wrapper with typed channel arguments.
-	muxOnlyCmd := exec.Command(wrapper, channelSSHArgs(known, missingSock, target, serveCommand)...)
+	muxOnlyCmd := exec.Command(wrapper, channelSSHArgs(known, missingSock, target, serveCommand, true)...)
 	muxOnlyCmd.Stdin = strings.NewReader("{}\n")
 	if runErr := muxOnlyCmd.Run(); !isTransportExit(runErr) {
 		t.Fatalf("expected exit 255 transport failure when mux socket is absent, got %v", runErr)
@@ -836,5 +836,84 @@ func TestRealSSHDResponseCapAndShellRefusal(t *testing.T) {
 	}
 	if !strings.Contains(string(cmdOut), "dispatch_invalid_request") {
 		t.Fatalf("expected forced dispatcher refusal, got: %s", cmdOut)
+	}
+}
+
+func writeOpenSSH84CompatWrapper(t *testing.T, path, sshBin, sshCfg string) {
+	t.Helper()
+	body := fmt.Sprintf(`#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    ForkAfterAuthentication=*|-oForkAfterAuthentication=*)
+      printf 'command-line: line 0: Bad configuration option: forkafterauthentication\n' >&2
+      exit 255
+      ;;
+  esac
+done
+exec %s -F %s "$@"
+`, sshBin, sshCfg)
+	// #nosec G306 -- Private executable ssh compatibility test wrapper inside temporary test directory.
+	if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRealSSHDOpenSSH84CompatFallback(t *testing.T) {
+	sshBin, _, keygenBin, username := requireOpenSSHBinaries(t)
+	keyDir := shortTestDir(t)
+	clientKey := filepath.Join(keyDir, "client_key")
+	clientPub := generateED25519Key(t, keygenBin, clientKey)
+
+	srv := startDisposableSSHD(t, true, []string{clientPub})
+	sshCfg := filepath.Join(keyDir, "ssh_config")
+	cfgBody := fmt.Sprintf("IgnoreUnknown BrineCustomUnknownOpt\nBrineCustomUnknownOpt yes\n\nHost brine-84\n  HostName 127.0.0.1\n  Port %d\n  User %s\n", srv.port, username)
+	if err := os.WriteFile(sshCfg, []byte(cfgBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	statelessWrapper := filepath.Join(keyDir, "ssh-84-stateless.sh")
+	writeOpenSSH84CompatWrapper(t, statelessWrapper, sshBin, sshCfg)
+	muxWrapper := filepath.Join(keyDir, "ssh-84-mux.sh")
+	writeOpenSSH84CompatWrapper(t, muxWrapper, sshBin, sshCfg)
+
+	target := Target{Name: "compat84", Destination: "brine-84", IdentityPath: clientKey, PinnedHostKey: srv.hostKeyPub}
+	pinsDir := filepath.Join(keyDir, "pins")
+	ping := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "compat-1", Args: json.RawMessage(`{}`)}
+
+	// 1. Stateless Client.Call and VerifyRestriction succeed against an OpenSSH 8.4p1-like binary.
+	client := Client{KnownHostsDir: pinsDir, LookPath: func(string) (string, error) { return statelessWrapper, nil }}
+	if env, err := client.Call(context.Background(), target, ping); err != nil || !env.OK {
+		t.Fatalf("stateless Call failed on OpenSSH 8.4 compat wrapper: env=%+v err=%v", env, err)
+	}
+	if env, err := client.VerifyRestriction(context.Background(), target, ping); err != nil || !env.OK {
+		t.Fatalf("stateless VerifyRestriction failed on OpenSSH 8.4 compat wrapper: env=%+v err=%v", env, err)
+	}
+
+	// 2. Uncached ControlMaster Session falls back cleanly on start and reuses one handshake.
+	sess := NewSession(SessionConfig{
+		KnownHostsDir: pinsDir,
+		SocketDir:     keyDir,
+		LookPath:      func(string) (string, error) { return muxWrapper, nil },
+	})
+	t.Cleanup(func() { _ = sess.Close() })
+	for i := range 3 {
+		req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: fmt.Sprintf("compat-mux-%d", i), Args: json.RawMessage(`{}`)}
+		if env, err := sess.Call(context.Background(), target, req); err != nil || !env.OK {
+			t.Fatalf("mux Call %d failed on OpenSSH 8.4 compat wrapper: env=%+v err=%v", i, env, err)
+		}
+	}
+	sockDir := sess.currentSocketDir()
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Session.Close failed: %v", err)
+	}
+	if _, err := os.Stat(sockDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("socket dir survived Close: %v", err)
+	}
+
+	// 2 stateless calls + 1 mux master = 3 handshakes; 2 + 3 = 5 channels.
+	handshakes, channels, subprocesses := srv.counts(t)
+	if handshakes != 3 || channels != 5 || subprocesses != 5 {
+		raw, _ := os.ReadFile(srv.logPath)
+		t.Fatalf("counts: handshakes=%d channels=%d subprocesses=%d (want 3, 5, 5)\nsshd log:\n%s", handshakes, channels, subprocesses, raw)
 	}
 }

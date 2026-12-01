@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/dispatch"
@@ -53,12 +54,13 @@ type Session struct {
 	startCtx      context.Context
 	startCancel   context.CancelFunc
 
-	mu        sync.Mutex
-	closed    bool
-	socketDir string
-	nextID    uint64
-	entries   map[masterKey]*masterEntry
-	active    map[*masterHandle]struct{}
+	mu                       sync.Mutex
+	closed                   bool
+	forkAfterAuthUnsupported bool
+	socketDir                string
+	nextID                   uint64
+	entries                  map[masterKey]*masterEntry
+	active                   map[*masterHandle]struct{}
 
 	closeOnce sync.Once
 	closeErr  error
@@ -77,13 +79,15 @@ type masterEntry struct {
 }
 
 type masterHandle struct {
-	target     Target
-	knownHosts string
-	sshPath    string
-	socketPath string
-	proc       localexec.Process
-	env        []string
-	closeOnce  sync.Once
+	target        Target
+	knownHosts    string
+	sshPath       string
+	socketPath    string
+	proc          localexec.Process
+	env           []string
+	forkAfterAuth bool
+	stopStarted   atomic.Bool
+	stopDone      chan struct{}
 }
 
 func (m *masterHandle) exited() bool {
@@ -328,17 +332,47 @@ func isControlSocketValid(dir, socketPath string) bool {
 	return validateControlSocket(dir, socketPath) == nil
 }
 
+func (s *Session) shouldIncludeForkAfterAuth(sshPath string) bool {
+	s.mu.Lock()
+	unsupported := s.forkAfterAuthUnsupported
+	s.mu.Unlock()
+	if unsupported {
+		return false
+	}
+	return SupportsForkAfterAuth(s.config.Runner, sshPath)
+}
+
+func (s *Session) markForkAfterAuthUnsupported() {
+	s.mu.Lock()
+	s.forkAfterAuthUnsupported = true
+	s.mu.Unlock()
+}
+
 func (s *Session) startMaster(ctx context.Context, t Target, knownHosts, sshPath, op string) (*masterHandle, error) {
+	includeFork := s.shouldIncludeForkAfterAuth(sshPath)
+	master, stderr, waitErr, err := s.launchMaster(ctx, t, knownHosts, sshPath, op, includeFork)
+	if err == nil {
+		return master, nil
+	}
+	if !includeFork || !isTransportExit(waitErr) || !ConfirmUnsupportedForkAfterAuth(ctx, s.config.Runner, sshPath, waitErr, stderr) {
+		return nil, err
+	}
+	s.markForkAfterAuthUnsupported()
+	master, _, _, err = s.launchMaster(ctx, t, knownHosts, sshPath, op, false)
+	return master, err
+}
+
+func (s *Session) launchMaster(ctx context.Context, t Target, knownHosts, sshPath, op string, includeFork bool) (*masterHandle, []byte, error, error) {
 	starter, err := s.starter()
 	if err != nil {
-		return nil, transportFailure(op, nil, err)
+		return nil, nil, nil, transportFailure(op, nil, err)
 	}
 	socketDir, socketPath, err := s.allocSocketPath()
 	if err != nil {
-		return nil, transportFailure(op, nil, err)
+		return nil, nil, nil, transportFailure(op, nil, err)
 	}
 	env := sshEnvironment()
-	args := masterSSHArgs(knownHosts, socketPath, t)
+	args := masterSSHArgs(knownHosts, socketPath, t, includeFork)
 	proc, err := starter.StartProcess(s.sessionCtx, localexec.Command{ //nolint:contextcheck // ControlMaster outlives a single RPC; its lifetime is bounded by Session.Close.
 		Path:        sshPath,
 		Args:        args,
@@ -347,22 +381,29 @@ func (s *Session) startMaster(ctx context.Context, t Target, knownHosts, sshPath
 		StderrTail:  true,
 	})
 	if err != nil {
-		return nil, transportFailure(op, nil, err)
+		return nil, nil, nil, transportFailure(op, nil, err)
 	}
 	master := &masterHandle{
-		target:     t,
-		knownHosts: knownHosts,
-		sshPath:    sshPath,
-		socketPath: socketPath,
-		proc:       proc,
-		env:        env,
+		target:        t,
+		knownHosts:    knownHosts,
+		sshPath:       sshPath,
+		socketPath:    socketPath,
+		proc:          proc,
+		env:           env,
+		forkAfterAuth: includeFork,
+		stopDone:      make(chan struct{}),
 	}
 	s.trackMaster(master)
 	if err := s.waitMasterReady(ctx, socketDir, master, op); err != nil {
+		stderr := master.proc.Stderr()
+		var waitErr error
+		if master.exited() {
+			waitErr = master.proc.Wait()
+		}
 		s.stopMaster(context.WithoutCancel(ctx), master)
-		return nil, err
+		return nil, stderr, waitErr, err
 	}
-	return master, nil
+	return master, nil, nil, nil
 }
 
 func (s *Session) waitMasterReady(ctx context.Context, socketDir string, master *masterHandle, op string) error {
@@ -441,7 +482,7 @@ func (s *Session) callOverMaster(ctx context.Context, entry *masterEntry, master
 		s.invalidateMaster(ctx, entry, master)
 		return result.Envelope{}, transportFailure(op, nil, err)
 	}
-	args := channelSSHArgs(master.knownHosts, master.socketPath, master.target, serveCommand)
+	args := channelSSHArgs(master.knownHosts, master.socketPath, master.target, serveCommand, master.forkAfterAuth)
 	output, runErr := s.runner().RunInput(ctx, localexec.Command{
 		Path:        master.sshPath,
 		Args:        args,
@@ -497,13 +538,16 @@ func (s *Session) stopMaster(ctx context.Context, master *masterHandle) {
 	if master == nil {
 		return
 	}
-	master.closeOnce.Do(func() {
+	if master.stopStarted.CompareAndSwap(false, true) {
+		defer close(master.stopDone)
 		defer s.untrackMaster(master)
 		s.requestMasterExit(ctx, master)
 		_ = master.proc.Kill()
 		<-master.proc.Done()
 		_ = os.Remove(master.socketPath)
-	})
+		return
+	}
+	<-master.stopDone
 }
 
 func (s *Session) requestMasterExit(ctx context.Context, master *masterHandle) {
@@ -526,7 +570,7 @@ func waitForExit(done <-chan struct{}, timeout time.Duration) {
 }
 
 func (s *Session) sendControl(ctx context.Context, master *masterHandle, verb string) error {
-	args := controlCommandArgs(master.socketPath, verb, master.target)
+	args := controlCommandArgs(master.socketPath, verb, master.target, master.forkAfterAuth)
 	_, err := s.runner().RunInput(ctx, localexec.Command{
 		Path:        master.sshPath,
 		Args:        args,
@@ -537,16 +581,16 @@ func (s *Session) sendControl(ctx context.Context, master *masterHandle, verb st
 	return err
 }
 
-func masterSSHArgs(knownHostsPath, socketPath string, t Target) []string {
+func masterSSHArgs(knownHostsPath, socketPath string, t Target, includeForkAfterAuth bool) []string {
 	args := []string{"-N", "-M", "-S", socketPath}
-	args = appendSSHOptions(args, baseSSHOptions(knownHostsPath))
+	args = appendSSHOptions(args, baseSSHOptions(knownHostsPath, includeForkAfterAuth))
 	args = appendSSHOptions(args, []string{"ControlMaster=yes", "ControlPersist=no"})
 	return append(args, "-i", t.IdentityPath, "--", t.Destination)
 }
 
-func channelSSHArgs(knownHostsPath, socketPath string, t Target, remoteCommand string) []string {
+func channelSSHArgs(knownHostsPath, socketPath string, t Target, remoteCommand string, includeForkAfterAuth bool) []string {
 	args := []string{"-T", "-S", socketPath}
-	args = appendSSHOptions(args, baseSSHOptions(knownHostsPath))
+	args = appendSSHOptions(args, baseSSHOptions(knownHostsPath, includeForkAfterAuth))
 	args = appendSSHOptions(args, []string{
 		"ControlMaster=no",
 		"ControlPersist=no",
@@ -556,17 +600,22 @@ func channelSSHArgs(knownHostsPath, socketPath string, t Target, remoteCommand s
 	return append(args, "-i", t.IdentityPath, "--", t.Destination, remoteCommand)
 }
 
-func controlCommandArgs(socketPath, verb string, t Target) []string {
+func controlCommandArgs(socketPath, verb string, t Target, includeForkAfterAuth bool) []string {
 	args := []string{"-S", socketPath, "-O", verb}
-	args = appendSSHOptions(args, []string{
+	options := []string{
 		"BatchMode=yes",
 		"ForwardAgent=no",
 		"ClearAllForwardings=yes",
-		"ForkAfterAuthentication=no",
+	}
+	if includeForkAfterAuth {
+		options = append(options, ForkAfterAuthOption)
+	}
+	options = append(options,
 		"PermitLocalCommand=no",
 		"ControlMaster=no",
 		"ControlPersist=no",
-	})
+	)
+	args = appendSSHOptions(args, options)
 	return append(args, "--", t.Destination)
 }
 

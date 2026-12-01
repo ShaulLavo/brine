@@ -43,9 +43,7 @@ func (c PermissionsClient) Call(ctx context.Context, target transport.Target, co
 		return PermissionsResponse{}, err
 	}
 	defer clear(raw)
-	args := adminArgs(admin)
-	args = args[:len(args)-2]
-	args = append(args, "-o", "BatchMode=yes", "-o", "UserKnownHostsFile="+pin, "-o", "GlobalKnownHostsFile=none", "-o", "HostKeyAlias=brine-pin", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "VerifyHostKeyDNS=no", "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no", "--", admin, permissionsHostCommand)
+	includeFork := transport.SupportsForkAfterAuth(c.Runner, "ssh")
 	var environment []string
 	if agent := os.Getenv("SSH_AUTH_SOCK"); agent != "" {
 		environment = []string{"SSH_AUTH_SOCK=" + agent}
@@ -56,7 +54,12 @@ func (c PermissionsClient) Call(ctx context.Context, target transport.Target, co
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	out, runErr := runner.RunInput(ctx, localexec.Command{Path: "ssh", Args: args, Stdin: raw, Env: environment, OutputLimit: dispatch.ResponseLimit})
+	cmd := localexec.Command{Path: "ssh", Args: permissionsSSHArgs(admin, pin, includeFork), Stdin: raw, Env: environment, OutputLimit: dispatch.ResponseLimit}
+	out, runErr := runner.RunInput(ctx, cmd)
+	if runErr != nil && includeFork && transport.ConfirmUnsupportedForkAfterAuth(ctx, c.Runner, "ssh", runErr, out.Stderr) {
+		cmd.Args = permissionsSSHArgs(admin, pin, false)
+		out, runErr = runner.RunInput(ctx, cmd)
+	}
 	response, err := decodePermissionsResponse(out.Stdout, request)
 	if err != nil {
 		return PermissionsResponse{}, err
@@ -65,6 +68,12 @@ func (c PermissionsClient) Call(ctx context.Context, target transport.Target, co
 		return PermissionsResponse{}, result.New(result.TransportFailure, errors.New("operator request outcome unknown; inspect permissions status with the same idempotency key"))
 	}
 	return response, nil
+}
+
+func permissionsSSHArgs(admin, pin string, includeForkAfterAuth bool) []string {
+	args := adminArgs(admin, includeForkAfterAuth)
+	args = args[:len(args)-2]
+	return append(args, "-o", "BatchMode=yes", "-o", "UserKnownHostsFile="+pin, "-o", "GlobalKnownHostsFile=none", "-o", "HostKeyAlias=brine-pin", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "VerifyHostKeyDNS=no", "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no", "--", admin, permissionsHostCommand)
 }
 
 func decodePermissionsResponse(raw []byte, request PermissionsRequest) (PermissionsResponse, error) {

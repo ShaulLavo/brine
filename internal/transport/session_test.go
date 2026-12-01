@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/dispatch"
@@ -28,7 +29,10 @@ func TestControlMasterConfigSafetyPrecedence(t *testing.T) {
 	dir := t.TempDir()
 	config := filepath.Join(dir, "config")
 	marker := filepath.Join(dir, "must-not-exist")
-	contents := `Host fixture_alias
+	contents := `IgnoreUnknown BrineCustomUnknownOpt
+BrineCustomUnknownOpt yes
+
+Host fixture_alias
  HostName fixture.invalid
  User runner
  Port 2222
@@ -88,31 +92,33 @@ func TestControlMasterConfigSafetyPrecedence(t *testing.T) {
 		}
 	}
 
-	checkConfig("master", masterSSHArgs(known, sock, target), []string{
+	checkConfig("master", masterSSHArgs(known, sock, target, true), []string{
 		"hostname fixture.invalid\n", "user runner\n", "port 2222\n", "proxyjump fixture-jump\n",
 		"controlmaster true\n", "controlpath " + sock + "\n", "controlpersist no\n",
-		"forkafterauthentication no\n",
+		"forkafterauthentication no\n", "ignoreunknown BrineCustomUnknownOpt\n",
 		"batchmode yes\n", "stricthostkeychecking true\n", "forwardagent no\n",
 		"clearallforwardings yes\n", "permitlocalcommand no\n", "identitiesonly yes\n",
 		"requesttty false\n", "userknownhostsfile " + known + "\n", "globalknownhostsfile none\n",
 	})
-	checkConfig("channel", channelSSHArgs(known, sock, target, serveCommand), []string{
+	checkConfig("channel", channelSSHArgs(known, sock, target, serveCommand, true), []string{
 		"hostname fixture.invalid\n", "user runner\n", "port 2222\n",
 		"controlmaster false\n", "controlpath " + sock + "\n", "controlpersist no\n",
-		"forkafterauthentication no\n", "proxycommand false\n", "proxyusefdpass no\n",
+		"forkafterauthentication no\n", "ignoreunknown BrineCustomUnknownOpt\n",
+		"proxycommand false\n", "proxyusefdpass no\n",
 		"batchmode yes\n", "stricthostkeychecking true\n", "forwardagent no\n",
 		"clearallforwardings yes\n", "permitlocalcommand no\n", "identitiesonly yes\n",
 		"requesttty false\n", "userknownhostsfile " + known + "\n", "globalknownhostsfile none\n",
 	})
-	checkConfig("control-check", controlCommandArgs(sock, "check", target), []string{
+	checkConfig("control-check", controlCommandArgs(sock, "check", target, true), []string{
 		"hostname fixture.invalid\n", "user runner\n", "port 2222\n", "proxyjump fixture-jump\n",
 		"controlmaster false\n", "controlpath " + sock + "\n", "controlpersist no\n",
-		"forkafterauthentication no\n",
+		"forkafterauthentication no\n", "ignoreunknown BrineCustomUnknownOpt\n",
 		"batchmode yes\n", "forwardagent no\n", "clearallforwardings yes\n", "permitlocalcommand no\n",
 	})
-	checkConfig("independent", independentSSHArgs(known, target, restrictProbeCmd), []string{
+	checkConfig("independent", independentSSHArgs(known, target, restrictProbeCmd, true), []string{
 		"hostname fixture.invalid\n", "user runner\n", "port 2222\n", "proxyjump fixture-jump\n",
-		"controlmaster false\n", "controlpersist no\n", "forkafterauthentication no\n",
+		"controlmaster false\n", "controlpersist no\n",
+		"forkafterauthentication no\n", "ignoreunknown BrineCustomUnknownOpt\n",
 		"batchmode yes\n", "stricthostkeychecking true\n", "forwardagent no\n",
 		"clearallforwardings yes\n", "permitlocalcommand no\n",
 	})
@@ -484,6 +490,14 @@ func TestSessionNeverRetransmitsAfterSubmissionFailure(t *testing.T) {
 }
 
 func TestSessionCloseWaitsForConcurrentlyInvalidatedMasterReap(t *testing.T) {
+	dir := shortTestDir(t)
+	synctest.Test(t, func(t *testing.T) {
+		runCloseWaitsForInvalidatedMasterReap(t, dir)
+	})
+}
+
+func runCloseWaitsForInvalidatedMasterReap(t *testing.T, dir string) {
+	t.Helper()
 	exitEntered := make(chan struct{})
 	releaseExit := make(chan struct{})
 	var exitOnce sync.Once
@@ -497,7 +511,6 @@ func TestSessionCloseWaitsForConcurrentlyInvalidatedMasterReap(t *testing.T) {
 			}
 		},
 	}
-	dir := shortTestDir(t)
 	sess := NewSession(SessionConfig{
 		KnownHostsDir: filepath.Join(dir, "pins"),
 		SocketDir:     dir,
@@ -505,14 +518,14 @@ func TestSessionCloseWaitsForConcurrentlyInvalidatedMasterReap(t *testing.T) {
 		Starter:       h,
 		LookPath:      func(string) (string, error) { return "/fixture/ssh", nil },
 	})
-	t.Cleanup(func() {
+	defer func() {
 		select {
 		case <-releaseExit:
 		default:
 			close(releaseExit)
 		}
 		_ = sess.Close()
-	})
+	}()
 
 	req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "inv-reap", Args: json.RawMessage(`{}`)}
 	target := validTarget()
@@ -536,13 +549,7 @@ func TestSessionCloseWaitsForConcurrentlyInvalidatedMasterReap(t *testing.T) {
 		sess.invalidateMaster(context.Background(), entry, master)
 	}()
 
-	select {
-	case <-exitEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for invalidateMaster to enter stopMaster")
-	}
-
-	// Confirm the entry slot is already cleared before Close runs.
+	<-exitEntered
 	entry.mu.Lock()
 	cleared := entry.master == nil
 	entry.mu.Unlock()
@@ -555,24 +562,21 @@ func TestSessionCloseWaitsForConcurrentlyInvalidatedMasterReap(t *testing.T) {
 		closeDone <- sess.Close()
 	}()
 
+	// Wait until both invalidateMaster (blocked on releaseExit) and Close
+	// (blocked on master.closeOnce.Do) are durably blocked in the bubble.
+	synctest.Wait()
 	select {
 	case closeErr := <-closeDone:
 		t.Fatalf("Close returned before invalidated master finished reaping: err=%v exited=%t", closeErr, master.exited())
-	case <-time.After(50 * time.Millisecond):
+	default:
 	}
 	if master.exited() {
 		t.Fatal("master unexpectedly exited while releaseExit is held")
 	}
 
 	close(releaseExit)
-
-	select {
-	case closeErr := <-closeDone:
-		if closeErr != nil {
-			t.Fatalf("Close failed: %v", closeErr)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close did not return after invalidated master exited")
+	if closeErr := <-closeDone; closeErr != nil {
+		t.Fatalf("Close failed: %v", closeErr)
 	}
 	if !master.exited() {
 		t.Fatal("Close returned while master.proc.Done() was still open")
@@ -581,4 +585,66 @@ func TestSessionCloseWaitsForConcurrentlyInvalidatedMasterReap(t *testing.T) {
 	if _, statErr := os.Stat(sess.currentSocketDir()); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("socket dir survived Close: %v", statErr)
 	}
+}
+
+type fakeExitCodeError int
+
+func (e fakeExitCodeError) Error() string { return "exit status" }
+func (e fakeExitCodeError) ExitCode() int { return int(e) }
+
+type forkProbeRunner struct {
+	remoteCalls int
+	probeCalls  int
+	probeAccept bool
+	response    []byte
+}
+
+func (r *forkProbeRunner) RunInput(_ context.Context, c localexec.Command) (localexec.Output, error) {
+	if slices.Contains(c.Args, "-G") {
+		r.probeCalls++
+		if r.probeAccept {
+			return localexec.Output{Stdout: []byte("forkafterauthentication no\n")}, nil
+		}
+		return localexec.Output{Stderr: []byte("command-line: line 0: Bad configuration option: forkafterauthentication\n")}, fakeExitCodeError(255)
+	}
+	r.remoteCalls++
+	if slices.Contains(c.Args, ForkAfterAuthOption) {
+		return localexec.Output{Stderr: []byte("command-line: line 0: Bad configuration option: forkafterauthentication\n")}, fakeExitCodeError(255)
+	}
+	return localexec.Output{Stdout: r.response}, nil
+}
+
+func TestClientForkAfterAuthFallbackRequiresLocalProbeProof(t *testing.T) {
+	req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "fork-proof", Args: json.RawMessage(`{}`)}
+
+	t.Run("falls back once when local probe confirms older ssh", func(t *testing.T) {
+		runner := &forkProbeRunner{probeAccept: false, response: pingBytes(t)}
+		client := Client{
+			Runner:        runner,
+			KnownHostsDir: filepath.Join(t.TempDir(), "pins"),
+			LookPath:      func(string) (string, error) { return "/fixture/ssh-8.4", nil },
+		}
+		env, err := client.Call(context.Background(), validTarget(), req)
+		if err != nil || !env.OK {
+			t.Fatalf("expected OpenSSH 8.4 fallback to succeed, got env=%+v err=%v", env, err)
+		}
+		if runner.remoteCalls != 2 || runner.probeCalls != 1 {
+			t.Fatalf("calls: remote=%d probe=%d, want 2, 1", runner.remoteCalls, runner.probeCalls)
+		}
+	})
+
+	t.Run("refuses retry when local probe accepts ForkAfterAuthentication", func(t *testing.T) {
+		runner := &forkProbeRunner{probeAccept: true, response: pingBytes(t)}
+		client := Client{
+			Runner:        runner,
+			KnownHostsDir: filepath.Join(t.TempDir(), "pins"),
+			LookPath:      func(string) (string, error) { return "/fixture/ssh-10.6", nil },
+		}
+		if _, err := client.Call(context.Background(), validTarget(), req); result.Classify(err).Code() != result.TransportFailure {
+			t.Fatalf("expected TransportFailure when local probe succeeds, got %v", err)
+		}
+		if runner.remoteCalls != 1 || runner.probeCalls != 1 {
+			t.Fatalf("spoofed remote error was retried: remote=%d probe=%d, want 1, 1", runner.remoteCalls, runner.probeCalls)
+		}
+	})
 }

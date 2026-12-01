@@ -6,6 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/localexec"
@@ -13,10 +16,21 @@ import (
 )
 
 const (
-	CallTimeout      = dispatch.RequestTimeout
-	serveCommand     = "brine host serve"
-	restrictProbeCmd = "printf brine-unrestricted-key"
+	CallTimeout         = dispatch.RequestTimeout
+	serveCommand        = "brine host serve"
+	restrictProbeCmd    = "printf brine-unrestricted-key"
+	ForkAfterAuthOption = "ForkAfterAuthentication=no"
+	sshOptionProbeLimit = 64 << 10
+	sshOptionProbeWait  = 2 * time.Second
 )
+
+type sshBinaryIdentity struct {
+	path    string
+	size    int64
+	modTime int64
+}
+
+var unsupportedForkAfterAuth sync.Map
 
 type Client struct {
 	KnownHostsDir string
@@ -51,22 +65,105 @@ func (c Client) call(ctx context.Context, t Target, request dispatch.Request, re
 	if err != nil {
 		return result.Envelope{}, err
 	}
-	args := independentSSHArgs(path, t, remoteCommand)
+	includeFork := SupportsForkAfterAuth(c.Runner, ssh)
 	runner := c.Runner
 	if runner == nil {
 		runner = localexec.ExecRunner{}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, dispatch.CallTimeout(request.Op))
 	defer cancel()
-	output, runErr := runner.RunInput(callCtx, localexec.Command{
+	cmd := localexec.Command{
 		Path:        ssh,
-		Args:        args,
+		Args:        independentSSHArgs(path, t, remoteCommand, includeFork),
 		Stdin:       input,
 		Env:         sshEnvironment(),
 		OutputLimit: dispatch.ResponseLimit,
 		StderrTail:  true,
-	})
+	}
+	output, runErr := runner.RunInput(callCtx, cmd)
+	if includeFork && isTransportExit(runErr) && ConfirmUnsupportedForkAfterAuth(callCtx, c.Runner, ssh, runErr, output.Stderr) {
+		cmd.Args = independentSSHArgs(path, t, remoteCommand, false)
+		output, runErr = runner.RunInput(callCtx, cmd)
+	}
 	return decodeTransportResult(request.Op, output, runErr, callCtx.Err())
+}
+
+// SupportsForkAfterAuth reports whether sshPath should receive
+// ForkAfterAuthentication=no on its first attempt. Disk cache entries apply
+// only to real localexec.ExecRunner invocations so test mocks stay isolated.
+func SupportsForkAfterAuth(runner localexec.InputRunner, sshPath string) bool {
+	if !isExecRunner(runner) {
+		return true
+	}
+	id, ok := statSSHBinary(sshPath)
+	if !ok {
+		return true
+	}
+	_, unsupported := unsupportedForkAfterAuth.Load(id)
+	return !unsupported
+}
+
+// ConfirmUnsupportedForkAfterAuth verifies locally (without network I/O)
+// whether an invocation failure came from an OpenSSH < 8.7 client rejecting
+// ForkAfterAuthentication=no before opening any connection.
+func ConfirmUnsupportedForkAfterAuth(ctx context.Context, runner localexec.InputRunner, sshPath string, runErr error, stderr []byte) bool {
+	if runErr == nil || ctx.Err() != nil || !mentionsUnsupportedForkAfterAuth(stderr) {
+		return false
+	}
+	realRunner := isExecRunner(runner)
+	if runner == nil {
+		runner = localexec.ExecRunner{}
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, sshOptionProbeWait)
+	defer cancel()
+	out, probeErr := runner.RunInput(probeCtx, localexec.Command{
+		Path:        sshPath,
+		Args:        []string{"-F", "/dev/null", "-o", ForkAfterAuthOption, "-G", "localhost"},
+		OutputLimit: sshOptionProbeLimit,
+		StderrTail:  true,
+	})
+	if probeErr == nil || probeCtx.Err() != nil || !mentionsUnsupportedForkAfterAuth(out.Stderr) {
+		return false
+	}
+	if realRunner {
+		if id, ok := statSSHBinary(sshPath); ok {
+			unsupportedForkAfterAuth.Store(id, true)
+		}
+	}
+	return true
+}
+
+func isExecRunner(runner localexec.InputRunner) bool {
+	if runner == nil {
+		return true
+	}
+	_, ok := runner.(localexec.ExecRunner)
+	return ok
+}
+
+func statSSHBinary(sshPath string) (sshBinaryIdentity, bool) {
+	resolved := sshPath
+	if !filepath.IsAbs(resolved) {
+		var err error
+		resolved, err = localexec.LookPath(resolved)
+		if err != nil {
+			return sshBinaryIdentity{}, false
+		}
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return sshBinaryIdentity{}, false
+	}
+	return sshBinaryIdentity{
+		path:    resolved,
+		size:    info.Size(),
+		modTime: info.ModTime().UnixNano(),
+	}, true
+}
+
+func mentionsUnsupportedForkAfterAuth(stderr []byte) bool {
+	lower := strings.ToLower(string(stderr))
+	return strings.Contains(lower, "bad configuration option") && strings.Contains(lower, "forkafterauthentication")
 }
 
 func resolveSSHPath(lookup func(string) (string, error)) (string, error) {
@@ -80,8 +177,8 @@ func resolveSSHPath(lookup func(string) (string, error)) (string, error) {
 	return ssh, nil
 }
 
-func baseSSHOptions(knownHostsPath string) []string {
-	return []string{
+func baseSSHOptions(knownHostsPath string, includeForkAfterAuth bool) []string {
+	options := []string{
 		"BatchMode=yes",
 		"StrictHostKeyChecking=yes",
 		"UserKnownHostsFile=" + knownHostsPath,
@@ -89,7 +186,11 @@ func baseSSHOptions(knownHostsPath string) []string {
 		"HostKeyAlgorithms=ssh-ed25519",
 		"ForwardAgent=no",
 		"ClearAllForwardings=yes",
-		"ForkAfterAuthentication=no",
+	}
+	if includeForkAfterAuth {
+		options = append(options, ForkAfterAuthOption)
+	}
+	return append(options,
 		"IdentitiesOnly=yes",
 		"RequestTTY=no",
 		"PermitLocalCommand=no",
@@ -101,7 +202,7 @@ func baseSSHOptions(knownHostsPath string) []string {
 		"ConnectTimeout=5",
 		"ServerAliveInterval=5",
 		"ServerAliveCountMax=1",
-	}
+	)
 }
 
 func appendSSHOptions(args []string, options []string) []string {
@@ -111,9 +212,9 @@ func appendSSHOptions(args []string, options []string) []string {
 	return args
 }
 
-func independentSSHArgs(knownHostsPath string, t Target, remoteCommand string) []string {
+func independentSSHArgs(knownHostsPath string, t Target, remoteCommand string, includeForkAfterAuth bool) []string {
 	args := []string{"-T"}
-	args = appendSSHOptions(args, baseSSHOptions(knownHostsPath))
+	args = appendSSHOptions(args, baseSSHOptions(knownHostsPath, includeForkAfterAuth))
 	args = appendSSHOptions(args, []string{"ControlMaster=no", "ControlPath=none", "ControlPersist=no"})
 	return append(args, "-i", t.IdentityPath, "--", t.Destination, remoteCommand)
 }
@@ -199,16 +300,11 @@ func (c Client) PinnedHostFile(t Target) (string, error) {
 }
 
 func publishPinFile(dir, path string, want []byte) error {
-	suffix, err := randomHex(8)
+	file, err := os.CreateTemp(dir, ".pin-*.tmp")
 	if err != nil {
 		return err
 	}
-	stage := filepath.Join(dir, ".pin-"+suffix+".tmp")
-	// #nosec G304 -- Stage path is generated inside validated KnownHostsDir.
-	file, err := os.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
+	stage := file.Name()
 	_, writeErr := file.Write(want)
 	syncErr := file.Sync()
 	closeErr := file.Close()
