@@ -13,6 +13,9 @@ import (
 func openState(context.Context, string, stateMode) (*gatedStore, error) {
 	return nil, admission.ErrUnavailable
 }
+func openPassiveState(context.Context, string) (passiveControlStore, error) {
+	return nil, admission.ErrUnavailable
+}
 func readControlInventory(context.Context, string) (target.ControlInventory, error) {
 	return target.ControlInventory{}, admission.ErrUnavailable
 }

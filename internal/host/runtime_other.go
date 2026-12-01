@@ -20,3 +20,15 @@ func NewInventory(context.Context) (*inventory.Collector, error) {
 func OpenPreview(context.Context, string) (*Runtime, error) {
 	return nil, result.New(result.DependencyMissing, nil)
 }
+
+func openReadOnlyRuntime(context.Context, string, string) (*Runtime, error) {
+	return nil, result.New(result.DependencyMissing, nil)
+}
+
+func openMetadataPlanRuntime(context.Context, string, string) (*Runtime, error) {
+	return nil, result.New(result.DependencyMissing, nil)
+}
+
+func openMetadataSubmitRuntime(context.Context, string, string) (*Runtime, error) {
+	return nil, result.New(result.DependencyMissing, nil)
+}

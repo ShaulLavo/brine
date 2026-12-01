@@ -39,7 +39,7 @@ func TestFactoryDiagnosisNeverOpensMutationRuntime(t *testing.T) {
 }
 
 func TestProductionFactoryDiagnosticState(t *testing.T) {
-	for _, kind := range []string{"missing", "old", "current", "permissions"} {
+	for _, kind := range []string{"missing", "empty", "old", "current", "permissions"} {
 		t.Run(kind, func(t *testing.T) {
 			assertProductionDiagnosticState(t, kind)
 		})
@@ -59,14 +59,21 @@ func assertProductionDiagnosticState(t *testing.T, kind string) {
 		t.Fatal(err)
 	}
 	reader := server.Diagnose.(diagnose.Reader)
-	_, err = reader.Store.AppNames(context.Background())
-	if (kind == "current") != (err == nil) {
+	wantOK := kind == "current" || kind == "empty"
+	names, err := reader.Store.AppNames(context.Background())
+	if wantOK != (err == nil) {
 		t.Fatalf("kind=%s read error=%v", kind, err)
 	}
+	if kind == "empty" && len(names) != 0 {
+		t.Fatalf("empty dir reported apps: %v", names)
+	}
 	readCollector := reader.Inventory.(*inventory.Collector)
-	_, inventoryErr := readCollector.StateInventory(context.Background())
-	if (kind == "current") != (inventoryErr == nil) {
+	controlInv, inventoryErr := readCollector.StateInventory(context.Background())
+	if wantOK != (inventoryErr == nil) {
 		t.Fatalf("kind=%s inventory read error=%v", kind, inventoryErr)
+	}
+	if kind == "empty" && len(controlInv.Apps) != 0 {
+		t.Fatalf("empty dir reported control apps: %+v", controlInv)
 	}
 	reader.Inventory, reader.Runner, reader.FS, reader.Logs, reader.MinimumFreeDiskBytes = nil, nil, nil, nil, nil
 	report, reportErr := reader.Read(context.Background(), diagnose.Request{})
@@ -149,6 +156,9 @@ func seedProductionDiagnosticState(t *testing.T, kind, dir string) {
 	}
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
+	}
+	if kind == "empty" {
+		return
 	}
 	state, err := openInitializedStore(t, dir)
 	if err != nil {

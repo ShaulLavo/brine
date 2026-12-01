@@ -65,7 +65,13 @@ type Reconciler struct {
 }
 
 func (r Reconciler) Reconcile(ctx context.Context) (Report, error) { return r.withLock(ctx, false) }
-func (r Reconciler) DryRun(ctx context.Context) (Report, error)    { return r.withLock(ctx, true) }
+func (r Reconciler) DryRun(ctx context.Context) (Report, error)    { return r.dryRun(ctx) }
+func (r Reconciler) dryRun(ctx context.Context) (Report, error) {
+	if r.Store == nil || r.Systemd == nil {
+		return Report{DryRun: true, Outcomes: []Outcome{}}, errors.New("reconcile: dependencies missing")
+	}
+	return r.reconcileUnderLocks(ctx, nil, nil, r.ExcludeID, true, false, false)
+}
 func (r Reconciler) withLock(ctx context.Context, dry bool) (report Report, err error) {
 	if r.Store == nil || r.Systemd == nil {
 		return report, errors.New("reconcile: dependencies missing")
@@ -141,7 +147,7 @@ func (r Reconciler) ReconcileUnderLock(ctx context.Context, lock ops.Lock, exclu
 
 func (r Reconciler) reconcileUnderLocks(ctx context.Context, lock, launch ops.Lock, excludeID string, dry, launchOnly, skipLaunch bool) (Report, error) {
 	report := Report{DryRun: dry, Outcomes: []Outcome{}}
-	if lock == nil || r.Store == nil || r.Systemd == nil {
+	if (!dry && lock == nil) || r.Store == nil || r.Systemd == nil {
 		return report, errors.New("reconcile: lock and dependencies required")
 	}
 	unfinished, err := r.Store.ListUnfinished(ctx)
@@ -168,7 +174,7 @@ func (r Reconciler) reconcileUnderLocks(ctx context.Context, lock, launch ops.Lo
 		if (launchOnly && !launchState) || (skipLaunch && launchState) {
 			continue
 		}
-		if launch == nil && (op.State == ops.Queued || op.State == ops.LaunchUnknown) {
+		if !dry && launch == nil && launchState {
 			report.Outcomes = append(report.Outcomes, Outcome{OperationID: op.ID, Before: op.State, After: op.State, Action: "unchanged"})
 			continue
 		}

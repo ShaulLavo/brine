@@ -199,7 +199,7 @@ func archiveDispositionFactsMatch(planned, observed archive.Plan, abandon bool) 
 // artifact, including the route, still present before a safe cleanup exit.
 func (h archiveHost) VerifyArchiveRuntime(ctx context.Context, p archive.Plan) error {
 	if p.Candidate.ReleaseID != "" {
-		if h.routes == nil || h.units == nil {
+		if h.units == nil {
 			return archive.ErrRefused
 		}
 		release, err := h.service.Store.CurrentRelease(ctx, p.Candidate.App)

@@ -44,6 +44,21 @@ func openState(ctx context.Context, dir string, mode stateMode) (*gatedStore, er
 	return openLeasedState(ctx, dir, mode, lease)
 }
 
+func openPassiveState(ctx context.Context, dir string) (passiveControlStore, error) {
+	lease, err := acquireStateLease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	empty, err := store.EmptyStateDirectory(ctx, dir)
+	if err != nil {
+		return nil, errors.Join(err, lease.Close())
+	}
+	if empty {
+		return &emptyControlStore{lease: lease}, nil
+	}
+	return openLeasedState(ctx, dir, stateReadOnly, lease)
+}
+
 func openLeasedState(ctx context.Context, dir string, mode stateMode, lease *admission.Lease) (*gatedStore, error) {
 	var state *store.Store
 	var err error

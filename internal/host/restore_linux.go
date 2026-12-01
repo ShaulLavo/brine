@@ -27,10 +27,6 @@ type restoreTests struct {
 	allowHTTP bool
 }
 
-func newRestoreTests(dir string) dispatch.RestoreTestOperations {
-	return restoreAdmission{stateDir: dir}
-}
-
 // Restore tests open only the control store read-only. No live source path is
 // passed to the engine or the fixed transaction observer.
 func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, operationID string) (restore.SQLiteReceipt, error) {

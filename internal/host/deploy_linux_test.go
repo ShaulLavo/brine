@@ -4,8 +4,10 @@ package host
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/spec"
+	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -244,7 +247,27 @@ func TestDeploymentCheckpointRejectsAnotherAppsValidRetainedPlan(t *testing.T) {
 	}
 }
 
-func TestDeploymentCheckpointHeldMutationLockReturnsConflict(t *testing.T) {
+type hookInventory struct {
+	inner dispatch.Inventory
+	hook  func(context.Context) error
+	ran   bool
+}
+
+func (i *hookInventory) Collect(ctx context.Context) (target.Snapshot, error) {
+	snap, err := i.inner.Collect(ctx)
+	if err != nil {
+		return snap, err
+	}
+	if !i.ran && i.hook != nil {
+		i.ran = true
+		if err := i.hook(ctx); err != nil {
+			return target.Snapshot{}, err
+		}
+	}
+	return snap, nil
+}
+
+func TestDeploymentReviewSucceedsWhileLocksAndSQLiteWriteTxHeld(t *testing.T) {
 	r, _, _, _ := connectedPreparationRig(t)
 	app, err := spec.Parse([]byte(r.spec))
 	if err != nil {
@@ -254,50 +277,162 @@ func TestDeploymentCheckpointHeldMutationLockReturnsConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock, err := r.service.Store.AcquireHostLock(t.Context())
+	launchLock, err := r.service.Store.AcquireLaunchLock(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if err := lock.Release(); err != nil {
-			t.Error(err)
-		}
-	}()
-	ctx, cancel := context.WithTimeout(t.Context(), 2*deploymentCheckpointLockWait)
+	defer func() { _ = launchLock.Release() }()
+	hostLock, err := r.service.Store.AcquireHostLock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hostLock.Release() }()
+
+	writerDB, err := sql.Open("sqlite", filepath.Join(r.stateRoot, "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writerDB.Close() }()
+	if _, err := writerDB.ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = writerDB.Exec("ROLLBACK") }()
+
+	ro, err := store.OpenReadOnly(t.Context(), r.stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ro.Close() }()
+	readOnlyInv := *r.inventory
+	readOnlyInv.store = ro
+	reviewService := r.service
+	reviewService.Store = ro
+	reviewService.Inventory = &readOnlyInv
+	reviewService.Data = DataFacts{StateRoot: r.stateRoot, Store: ro, ExcludedRoots: PersistentExcludedRoots(t.TempDir(), r.stateRoot)}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	_, err = r.service.DeploymentCheckpoint(ctx, app, dispatch.DeploymentCheckpointArgs{Spec: r.spec, PlanID: own.PlanID, Step: "preparation"})
-	if result.Classify(err).Code() != result.Conflict || ctx.Err() != nil {
-		t.Fatal("lock contention did not return promptly", err, ctx.Err())
+	if _, err := reviewService.DeploymentState(ctx, app); err != nil {
+		t.Fatalf("deploy_state blocked on held locks or BEGIN IMMEDIATE: %v", err)
+	}
+	if _, err := reviewService.DeploymentCheckpoint(ctx, app, dispatch.DeploymentCheckpointArgs{Spec: r.spec, PlanID: own.PlanID, Step: "preparation"}); err != nil {
+		t.Fatalf("deploy_checkpoint blocked on held locks or BEGIN IMMEDIATE: %v", err)
 	}
 }
 
-func TestDeploymentCheckpointAllowsTerminalLockHandoff(t *testing.T) {
+func TestDeploymentStateConflictsOnStoreRevisionAdvanceBetweenReads(t *testing.T) {
 	r, _, _, _ := connectedPreparationRig(t)
 	app, err := spec.Parse([]byte(r.spec))
 	if err != nil {
 		t.Fatal(err)
 	}
-	own, err := r.service.PlanDataPreparation(t.Context(), app)
+	otherApp := app
+	otherApp.Name = "other-app"
+	writerService := r.service
+	ro, err := store.OpenReadOnly(t.Context(), r.stateRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock, err := r.service.Store.AcquireHostLock(t.Context())
+	defer func() { _ = ro.Close() }()
+	readOnlyInv := *r.inventory
+	readOnlyInv.store = ro
+	reviewService := r.service
+	reviewService.Store = ro
+	reviewService.Inventory = &hookInventory{
+		inner: &readOnlyInv,
+		hook: func(ctx context.Context) error {
+			_, err := writerService.PlanDataPreparation(ctx, otherApp)
+			return err
+		},
+	}
+	_, err = reviewService.DeploymentState(t.Context(), app)
+	if result.Classify(err).Code() != result.Conflict {
+		t.Fatalf("expected conflict when store_revision advances between reads, got %v", err)
+	}
+}
+
+func TestDeploymentCheckpointConflictsWhenAcceptedDeploymentAdvances(t *testing.T) {
+	r := newDeployRig(t)
+	app, err := spec.Parse([]byte(r.spec))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if err := lock.Release(); err != nil {
-			t.Error(err)
-		}
-	}()
-	released := make(chan error, 1)
-	timer := time.AfterFunc(100*time.Millisecond, func() { released <- lock.Release() })
-	defer timer.Stop()
-	_, err = r.service.DeploymentCheckpoint(t.Context(), app, dispatch.DeploymentCheckpointArgs{Spec: r.spec, PlanID: own.PlanID, Step: "preparation"})
+	planned, err := r.service.Plan(t.Context(), app)
 	if err != nil {
-		t.Fatal("settled lock handoff refused", err)
-	}
-	if err := <-released; err != nil {
 		t.Fatal(err)
+	}
+	ro, err := store.OpenReadOnly(t.Context(), r.stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ro.Close() }()
+	readOnlyInv := *r.inventory
+	readOnlyInv.store = ro
+	reviewService := r.service
+	reviewService.Store = ro
+
+	// Case 1: an accepted deployment is created between Tx 1 and Tx 2 of deploy_checkpoint.
+	reviewService.Inventory = &hookInventory{
+		inner: &readOnlyInv,
+		hook: func(ctx context.Context) error {
+			_, _, err := r.store.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: planned.PlanID}, r.service.Requester, "advance-between-tx")
+			return err
+		},
+	}
+	_, err = reviewService.DeploymentCheckpoint(t.Context(), app, dispatch.DeploymentCheckpointArgs{Spec: r.spec, PlanID: planned.PlanID, Step: "release"})
+	if result.Classify(err).Code() != result.Conflict {
+		t.Fatalf("expected conflict when accepted deployment advances between observations, got %v", err)
+	}
+
+	// Case 2: active operation already exists when Tx 1 runs.
+	reviewService.Inventory = &readOnlyInv
+	_, err = reviewService.DeploymentCheckpoint(t.Context(), app, dispatch.DeploymentCheckpointArgs{Spec: r.spec, PlanID: planned.PlanID, Step: "release"})
+	if result.Classify(err).Code() != result.Conflict {
+		t.Fatalf("expected conflict while accepted deployment is active, got %v", err)
+	}
+
+	// Case 3: unresolved recovery_required blocks checkpoint; resolved chain unblocks it.
+	op, err := r.store.LastOperation(t.Context(), string(app.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.SetOperationState(t.Context(), op.ID, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.SetOperationState(t.Context(), op.ID, ops.RecoveryRequired); err != nil {
+		t.Fatal(err)
+	}
+	_, err = reviewService.DeploymentCheckpoint(t.Context(), app, dispatch.DeploymentCheckpointArgs{Spec: r.spec, PlanID: planned.PlanID, Step: "release"})
+	if result.Classify(err).Code() != result.Conflict {
+		t.Fatalf("expected conflict while recovery_required is unresolved, got %v", err)
+	}
+	resolved, _, err := r.store.CreateOperation(t.Context(), ops.Intent{Kind: ops.Resolve, PlanID: planned.PlanID, RecoveryOf: op.ID}, r.service.Requester, "resolve-chain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.SetOperationState(t.Context(), resolved.ID, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.SetOperationState(t.Context(), resolved.ID, ops.Succeeded); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reviewService.DeploymentCheckpoint(t.Context(), app, dispatch.DeploymentCheckpointArgs{Spec: r.spec, PlanID: planned.PlanID, Step: "release"}); err != nil {
+		t.Fatalf("settled recovery chain should allow checkpoint review, got %v", err)
+	}
+
+	// Case 4: active global reconcile operation (app=="") blocks checkpoint.
+	reconcileOp, err := r.store.CreateReconcileOperation(t.Context(), r.service.Requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reviewService.DeploymentCheckpoint(t.Context(), app, dispatch.DeploymentCheckpointArgs{Spec: r.spec, PlanID: planned.PlanID, Step: "release"})
+	if result.Classify(err).Code() != result.Conflict {
+		t.Fatalf("expected conflict during active global reconcile, got %v", err)
+	}
+	if err := r.store.SetOperationState(t.Context(), reconcileOp.ID, ops.Failed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reviewService.DeploymentCheckpoint(t.Context(), app, dispatch.DeploymentCheckpointArgs{Spec: r.spec, PlanID: planned.PlanID, Step: "release"}); err != nil {
+		t.Fatalf("settled global reconcile should allow checkpoint review, got %v", err)
 	}
 }

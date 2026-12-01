@@ -41,7 +41,7 @@ type recoveryRuntime struct {
 func (h archiveHost) recoveryRuntime(ctx context.Context, p archive.Plan) (out recoveryRuntime, err error) {
 	if p.Candidate.ReleaseID != "" {
 		units, ok := h.units.(archiveRecoveryUnits)
-		if !ok || h.routes == nil {
+		if !ok {
 			return out, archive.ErrRefused
 		}
 		release, err := h.service.Store.CurrentRelease(ctx, p.Candidate.App)
@@ -161,6 +161,9 @@ func (h archiveHost) ReconcileArchiveRuntime(ctx context.Context, p archive.Plan
 		return err
 	}
 	if p.Candidate.ReleaseID != "" {
+		if h.routes == nil {
+			return archive.ErrRefused
+		}
 		if r.routePresent {
 			outcome, err := h.routes.Withdraw(ctx, r.before, p.Candidate.App)
 			if err != nil || outcome.Outcome != caddy.Applied {

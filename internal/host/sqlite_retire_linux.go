@@ -99,6 +99,12 @@ func (o sqliteRetireOperations) Apply(ctx context.Context, id, key string) (jobs
 func (o sqliteRetireOperations) Operation(ctx context.Context, id string, cursor uint64) (jobs.Status, error) {
 	return o.jobs.Operation(ctx, id, cursor)
 }
+func (o sqliteRetireOperations) Reconcile(ctx context.Context) (jobs.Accepted, error) {
+	return o.jobs.Reconcile(ctx)
+}
+func (o sqliteRetireOperations) Resolve(ctx context.Context, id, key string) (jobs.Accepted, error) {
+	return o.jobs.Resolve(ctx, id, key)
+}
 
 func (o sqliteRetireOperations) submit(ctx context.Context, in store.SQLiteRetireInput, key string) (jobs.Accepted, error) {
 	id, err := o.state.SaveSQLiteRetireInput(ctx, in)

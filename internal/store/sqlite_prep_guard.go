@@ -48,7 +48,7 @@ type sqliteHoldBearer interface {
 // AcquireSQLiteMutationGuard takes the existing host mutation lock for one
 // SQLite database. A read-only or preview store cannot mint the capability.
 func (s *Store) AcquireSQLiteMutationGuard(ctx context.Context, database data.DatabaseID) (*SQLiteMutationGuard, error) {
-	if s.readOnly || s.previewHost != nil || !data.ValidID(string(database)) {
+	if s.readOnly || !data.ValidID(string(database)) {
 		return nil, ErrInvalid
 	}
 	permit, err := readReplicaPermit(ctx, s.db, database)

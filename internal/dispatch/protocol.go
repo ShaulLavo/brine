@@ -37,6 +37,27 @@ const (
 	Mutating Class = "mutating"
 )
 
+type Capability string
+
+const (
+	CapabilityPure           Capability = "pure"
+	CapabilityReadOnly       Capability = "read_only"
+	CapabilityMetadataPlan   Capability = "metadata_plan"
+	CapabilityMetadataSubmit Capability = "metadata_submit"
+	CapabilityHostMutating   Capability = "host_mutating"
+)
+
+func (c Capability) Class() Class {
+	if c == CapabilityPure || c == CapabilityReadOnly {
+		return ReadOnly
+	}
+	return Mutating
+}
+
+func (c Capability) RequiresAuthorization() bool {
+	return c.Class() != ReadOnly
+}
+
 type PingArgs struct{}
 type InventoryArgs struct{}
 type PingData struct {
@@ -50,46 +71,63 @@ type Inventory interface {
 }
 
 type operation struct {
-	class  Class
-	decode func(json.RawMessage) (any, error)
+	capability Capability
+	decode     func(json.RawMessage) (any, error)
 }
 
 var operations = map[string]operation{
-	"archive_status":           {ReadOnly, decodeArchiveMaintenanceStatus},
-	"archive_credentials_plan": {Mutating, decodeArchiveCredentialPlan},
-	"archive_credentials_set":  {Mutating, decodeArchiveCredentialSet},
-	"deploy_checkpoint":        {ReadOnly, decodeDeploymentCheckpointArgs},
-	"sqlite_backup_status":     {ReadOnly, decodeSQLiteBackupStatus},
-	"sqlite_prepare":           {Mutating, decodeSQLitePrepare},
-	"sqlite_prepare_abandon":   {Mutating, decodeSQLiteAbandon},
-	"deploy_operation":         {ReadOnly, decodeDeploymentOperationQuery},
-	"deploy_state":             {ReadOnly, decodeDeployment},
-	"data_init_plan":           {Mutating, decodeDataInitPlan},
-	"data_init_apply":          {Mutating, decodeDataInitApply},
-	"restore_test":             {ReadOnly, decodeRestoreTest},
-	"backup_credentials_plan":  {Mutating, decodeBackupCredentialPlan},
-	"backup_credentials_set":   {Mutating, decodeBackupCredentialSet},
-	"config_set":               {Mutating, decodeConfig},
-	"lifecycle":                {Mutating, decodeLifecycle},
-	"secret_set":               {Mutating, decodeSecret},
-	"reconcile":                {Mutating, decodeReconcile},
-	"resolve":                  {Mutating, decodeResolve},
-	"readiness":                {ReadOnly, decodeReadiness},
-	"diagnose":                 {ReadOnly, func(raw json.RawMessage) (any, error) { return diagnose.DecodeRequest(raw) }},
-	"status":                   {ReadOnly, decodeAppStatus},
-	"rollback":                 {Mutating, decodeRollback},
-	"logs":                     {ReadOnly, func(raw json.RawMessage) (any, error) { return logs.DecodeRequest(raw) }},
-	"ping":                     {ReadOnly, func(raw json.RawMessage) (any, error) { _, err := strictjson.Object(raw); return PingArgs{}, err }},
-	"inventory":                {ReadOnly, func(raw json.RawMessage) (any, error) { _, err := strictjson.Object(raw); return InventoryArgs{}, err }},
-	"apply":                    {Mutating, decodeApply},
-	"plan":                     {Mutating, decodePlan},
-	"data_prepare_plan":        {Mutating, decodePreparation},
-	"operation":                {ReadOnly, decodeOperation},
-	"sqlite_retire_inspect":    {ReadOnly, decodeSQLiteRetireInspect},
-	"sqlite_retire_resolve":    {Mutating, decodeSQLiteRetireResolve},
+	"ping":                     {CapabilityPure, func(raw json.RawMessage) (any, error) { _, err := strictjson.Object(raw); return PingArgs{}, err }},
+	"inventory":                {CapabilityReadOnly, func(raw json.RawMessage) (any, error) { _, err := strictjson.Object(raw); return InventoryArgs{}, err }},
+	"readiness":                {CapabilityReadOnly, decodeReadiness},
+	"status":                   {CapabilityReadOnly, decodeAppStatus},
+	"logs":                     {CapabilityReadOnly, func(raw json.RawMessage) (any, error) { return logs.DecodeRequest(raw) }},
+	"diagnose":                 {CapabilityReadOnly, func(raw json.RawMessage) (any, error) { return diagnose.DecodeRequest(raw) }},
+	"operation":                {CapabilityReadOnly, decodeOperation},
+	"deploy_operation":         {CapabilityReadOnly, decodeDeploymentOperationQuery},
+	"deploy_state":             {CapabilityReadOnly, decodeDeployment},
+	"deploy_checkpoint":        {CapabilityReadOnly, decodeDeploymentCheckpointArgs},
+	"sqlite_backup_status":     {CapabilityReadOnly, decodeSQLiteBackupStatus},
+	"archive_status":           {CapabilityReadOnly, decodeArchiveMaintenanceStatus},
+	"sqlite_retire_inspect":    {CapabilityReadOnly, decodeSQLiteRetireInspect},
+	"plan":                     {CapabilityMetadataPlan, decodePlan},
+	"config_set":               {CapabilityMetadataPlan, decodeConfig},
+	"lifecycle":                {CapabilityMetadataPlan, decodeLifecycle},
+	"rollback":                 {CapabilityMetadataPlan, decodeRollback},
+	"data_prepare_plan":        {CapabilityMetadataPlan, decodePreparation},
+	"data_init_plan":           {CapabilityMetadataPlan, decodeDataInitPlan},
+	"backup_credentials_plan":  {CapabilityMetadataPlan, decodeBackupCredentialPlan},
+	"archive_credentials_plan": {CapabilityMetadataPlan, decodeArchiveCredentialPlan},
+	"apply":                    {CapabilityMetadataSubmit, decodeApply},
+	"reconcile":                {CapabilityMetadataSubmit, decodeReconcile},
+	"resolve":                  {CapabilityMetadataSubmit, decodeResolve},
+	"restore_test":             {CapabilityMetadataSubmit, decodeRestoreTest},
+	"data_init_apply":          {CapabilityMetadataSubmit, decodeDataInitApply},
+	"sqlite_prepare":           {CapabilityMetadataSubmit, decodeSQLitePrepare},
+	"sqlite_prepare_abandon":   {CapabilityMetadataSubmit, decodeSQLiteAbandon},
+	"sqlite_retire_resolve":    {CapabilityMetadataSubmit, decodeSQLiteRetireResolve},
+	"secret_set":               {CapabilityHostMutating, decodeSecret},
+	"backup_credentials_set":   {CapabilityHostMutating, decodeBackupCredentialSet},
+	"archive_credentials_set":  {CapabilityHostMutating, decodeArchiveCredentialSet},
 }
 
-func ClassOf(op string) (Class, bool) { entry, ok := operations[op]; return entry.class, ok }
+func ClassOf(op string) (Class, bool) {
+	entry, ok := operations[op]
+	if !ok {
+		return "", false
+	}
+	return entry.capability.Class(), true
+}
+
+func ResolveCapability(ctx context.Context, op string) (Capability, bool) {
+	entry, ok := operations[op]
+	if !ok {
+		return "", false
+	}
+	if op == "reconcile" && IsReconcilePreview(ctx) {
+		return CapabilityReadOnly, true
+	}
+	return entry.capability, true
+}
 
 var requestID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
@@ -235,6 +273,10 @@ func (s *Server) Handle(ctx context.Context, stdin io.Reader) (result.Envelope, 
 	if preview, ok := args.(ReconcileArgs); ok && preview.DryRun {
 		ctx = context.WithValue(ctx, previewRequestKey{}, true)
 	}
+	capability, ok := ResolveCapability(ctx, request.Op)
+	if !ok {
+		return fail(result.New(result.DispatchOperationRefused, nil))
+	}
 	if s.Factory != nil {
 		configured, err := s.Factory(ctx, request.Op)
 		if err != nil {
@@ -244,12 +286,9 @@ func (s *Server) Handle(ctx context.Context, stdin io.Reader) (result.Envelope, 
 			s = configured
 		}
 	}
-	class := operations[request.Op].class
-	if reconcile, ok := args.(ReconcileArgs); ok && reconcile.DryRun {
-		class = ReadOnly
-	}
+	class := capability.Class()
 	if s.authorize == nil {
-		if class != ReadOnly {
+		if capability.RequiresAuthorization() {
 			return fail(result.New(result.DispatchOperationRefused, nil))
 		}
 	} else if err := s.authorize(ctx, class); err != nil {

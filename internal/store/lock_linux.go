@@ -56,27 +56,18 @@ func openPrivateFile(path string) (*os.File, error) {
 	return f, nil
 }
 func (s *Store) AcquireHostLock(ctx context.Context) (Lock, error) {
-	if s.previewHost != nil {
-		return previewLock{}, nil
-	}
 	return s.acquireLock(ctx, filepath.Join(s.dir, "mutation.lock"))
 }
 
 // TryAcquireHostLock takes the mutation lock without waiting. Contention returns
 // ops.ErrLockUnavailable so callers can release the launch fence before retrying.
 func (s *Store) TryAcquireHostLock(ctx context.Context) (Lock, error) {
-	if s.previewHost != nil {
-		return previewLock{}, nil
-	}
 	return s.lock(ctx, filepath.Join(s.dir, "mutation.lock"), false)
 }
 
 // AcquireLaunchLock fences operation creation and launch settlement independently
 // of long-running deployments. When both are needed, take launch before host.
 func (s *Store) AcquireLaunchLock(ctx context.Context) (Lock, error) {
-	if s.previewLaunch != nil {
-		return previewLock{}, nil
-	}
 	return s.acquireLock(ctx, filepath.Join(s.dir, "launch.lock"))
 }
 
