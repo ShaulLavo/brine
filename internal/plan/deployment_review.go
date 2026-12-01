@@ -22,6 +22,10 @@ func DeploymentReviewHash(in Input) (string, error) {
 		return "", err
 	}
 	in.Snapshot.PersistentData = nil
+	in = projectUDP(in)
+	if in.State.UDP != nil && len(in.State.DataIncarnations) > 0 {
+		in.State.UDP = stripUnreleasedDataIncarnations(in.State.UDP, in.State.DataIncarnations, in.State.Releases)
+	}
 	in.State.DataIncarnations = nil
 	facts, err := canonicalDecisionFacts(in)
 	if err != nil {
@@ -41,4 +45,30 @@ func DeploymentReviewHash(in Input) (string, error) {
 		return "", err
 	}
 	return hash(raw), nil
+}
+
+func stripUnreleasedDataIncarnations(udp *UDPState, dataIncarnations []DataIncarnation, releases []CurrentRelease) *UDPState {
+	released := make(map[string]bool, len(releases))
+	for _, r := range releases {
+		released[r.App] = true
+	}
+	unreleased := make(map[string]bool, len(dataIncarnations))
+	for _, d := range dataIncarnations {
+		if !released[d.App] {
+			unreleased[d.App] = true
+		}
+	}
+	if len(unreleased) == 0 {
+		return udp
+	}
+	copyState := *udp
+	filtered := make([]AppIncarnation, 0, len(udp.Incarnations))
+	for _, item := range udp.Incarnations {
+		if unreleased[item.App] {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	copyState.Incarnations = filtered
+	return &copyState
 }

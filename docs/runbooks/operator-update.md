@@ -5,17 +5,27 @@ can send Brine operations only.
 
 1. Build the Linux binary for the enrolled host's architecture, or obtain it
    from a verified release. Verify its SHA-256 and version before installing it.
-2. Inspect active operations and settle pending host effects. Wait for accepted
-   jobs before closing admission.
+2. Inspect active operations and wait for in-flight jobs before closing
+   admission.
 3. Atomically set `open` to `false` in
    `/var/lib/brine-admission/state.json`. Keep the marker root-owned with mode
    `0644`, and keep the existing `lock` file in place.
 4. Acquire an exclusive flock on `/var/lib/brine-admission/lock` to drain the
    admitted requests and workers. Hold it through the replacement.
-5. Stage the verified, root-owned executable beside `/usr/local/bin/brine`
-   and atomically replace it. Verify the installed bytes and run
+5. While holding the exclusive admission lock, inspect accepted-but-unsettled
+   operations in the control store (for example via a read-only check as the
+   enrolled `brine` runner). Because a request can accept and journal a job just
+   before step 3 whose worker then sees `open: false`, verify no newly accepted
+   job was stranded; if one exists, either reopen admission to let it settle
+   before retrying or reconcile it explicitly after confirming binary
+   compatibility.
+6. Stage the verified, root-owned executable with mode `0755` (no hard links)
+   beside `/usr/local/bin/brine` and atomically replace it. Enrollment
+   verification and untouched-host undo verify the root-owned `0755` executable
+   at `/usr/local/bin/brine` directly without editing
+   `/etc/brine/enrollment/record.json`. Verify the installed bytes and run
    `brine host init-store --check` as the enrolled `brine` runner.
-6. Confirm the enrolled SSH key still names the fixed `brine host serve`
+7. Confirm the enrolled SSH key still names the fixed `brine host serve`
    forced command. Reopen the marker and release the lock. Check a restricted
    status request from the client.
 

@@ -97,7 +97,7 @@ func TestSQLiteRetireMissingPreparationSavesNothing(t *testing.T) {
 	if err == nil || response.OK || result.Classify(err).Code() != result.RemovalPreparationRequired {
 		t.Fatal(response, err)
 	}
-	if removalRowCount(t, db, "SELECT count(*) FROM plans WHERE kind='archive_plan'") != before || removalRowCount(t, db, "SELECT count(*) FROM plans WHERE kind='archive_state'") != 0 {
+	if removalRowCount(t, db, "SELECT count(*) FROM plans WHERE kind='archive_plan'") != before || removalRowCount(t, db, "SELECT count(*) FROM operations WHERE archive_id IS NOT NULL") != 0 {
 		t.Fatal("refusal saved removal work")
 	}
 }
@@ -112,7 +112,7 @@ func TestSQLiteRetireStatusRefusesCorruptTerminalJoin(t *testing.T) {
 		t.Fatal("no original success")
 	}
 	db := removalControlDB(t, r.source.prep.root)
-	if _, err := db.ExecContext(t.Context(), "UPDATE plans SET canonical=CAST(replace(CAST(canonical AS TEXT), '\"outcome\":\"retired\"', '\"outcome\":\"abandoned\"') AS BLOB) WHERE id=? AND kind='archive_state'", "archive_state:"+string(p.Archive.ArchiveID)); err != nil {
+	if _, err := db.ExecContext(t.Context(), "UPDATE events SET payload=CAST(replace(CAST(payload AS TEXT), '\"outcome\":\"retired\"', '\"outcome\":\"abandoned\"') AS BLOB) WHERE operation_id=? AND kind='archive_completion'", accepted.OperationID); err != nil {
 		t.Fatal(err)
 	}
 	response, err := r.response(t, "operation", dispatch.OperationArgs{OperationID: accepted.OperationID})

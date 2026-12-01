@@ -88,7 +88,8 @@ func TestArchiveRuntimeUsesEnrolledRequesterWithoutAnOperatorRole(t *testing.T) 
 		args    []string
 		channel string
 	}{
-		{[]string{"host", "archive-prepare", "hello", "--plan"}, "deploy"},
+		{[]string{"host", "archive-status", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "deploy"},
+		{[]string{"host", "archive-prepare", "hello", "--plan"}, ""},
 		{[]string{"host", "reconcile"}, ""},
 		{[]string{"version"}, ""},
 	} {

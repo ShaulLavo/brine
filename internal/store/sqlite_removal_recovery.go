@@ -1,8 +1,10 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -70,17 +72,20 @@ func (s *Store) RecordSQLiteRemovalRecovery(ctx context.Context, task string, o 
 	if err = recheckRemovalOriginals(ctx, tx, p, guard); err != nil {
 		return err
 	}
-	state, err := readArchiveStateByArchive(ctx, tx, p.ArchiveID)
-	if err != nil || state.OperationID != o.ID {
+	attempt, err := readArchiveAttemptByArchive(ctx, tx, p.ArchiveID)
+	if err != nil || attempt.OperationID != o.ID {
 		return errors.Join(ErrConflict, err)
 	}
-	if state.Recovery != nil && state.Recovery.TaskOperationID == resolving.ID {
-		return ErrConflict
+	raw, err := json.Marshal(record)
+	if err != nil || len(raw) > archive.MaxManifestBytes {
+		return ErrInvalid
 	}
-	recordCopy := record
-	state.Recovery = &recordCopy
-	if err = writeArchiveState(ctx, tx, state, false); err != nil {
+	res, err := tx.ExecContext(ctx, "UPDATE operations SET archive_recovery=? WHERE id=? AND archive_recovery IS NULL", raw, resolving.ID)
+	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(ErrConflict, err)
 	}
 	if err = recheckRemovalOriginals(ctx, tx, p, guard); err != nil {
 		return err
@@ -178,23 +183,26 @@ func validateRemovalRecoveryDatabase(ctx context.Context, q dataQuerier, p archi
 
 func readSQLiteRemovalRecovery(ctx context.Context, q dataQuerier, task string) (sqliteRemovalRecovery, error) {
 	var raw []byte
-	var hash, app, key string
-	var incarnation data.AppIncarnationID
-	err := q.QueryRowContext(ctx, `SELECT id,app,COALESCE(app_id,''),canonical,content_hash
-		FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.recovery.task_operation_id')=?`,
-		archiveStateKind, task).Scan(&key, &app, &incarnation, &raw, &hash)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := q.QueryRowContext(ctx, "SELECT archive_recovery FROM operations WHERE id=?", task).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && len(raw) == 0 {
 		return sqliteRemovalRecovery{}, ErrNotFound
 	}
 	if err != nil {
 		return sqliteRemovalRecovery{}, err
 	}
-	archiveID := data.ArchiveID(strings.TrimPrefix(key, archiveStateKind+":"))
-	state, err := decodeArchiveState(raw, hash, archiveID, app, incarnation)
-	if err != nil || state.Recovery == nil || state.Recovery.TaskOperationID != task || state.Recovery.ArchiveOperationID != state.OperationID || state.Recovery.AttemptOperationID != state.TaskOperationID {
+	var rec sqliteRemovalRecovery
+	if len(raw) > archive.MaxManifestBytes || json.Unmarshal(raw, &rec) != nil {
+		return sqliteRemovalRecovery{}, &IntegrityError{}
+	}
+	canonical, err := json.Marshal(rec)
+	if err != nil || !bytes.Equal(raw, canonical) || rec.TaskOperationID != task {
+		return sqliteRemovalRecovery{}, &IntegrityError{}
+	}
+	attempt, err := readArchiveAttemptByOperation(ctx, q, rec.ArchiveOperationID)
+	if err != nil || rec.AttemptOperationID != attempt.TaskOperationID || rec.PlanID != attempt.PlanID {
 		return sqliteRemovalRecovery{}, errors.Join(&IntegrityError{}, err)
 	}
-	return *state.Recovery, nil
+	return rec, nil
 }
 
 func checkSQLiteRemovalRecoveryAtFinish(ctx context.Context, tx *sql.Tx, p archive.Plan, task ops.Operation, o archive.Operation, g *SQLiteRemovalGuard, now time.Time) error {
@@ -210,11 +218,15 @@ func checkSQLiteRemovalRecoveryAtFinish(ctx context.Context, tx *sql.Tx, p archi
 }
 
 func checkRemovalRecoveryDeadline(ctx context.Context, q dataQuerier, p archive.Plan, operation string, now time.Time) error {
-	state, err := readArchiveStateByOperation(ctx, q, operation)
-	if err != nil || len(state.Events) == 0 || state.Events[0].Sequence != 1 || state.Events[0].Stage != archive.Intent {
+	attempt, err := readArchiveAttemptByOperation(ctx, q, operation)
+	if err != nil {
 		return errors.Join(ErrConflict, err)
 	}
-	claimed, err := time.Parse(time.RFC3339Nano, state.Events[0].CreatedAt)
+	stages, err := readArchiveStages(ctx, q, attempt.TaskOperationID)
+	if err != nil || len(stages) == 0 || stages[0].Sequence != 1 || stages[0].Stage != archive.Intent {
+		return errors.Join(ErrConflict, err)
+	}
+	claimed, err := time.Parse(time.RFC3339Nano, stages[0].CreatedAt)
 	if err != nil || now.After(claimed.Add(time.Duration(p.Removal.Bounds.RecoveryWindowSeconds)*time.Second)) {
 		return ErrConflict
 	}
@@ -236,8 +248,8 @@ func checkSQLiteRemovalRecoveryHistory(ctx context.Context, q dataQuerier, p arc
 	if err != nil || task.State != ops.Succeeded || task.Kind != ops.SQLiteRetireResolve || task.RecoveryOf != r.AttemptOperationID || in.Disposition != "continue" {
 		return errors.Join(&IntegrityError{}, err)
 	}
-	state, err := readArchiveStateByOperation(ctx, q, record.ArchiveOperationID)
-	if err != nil || state.TaskOperationID != r.AttemptOperationID {
+	attempt, err := readArchiveAttemptByOperation(ctx, q, record.ArchiveOperationID)
+	if err != nil || attempt.TaskOperationID != r.AttemptOperationID {
 		return &IntegrityError{}
 	}
 	if err = checkRemovalRecoveryPolicyHistory(ctx, q, p, record.PolicyHash); err != nil {

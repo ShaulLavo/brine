@@ -136,9 +136,15 @@ func (l lazyArchiveCredentials) DeliverScoped(ctx context.Context, archiveID, bi
 	return s.DeliverScoped(ctx, archiveID, binding, epoch, id, packet)
 }
 
+func HostArchiveRequested(ctx context.Context, args []string) bool {
+	root := NewRootCommand(Dependencies{Context: ctx}) //nolint:contextcheck // Metadata-only command lookup does not execute a handler.
+	command, _, err := root.Find(args)
+	return err == nil && command != nil && archiveCommandPath(command.CommandPath())
+}
+
 func archiveCommandPath(path string) bool {
 	switch path {
-	case "brine host archive-prepare", "brine host archive-retire", "brine host archive-abandon", "brine host archive-reconcile", "brine host archive-status", "brine host archive-credentials":
+	case "brine host archive-status", "brine host archive-credentials":
 		return true
 	default:
 		return false

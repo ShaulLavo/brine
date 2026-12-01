@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -81,6 +83,30 @@ func inspectEmptyBootstrapDirectory(dir string) error {
 		}
 	}
 	return nil
+}
+
+func validateBootstrapEntries(dir string, allowSidecars bool) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !allowedBootstrapEntry(entry.Name(), allowSidecars) {
+			return ErrInvalid
+		}
+	}
+	return nil
+}
+
+func allowedBootstrapEntry(name string, allowSidecars bool) bool {
+	switch name {
+	case controlFilename, bootstrapLocks[0], bootstrapLocks[1]:
+		return true
+	case controlFilename + "-wal", controlFilename + "-shm":
+		return allowSidecars
+	default:
+		return false
+	}
 }
 
 func ensureBootstrapDatabase(ctx context.Context, dir string) error {
@@ -240,4 +266,84 @@ func openControlDB(dir string, write bool) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	return db, nil
+}
+
+func openImmutableControlDB(dir string) (*sql.DB, error) {
+	u := url.URL{Scheme: "file", Path: filepath.Join(dir, controlFilename)}
+	q := u.Query()
+	q.Set("mode", "ro")
+	q.Set("immutable", "1")
+	q.Add("_pragma", "query_only(ON)")
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	return db, nil
+}
+
+func headerUserVersion(root *os.Root) (uint32, bool) {
+	f, err := root.Open(controlFilename)
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = f.Close() }()
+	var header [100]byte
+	if _, err := io.ReadFull(f, header[:]); err != nil {
+		return 0, false
+	}
+	if string(header[:16]) != "SQLite format 3\x00" {
+		return 0, false
+	}
+	return binary.BigEndian.Uint32(header[60:64]), true
+}
+
+func classifyLiveSchemaWithoutSidecars(ctx context.Context, dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	_, walErr := root.Lstat(controlFilename + "-wal")
+	if errors.Is(walErr, os.ErrNotExist) {
+		return inspectImmutableSchema(ctx, dir)
+	}
+	if walErr != nil {
+		return walErr
+	}
+	if version, ok := headerUserVersion(root); ok && version == SchemaVersion {
+		return nil
+	}
+	return inspectSnapshotSchema(ctx, dir)
+}
+
+func inspectImmutableSchema(ctx context.Context, dir string) error {
+	db, err := openImmutableControlDB(dir)
+	if err != nil {
+		return err
+	}
+	version, err := controlCatalogVersion(ctx, db)
+	if err == nil && version != SchemaVersion {
+		err = &SchemaError{Version: version}
+	}
+	return errors.Join(err, db.Close())
+}
+
+func inspectSnapshotSchema(ctx context.Context, dir string) error {
+	snap, cleanup, err := copyControlSnapshot(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cleanup() }()
+	db, err := openControlDB(snap, false)
+	if err != nil {
+		return err
+	}
+	version, err := controlCatalogVersion(ctx, db)
+	if err == nil && version != SchemaVersion {
+		err = &SchemaError{Version: version}
+	}
+	return errors.Join(err, db.Close())
 }

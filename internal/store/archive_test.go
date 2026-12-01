@@ -165,3 +165,115 @@ func TestArchiveManifestCannotReplaceVerifiedCoverage(t *testing.T) {
 		t.Fatal("changed coverage admitted", err)
 	}
 }
+
+func explainQueryPlanDetails(t *testing.T, s *Store, query string, args ...any) string {
+	t.Helper()
+	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(query, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var details []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(details, "\n")
+}
+
+func TestArchiveLookupsUseIndexesAndPlansStayImmutable(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	p := storedArchivePlan(t, s)
+	o, err := s.ClaimArchive(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var planCount int
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM plans").Scan(&planCount); err != nil || planCount != 1 {
+		t.Fatalf("unexpected plans row count %d (expected only immutable archive_plan): %v", planCount, err)
+	}
+	cases := []struct {
+		name  string
+		query string
+		args  []any
+		want  string
+	}{
+		{
+			name:  "plan_by_archive_id",
+			query: "SELECT id,canonical,content_hash FROM plans WHERE kind=? AND archive_id=?",
+			args:  []any{archivePlanKind, p.ArchiveID},
+			want:  "plans_archive_id",
+		},
+		{
+			name:  "attempt_by_archive_id",
+			query: "SELECT id,archive_op_id FROM operations WHERE archive_id=?",
+			args:  []any{p.ArchiveID},
+			want:  "operations_archive_id",
+		},
+		{
+			name:  "attempt_by_plan_id",
+			query: "SELECT id,archive_op_id FROM operations WHERE archive_plan_id=?",
+			args:  []any{p.ID},
+			want:  "operations_archive_plan_id",
+		},
+		{
+			name:  "attempt_by_operation_id",
+			query: "SELECT id,archive_op_id FROM operations WHERE archive_op_id=?",
+			args:  []any{o.ID},
+			want:  "operations_archive_op_id",
+		},
+		{
+			name:  "claims_by_app_id",
+			query: "SELECT archive_claim FROM operations WHERE app_id=? AND archive_id IS NOT NULL ORDER BY id",
+			args:  []any{p.Candidate.Incarnation},
+			want:  "operations_app_archive",
+		},
+		{
+			name:  "events_by_operation",
+			query: "SELECT payload,created_at FROM events WHERE operation_id=? AND kind=? ORDER BY seq",
+			args:  []any{o.ID, archiveStageEvent},
+			want:  "PRIMARY KEY",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			planText := explainQueryPlanDetails(t, s, tc.query, tc.args...)
+			if strings.Contains(planText, "SCAN plans") || strings.Contains(planText, "SCAN operations") || strings.Contains(planText, "SCAN events") {
+				t.Fatalf("%s performed table scan: %s", tc.name, planText)
+			}
+			if !strings.Contains(planText, tc.want) {
+				t.Fatalf("%s did not use expected index %q: %s", tc.name, tc.want, planText)
+			}
+		})
+	}
+}
+
+func TestClaimArchiveProducesValidOperationForPollingAndListUnfinished(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	p := storedArchivePlan(t, s)
+	o, err := s.ClaimArchive(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := s.GetOperation(ctx, o.ID)
+	if err != nil || loaded.ID != o.ID {
+		t.Fatalf("GetOperation failed for claimed archive: %+v %v", loaded, err)
+	}
+	unfinished, err := s.ListUnfinished(ctx)
+	if err != nil || len(unfinished) != 1 || unfinished[0].ID != o.ID {
+		t.Fatalf("ListUnfinished failed for claimed archive: %+v %v", unfinished, err)
+	}
+	events, err := s.EventsAfter(ctx, o.ID, 0, 10)
+	if err != nil || len(events) != 0 {
+		t.Fatalf("EventsAfter failed or leaked internal archive events: %+v %v", events, err)
+	}
+}

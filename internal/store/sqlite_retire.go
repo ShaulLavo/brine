@@ -132,8 +132,8 @@ func readSQLiteRetireOriginal(ctx context.Context, q dataQuerier, p archive.Plan
 	if err != nil || op.Kind != ops.SQLiteRetire || op.State != ops.RecoveryRequired || in.PlanID != p.ID || op.App != p.Candidate.App || op.Requester != p.Requester {
 		return op, errors.Join(ErrConflict, err)
 	}
-	state, err := readArchiveStateByPlan(ctx, q, p.ID)
-	if err != nil || state.TaskOperationID != id {
+	attempt, err := readArchiveAttemptByPlan(ctx, q, p.ID)
+	if err != nil || attempt.TaskOperationID != id {
 		return op, errors.Join(ErrConflict, err)
 	}
 	return op, nil
@@ -176,8 +176,12 @@ func readSQLiteRetireSuccess(ctx context.Context, q dataQuerier, op ops.Operatio
 	if err != nil || r.OperationID != op.ID || r.PlanID != in.PlanID || op.Kind == ops.SQLiteRetireResolve && in.Disposition != map[string]string{"retired": "continue", "abandoned": "abandon"}[r.Outcome] {
 		return r, &IntegrityError{}
 	}
-	state, err := readArchiveStateByArchive(ctx, q, r.ArchiveID)
-	if err != nil || state.Completion == nil || state.Completion.AttemptOperationID != r.AttemptOperationID || state.Completion.CompletingOperationID != op.ID || state.Completion.Outcome != r.Outcome || op.Kind == ops.SQLiteRetire && state.Completion.AttemptOperationID != op.ID || op.Kind == ops.SQLiteRetireResolve && state.Completion.AttemptOperationID != op.RecoveryOf {
+	attempt, err := readArchiveAttemptByArchive(ctx, q, r.ArchiveID)
+	if err != nil {
+		return r, errors.Join(&IntegrityError{}, err)
+	}
+	comp, err := readArchiveCompletion(ctx, q, attempt.TaskOperationID)
+	if err != nil || comp == nil || comp.AttemptOperationID != r.AttemptOperationID || comp.CompletingOperationID != op.ID || comp.Outcome != r.Outcome || op.Kind == ops.SQLiteRetire && comp.AttemptOperationID != op.ID || op.Kind == ops.SQLiteRetireResolve && comp.AttemptOperationID != op.RecoveryOf {
 		return r, errors.Join(&IntegrityError{}, err)
 	}
 	p, err := loadArchivePlan(ctx, q, in.PlanID)
@@ -204,7 +208,7 @@ func (s *Store) settleSQLiteRetire(ctx context.Context, task ops.Operation, stat
 		if err != nil || !sameSQLiteRetireTask(op, task) || op.State != ops.Preflight {
 			return errors.Join(ErrConflict, err)
 		}
-		_, err = readArchiveStateByPlan(ctx, tx, in.PlanID)
+		_, err = readArchiveAttemptByPlan(ctx, tx, in.PlanID)
 		claimed := err == nil
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
@@ -278,7 +282,7 @@ func checkSQLiteRetireSettlement(ctx context.Context, q dataQuerier, op ops.Oper
 		return nil
 	}
 	var claimed int
-	err := q.QueryRowContext(ctx, "SELECT count(*) FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.task_operation_id')=?", archiveStateKind, op.ID).Scan(&claimed)
+	err := q.QueryRowContext(ctx, "SELECT count(*) FROM operations WHERE id=? AND archive_id IS NOT NULL", op.ID).Scan(&claimed)
 	if err != nil || claimed != 0 || op.Kind != ops.SQLiteRetire {
 		return errors.Join(&IntegrityError{}, err)
 	}

@@ -39,8 +39,22 @@ func UnapplyUDP(s BrineState, p Plan, family []string) (BrineState, bool, error)
 	if prepared && (claim != (u.Next != nil && u.Keep == "") || retire != (u.Retire != nil)) {
 		return s, false, errors.New("partial UDP preparation")
 	}
+	if claim && p.Kind == Create && u.Incarnation == "" {
+		out.Incarnations = withoutAppIncarnation(s.UDP.Incarnations, p.App, p.ResolvedIncarnation())
+	}
 	s.UDP = &out
 	return s, prepared, nil
+}
+
+func withoutAppIncarnation(incarnations []AppIncarnation, app, id string) []AppIncarnation {
+	filtered := make([]AppIncarnation, 0, len(incarnations))
+	for _, item := range incarnations {
+		if item.App == app && item.ID == id {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
 }
 
 // RebuildInput restores the exact baseline before this family prepared UDP.

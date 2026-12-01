@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -69,15 +70,7 @@ func (s *Store) ClaimRemoval(ctx context.Context, p archive.Plan, task string, h
 	if o.ID, err = data.NewID(); err != nil {
 		return o, err
 	}
-	state := archiveStateRecord{
-		OperationID:     o.ID,
-		PlanID:          p.ID,
-		ArchiveID:       p.ArchiveID,
-		Incarnation:     p.Candidate.Incarnation,
-		App:             p.Candidate.App,
-		TaskOperationID: op.ID,
-		Events:          []archiveEventRecord{{Sequence: o.Sequence, Stage: o.Stage, CreatedAt: now.Format(time.RFC3339Nano)}},
-	}
+	var claims []sqliteArchiveClaim
 	for _, variant := range p.Candidate.Databases {
 		database, _ := variant.SQLite()
 		f, claim, err := claimRemovalDatabase(ctx, tx, p, o, op, database, guard, now)
@@ -86,12 +79,22 @@ func (s *Store) ClaimRemoval(ctx context.Context, p archive.Plan, task string, h
 		}
 		o.Fences = append(o.Fences, f)
 		if claim != nil {
-			state.Claims = append(state.Claims, *claim)
+			claims = append(claims, *claim)
 		}
 	}
-	state.Fences = o.Fences
-	if _, err = tx.ExecContext(ctx, "UPDATE operations SET app_id=? WHERE id=? AND (app_id IS NULL OR app_id=?)", p.Candidate.Incarnation, op.ID, p.Candidate.Incarnation); err != nil {
+	claimRaw, err := json.Marshal(archiveClaimRecord{Fences: o.Fences, Claims: claims})
+	if err != nil || len(claimRaw) > 65536 {
+		return archive.Operation{}, ErrInvalid
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE operations
+		SET app_id=?,archive_id=?,archive_plan_id=?,archive_op_id=?,archive_claim=?
+		WHERE id=? AND archive_id IS NULL AND (app_id IS NULL OR app_id=?)`,
+		p.Candidate.Incarnation, p.ArchiveID, p.ID, o.ID, claimRaw, op.ID, p.Candidate.Incarnation)
+	if err != nil {
 		return archive.Operation{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return archive.Operation{}, errors.Join(ErrConflict, err)
 	}
 	if !s.removalNow().Before(p.Removal.ExpiresAt) {
 		return archive.Operation{}, ErrConflict
@@ -99,7 +102,11 @@ func (s *Store) ClaimRemoval(ctx context.Context, p archive.Plan, task string, h
 	if err = guard.Recheck(ctx); err != nil {
 		return archive.Operation{}, err
 	}
-	if err = writeArchiveState(ctx, tx, state, true); err != nil {
+	stageRaw, err := json.Marshal(archiveStagePayload{Sequence: o.Sequence, Stage: o.Stage})
+	if err != nil {
+		return archive.Operation{}, err
+	}
+	if err = appendArchiveJournalEvent(ctx, tx, op.ID, archiveStageEvent, stageRaw, now.Format(time.RFC3339Nano)); err != nil {
 		return archive.Operation{}, err
 	}
 	return o, guard.commitWrite(ctx, tx)
@@ -195,34 +202,26 @@ func readSQLiteArchiveClaim(ctx context.Context, q dataQuerier, preparation stri
 	if err != nil {
 		return sqliteArchiveClaim{}, err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT id,app,COALESCE(app_id,''),canonical,content_hash
-		FROM plans WHERE kind=? AND app_id=? ORDER BY id`, archiveStateKind, appID)
+	rows, err := q.QueryContext(ctx, `SELECT archive_claim FROM operations WHERE app_id=? AND archive_id IS NOT NULL ORDER BY id`, appID)
 	if err != nil {
 		return sqliteArchiveClaim{}, err
 	}
 	var found *sqliteArchiveClaim
 	for rows.Next() {
-		var key, app string
-		var incarnation data.AppIncarnationID
 		var raw []byte
-		var hash string
-		if err = rows.Scan(&key, &app, &incarnation, &raw, &hash); err != nil {
+		if err = rows.Scan(&raw); err != nil {
 			return sqliteArchiveClaim{}, errors.Join(err, rows.Close())
 		}
-		archiveID := data.ArchiveID(strings.TrimPrefix(key, archiveStateKind+":"))
-		state, decErr := decodeArchiveState(raw, hash, archiveID, app, incarnation)
+		claimRec, decErr := decodeArchiveClaim(raw)
 		if decErr != nil {
 			return sqliteArchiveClaim{}, errors.Join(decErr, rows.Close())
 		}
-		for _, c := range state.Claims {
-			if c.PreparationID != preparation {
-				continue
-			}
-			if found != nil {
-				return sqliteArchiveClaim{}, errors.Join(&IntegrityError{}, rows.Close())
-			}
-			copyClaim := c
-			found = &copyClaim
+		matched, dup := findPreparationClaim(claimRec.Claims, preparation)
+		if dup || matched != nil && found != nil {
+			return sqliteArchiveClaim{}, errors.Join(&IntegrityError{}, rows.Close())
+		}
+		if matched != nil {
+			found = matched
 		}
 	}
 	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -234,20 +233,35 @@ func readSQLiteArchiveClaim(ctx context.Context, q dataQuerier, preparation stri
 	return *found, nil
 }
 
+func findPreparationClaim(claims []sqliteArchiveClaim, preparation string) (*sqliteArchiveClaim, bool) {
+	var found *sqliteArchiveClaim
+	for _, c := range claims {
+		if c.PreparationID != preparation {
+			continue
+		}
+		if found != nil {
+			return nil, true
+		}
+		copyClaim := c
+		found = &copyClaim
+	}
+	return found, false
+}
+
 func checkSQLiteArchiveFenceOwner(ctx context.Context, q dataQuerier, archiveOperation string, f data.QuiescenceFence) error {
-	state, err := readArchiveStateByOperation(ctx, q, archiveOperation)
+	attempt, err := readArchiveAttemptByOperation(ctx, q, archiveOperation)
 	if err != nil {
 		return err
 	}
-	if state.TaskOperationID != "" && f.OperationID == state.TaskOperationID {
-		for _, recorded := range state.Fences {
+	if attempt.TaskOperationID != "" && f.OperationID == attempt.TaskOperationID {
+		for _, recorded := range attempt.Fences {
 			if recorded.ID == f.ID && recorded.DatabaseID == f.DatabaseID && recorded.OperationID == f.OperationID {
 				return nil
 			}
 		}
 		return ErrConflict
 	}
-	for _, claim := range state.Claims {
+	for _, claim := range attempt.Claims {
 		if claim.DatabaseID != f.DatabaseID || claim.FenceID != f.ID || claim.OriginalFenceOwner != f.OperationID {
 			continue
 		}

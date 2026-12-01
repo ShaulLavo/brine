@@ -89,7 +89,7 @@ func TestSQLiteRetireNeverWrittenNoPointUsesProtectedAttempt(t *testing.T) {
 	if len(o.Fences) != 1 || o.Fences[0].OperationID != r.task.ID && o.Fences[0].OperationID != o.ID {
 		t.Fatal("missing empty archive-owned fence")
 	}
-	if n := r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND id=? AND json_extract(CAST(canonical AS TEXT),'$.task_operation_id')=?", archiveStateKind, archiveStateKey(r.plan.ArchiveID), r.task.ID); n != 1 {
+	if n := r.fx.count("SELECT count(*) FROM operations WHERE id=? AND archive_id=? AND archive_plan_id=?", r.task.ID, r.plan.ArchiveID, r.plan.ID); n != 1 {
 		t.Fatal("no-point attempt not protected")
 	}
 	receipt := r.abandon(o)

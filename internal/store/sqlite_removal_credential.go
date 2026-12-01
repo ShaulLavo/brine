@@ -56,8 +56,8 @@ func checkRemovalCredentialClaim(ctx context.Context, tx *sql.Tx, p archive.Plan
 	if err != nil {
 		return err
 	}
-	state, err := readArchiveStateByOperation(ctx, tx, claim.ArchiveOperationID)
-	if err != nil || state.PlanID != p.ID {
+	attempt, err := readArchiveAttemptByOperation(ctx, tx, claim.ArchiveOperationID)
+	if err != nil || attempt.PlanID != p.ID {
 		return errors.Join(ErrConflict, err)
 	}
 	return nil

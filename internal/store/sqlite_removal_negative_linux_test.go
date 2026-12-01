@@ -79,7 +79,7 @@ func checkRemovalClaimNegative(t *testing.T, name string) {
 	if _, err := r.fx.s.ClaimRemoval(t.Context(), p, task, hold); err == nil {
 		t.Fatal("crossed authority admitted", name)
 	}
-	if r.fx.count("SELECT count(*) FROM plans WHERE kind=?", archiveStateKind) != 0 || r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND id=? AND json_extract(CAST(canonical AS TEXT),'$.consumer') IS NOT NULL", sqlitePrepPlanKind, sqlitePrepKey(ref.PreparationID)) != 0 {
+	if r.fx.count("SELECT count(*) FROM operations WHERE archive_id IS NOT NULL") != 0 || r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND id=? AND json_extract(CAST(canonical AS TEXT),'$.consumer') IS NOT NULL", sqlitePrepPlanKind, sqlitePrepKey(ref.PreparationID)) != 0 {
 		t.Fatal("refusal left a partial claim")
 	}
 }
@@ -150,7 +150,7 @@ func checkRemovalAbandonChange(t *testing.T, late bool) {
 	if err == nil {
 		t.Fatal("changed WAL released original fence")
 	}
-	if r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.completion') IS NOT NULL", archiveStateKind) != 0 {
+	if r.fx.count("SELECT count(*) FROM events WHERE kind=?", archiveCompletionEvent) != 0 {
 		t.Fatal("abandon partially committed")
 	}
 	ref := r.plan.Removal.Points[0]
@@ -366,19 +366,35 @@ func checkRemovalReadCorruption(t *testing.T, name string) {
 			t.Fatal(err)
 		}
 	case "claim":
-		state, err := readArchiveStateByArchive(t.Context(), r.fx.s.db, r.plan.ArchiveID)
-		if err != nil || len(state.Claims) == 0 {
+		attempt, err := readArchiveAttemptByArchive(t.Context(), r.fx.s.db, r.plan.ArchiveID)
+		if err != nil || len(attempt.Claims) == 0 {
 			t.Fatal(err)
 		}
-		state.Claims[0].OriginalFenceOwner = "other"
-		overwriteArchiveState(t, r.fx.s, state)
+		attempt.Claims[0].OriginalFenceOwner = "other"
+		raw, err := json.Marshal(archiveClaimRecord{Fences: attempt.Fences, Claims: attempt.Claims})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE operations SET archive_claim=? WHERE id=?", raw, attempt.TaskOperationID); err != nil {
+			t.Fatal(err)
+		}
 	case "completion":
-		state, err := readArchiveStateByArchive(t.Context(), r.fx.s.db, r.plan.ArchiveID)
-		if err != nil || state.Completion == nil {
+		attempt, err := readArchiveAttemptByArchive(t.Context(), r.fx.s.db, r.plan.ArchiveID)
+		if err != nil {
 			t.Fatal(err)
 		}
-		state.Completion.CompletingOperationID = r.fx.preparation(r.plan.Removal.Points[0].PreparationID).intent.Task.OperationID
-		overwriteArchiveState(t, r.fx.s, state)
+		comp, err := readArchiveCompletion(t.Context(), r.fx.s.db, attempt.TaskOperationID)
+		if err != nil || comp == nil {
+			t.Fatal(err)
+		}
+		comp.CompletingOperationID = r.fx.preparation(r.plan.Removal.Points[0].PreparationID).intent.Task.OperationID
+		raw, err := json.Marshal(*comp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.fx.s.db.ExecContext(t.Context(), "UPDATE events SET payload=? WHERE operation_id=? AND kind=?", raw, attempt.TaskOperationID, archiveCompletionEvent); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, _, err := r.fx.s.ReadSQLiteRetireSuccess(t.Context(), r.task); err == nil {
 		t.Fatal("crossed protected join trusted by success reader", name)

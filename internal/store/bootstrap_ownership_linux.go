@@ -41,12 +41,37 @@ func InspectInitializedStore(ctx context.Context, dir string) (*BootstrapProof, 
 	if err := errors.Join(err, state.Close()); err != nil {
 		return nil, err
 	}
-	for index, name := range bootstrapFiles {
-		stamp, err := readBootstrapStamp(filepath.Join(dir, name))
+	dbStamp, err := readBootstrapStamp(filepath.Join(dir, bootstrapFiles[0]))
+	if err != nil {
+		return nil, err
+	}
+	proof.Files[0] = dbStamp
+	missingLock := false
+	for index := 1; index < len(bootstrapFiles); index++ {
+		stamp, err := readBootstrapStamp(filepath.Join(dir, bootstrapFiles[index]))
+		if errors.Is(err, os.ErrNotExist) {
+			missingLock = true
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		proof.Files[index] = stamp
+	}
+	if missingLock {
+		if proof.Generation != 0 || proof.Revision != 0 {
+			return nil, os.ErrNotExist
+		}
+		if err := validateBootstrapEntries(dir, false); err != nil {
+			return nil, err
+		}
+		proof.Partial = true
+		return &proof, nil
+	}
+	if proof.Generation == 0 && proof.Revision == 0 {
+		if err := validateBootstrapEntries(dir, false); err != nil {
+			return nil, err
+		}
 	}
 	return &proof, nil
 }
@@ -67,7 +92,7 @@ func readBootstrapStamp(path string) (BootstrapFile, error) {
 }
 
 func RemoveInitializedStore(ctx context.Context, dir string, expected BootstrapProof) error {
-	if expected.Generation != 0 || expected.Revision != 0 {
+	if expected.Partial || expected.Generation != 0 || expected.Revision != 0 {
 		return ErrConflict
 	}
 	if err := readOnlyDirectory(dir); err != nil {

@@ -55,7 +55,7 @@ func TestSQLiteRemovalFinishKeepsChildLifetimeThroughCommit(t *testing.T) {
 	if err == nil {
 		t.Fatal("retirement committed after its child lifetime was released and acquired by a foreign holder")
 	}
-	if n := r.fx.count("SELECT count(*) FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.completion') IS NOT NULL", archiveStateKind); n != 0 {
+	if n := r.fx.count("SELECT count(*) FROM events WHERE kind=?", archiveCompletionEvent); n != 0 {
 		t.Fatal("refusal left terminal completion", n)
 	}
 }
@@ -112,7 +112,7 @@ func TestSQLiteRemovalClaimKeepsAllChildLifetimesThroughCommit(t *testing.T) {
 	if err == nil {
 		t.Fatal("two-point claim committed with an earlier child's actual lifetime held by a foreign owner")
 	}
-	if n := r.fx.count("SELECT count(*) FROM plans WHERE kind=?", archiveStateKind); n != 0 {
+	if n := r.fx.count("SELECT count(*) FROM operations WHERE archive_id IS NOT NULL"); n != 0 {
 		t.Fatal("refusal left partial claim", n)
 	}
 }

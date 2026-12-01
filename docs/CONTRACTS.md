@@ -1251,8 +1251,8 @@ separately. Disposition admission checks the exact executing task and action
 before effects. The final transaction records the disposition, completion,
 receipt and executing task outcome together. Retirement keeps the original
 fences held and promises retention until the actual commit time plus 30 days.
-No local data or remote object is deleted. Early purge remains a separate
-reviewed maintenance operation.
+No local data or remote object is deleted; any local cleanup after retention or
+remote object deletion belongs to the operator outside Brine.
 
 Recovery uses these exact dispatcher shapes, with aliases, duplicate keys,
 unknown fields and null required values refused:
@@ -1267,10 +1267,13 @@ and `brine archive sqlite resolve OPERATION_ID --continue|--abandon --target NAM
 JSON and JSONL each return one envelope. Resolver tasks may be observed with
 `--no-wait` and `status --operation`. Generic `brine resolve` still refuses tasks.
 Inspection reports preparation progress without requiring a manifest or a
-disposition. Before sequence 8, only safe abandonment is available. A saved
-manifest permits continuation through fresh verification of the original source,
-without preparing, uploading or claiming again. After runtime retirement or a
-rename, abandonment refuses. Safe abandonment retains and rechecks the original
+disposition. Before sequence 8, only safe abandonment is available. Continuation
+is available only after a saved manifest, completed runtime retirement, and all
+recorded trees already archived at their recorded destinations; it settles the
+final retirement record after fresh verification of the original source without
+reissuing an uncertain rename, preparation, upload, or claim. Incomplete runtime
+retirement or partial tree movement remains fenced for operator inspection.
+After runtime retirement or a rename, abandonment refuses. Safe abandonment retains and rechecks the original
 source holds at commit and does not require remote credentials. A resolver
 completes only itself; the original `recovery_required` history stays immutable.
 Lost completion replies return the protected stored receipt without replay.

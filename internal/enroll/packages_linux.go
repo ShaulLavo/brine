@@ -174,11 +174,11 @@ func (h *host) protectCaddyTree(context.Context) error {
 	}
 	return os.Chmod(p, 0755)
 }
-func (h *host) undoPreflight() error {
+func (h *host) undoPreflight(ctx context.Context) error {
 	if err := h.reconcilePendingDirectories(); err != nil {
 		return err
 	}
-	if err := h.checkUndoHome(); err != nil {
+	if err := h.checkUndoHome(ctx); err != nil {
 		return err
 	}
 	if err := verifyUndoFiles(h.r.Files, boundedRead, (diskOperatorPolicy{h}).Read); err != nil {
@@ -212,17 +212,21 @@ func (h *host) undoPreflight() error {
 	return nil
 }
 
-func (h *host) checkUndoHome() error {
-	if _, err := os.Lstat(home); errors.Is(err, os.ErrNotExist) {
+func (h *host) checkUndoHome(ctx context.Context) error {
+	return h.checkUndoHomeDir(ctx, home)
+}
+
+func (h *host) checkUndoHomeDir(ctx context.Context, homeDir string) error {
+	if _, err := os.Lstat(homeDir); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	if _, ok := h.r.Dirs[home]; !ok {
+	if _, ok := h.r.Dirs[homeDir]; !ok {
 		return nil
 	}
-	allowed := map[string]bool{home: true, home + "/.ssh": true, home + "/.config": true, home + "/.cache": true, home + "/.local": true, home + "/.local/state": true, home + "/.local/state/brine": true}
-	root, e := os.OpenRoot(home)
+	allowed := map[string]bool{homeDir: true, homeDir + "/.ssh": true, homeDir + "/.config": true, homeDir + "/.cache": true, homeDir + "/.local": true, homeDir + "/.local/state": true, homeDir + "/.local/state/brine": true}
+	root, e := os.OpenRoot(homeDir)
 	if e == nil {
 		err := h.checkRuntime(root)
 		root.Close()
@@ -232,15 +236,18 @@ func (h *host) checkUndoHome() error {
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
+	if err := h.admitUndoControlStore(ctx, homeDir, allowed); err != nil {
+		return err
+	}
 	for p := range h.runtimeHomeAllowed() {
 		allowed[p] = true
 	}
 	for p := range h.r.Files {
-		if strings.HasPrefix(p, home+"/") {
+		if strings.HasPrefix(p, homeDir+"/") {
 			allowed[p] = true
 		}
 	}
-	err := filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(homeDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -253,6 +260,25 @@ func (h *host) checkUndoHome() error {
 		return nil
 	}
 	return err
+}
+
+func (h *host) admitUndoControlStore(ctx context.Context, homeDir string, allowed map[string]bool) error {
+	if h.r.ControlStore == nil {
+		return nil
+	}
+	expected := *h.r.ControlStore
+	if expected.Partial || expected.Generation != 0 || expected.Revision != 0 {
+		return errors.New("undo refused: control store proof is not untouched")
+	}
+	actual, err := h.inspectControlStore(ctx)
+	if err != nil || actual == nil || actual.Partial || *actual != expected {
+		return errors.Join(errors.New("undo refused: control store changed after enrollment"), err)
+	}
+	stateDir := homeDir + "/.local/state/brine"
+	for _, name := range []string{"control.db", "mutation.lock", "launch.lock"} {
+		allowed[stateDir+"/"+name] = true
+	}
+	return nil
 }
 
 func (h *host) checkRecordedTransaction(ctx context.Context, f Facts) error {
@@ -285,10 +311,31 @@ func (h *host) checkRecordedTransaction(ctx context.Context, f Facts) error {
 }
 
 func verifyUndoFiles(files map[string]ownedFile, read func(string) ([]byte, error), policyRead func() ([]byte, error)) error {
+	return verifyUndoFilesWith(files, read, policyRead, verifyUndoBinary)
+}
+
+func verifyUndoBinary(old ownedFile) error {
+	if old.Existed {
+		return errors.New("undo refused: preexisting binary requires exact hash match")
+	}
+	err := verifyInstalledBinary(binaryPath, old)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func verifyUndoFilesWith(files map[string]ownedFile, read func(string) ([]byte, error), policyRead func() ([]byte, error), binaryCheck func(ownedFile) error) error {
 	for p, old := range files {
 		if p == operatorPolicyPath {
 			_, err := policyRead()
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			continue
+		}
+		if p == binaryPath && !old.Existed {
+			if err := binaryCheck(old); err != nil {
 				return err
 			}
 			continue

@@ -78,11 +78,15 @@ type host struct {
 	exec        localexec.Executor
 	source      []byte
 	identityKey []byte
+	save        func(Journal) error
 }
 
 func hash(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 func (h *host) Save(j Journal) error {
 	h.r.Journal = j
+	if h.save != nil {
+		return h.save(j)
+	}
 	data, err := json.Marshal(h.r)
 	if err != nil {
 		return err
@@ -319,7 +323,7 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 		if h.r.ID == "" {
 			return nil, errors.New("no Brine enrollment record; nothing may be removed")
 		}
-		if err = h.undoPreflight(); err != nil {
+		if err = h.undoPreflight(ctx); err != nil {
 			return nil, err
 		}
 		if err = Undo(ctx, h, &h.r.Journal, h.steps()); err != nil {
@@ -484,6 +488,16 @@ func (h *host) restoreFile(path string) error {
 			return errors.New("undo refused: restored file metadata changed")
 		}
 		return nil
+	}
+	if path == binaryPath && !old.Existed {
+		s, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if err := installedBinaryMetadata(s, os.FileMode(old.Mode)); err != nil {
+			return errors.Join(errors.New("undo refused: recorded binary ownership changed"), err)
+		}
+		return os.Remove(path)
 	}
 	if hash(data) != old.Hash {
 		return errors.New("undo refused: recorded file hash changed")
@@ -1051,7 +1065,7 @@ func (h *host) removeUser(ctx context.Context) error {
 	if err = protectedParents(home); err != nil {
 		return err
 	}
-	if err = h.checkUndoHome(); err != nil {
+	if err = h.checkUndoHome(ctx); err != nil {
 		return err
 	}
 	return os.RemoveAll(home)

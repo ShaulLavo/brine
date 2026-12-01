@@ -371,14 +371,21 @@ func verifyUDPCommit(ctx context.Context, tx *sql.Tx, op string, p plan.Plan, re
 		return nil
 	}
 	var incarnation string
-	err = tx.QueryRowContext(ctx, "SELECT id FROM apps WHERE name=? AND retired_at IS NULL AND current_release_id IS NOT NULL", p.App).Scan(&incarnation)
+	var currentRelease sql.NullString
+	err = tx.QueryRowContext(ctx, "SELECT id,current_release_id FROM apps WHERE name=? AND retired_at IS NULL", p.App).Scan(&incarnation, &currentRelease)
 	if p.Kind == plan.Create {
-		if !errors.Is(err, sql.ErrNoRows) || p.UDP.Incarnation != "" {
+		if errors.Is(err, sql.ErrNoRows) {
+			if p.UDP.Incarnation != "" {
+				return ErrConflict
+			}
+			return nil
+		}
+		if err != nil || currentRelease.Valid || incarnation != p.ResolvedIncarnation() {
 			return ErrConflict
 		}
 		return nil
 	}
-	if err != nil || incarnation != p.ResolvedIncarnation() {
+	if err != nil || !currentRelease.Valid || incarnation != p.ResolvedIncarnation() {
 		return ErrConflict
 	}
 	return nil

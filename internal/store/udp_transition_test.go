@@ -341,3 +341,74 @@ func TestUDPDirectCommitRejectsStoredIntentWithoutItsReservationPlan(t *testing.
 		t.Fatal("invalid intent changed live head", err)
 	}
 }
+
+func TestSecretSetBeforeFirstStatelessUDPDeploySharesFoundingIncarnation(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	if _, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.SecretSet, App: "hello", SecretRef: "api-token"}, "udp-test", "secret-first"); err != nil {
+		t.Fatal(err)
+	}
+	founded, err := s.ActiveDataIncarnation(ctx, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := udpStoreInput(t)
+	in.State, err = s.LoadBrineState(ctx, in.Snapshot.Identity, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.State.UDP.Incarnations) != 1 || in.State.UDP.Incarnations[0].ID != string(founded) {
+		t.Fatalf("UDP state missed secret-founded incarnation: %+v", in.State.UDP)
+	}
+	op, p := saveUDPOperation(t, s, in, "first-udp-after-secret")
+	if p.UDP == nil || p.UDP.Incarnation != string(founded) || p.ResolvedIncarnation() != string(founded) {
+		t.Fatalf("plan did not adopt secret incarnation %s: %+v", founded, p.UDP)
+	}
+	if err = s.PrepareUDP(ctx, op.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	preparedState, err := s.LoadBrineState(ctx, in.Snapshot.Identity, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unapplied, prepared, err := plan.UnapplyUDP(preparedState, p, []string{op.ID})
+	if err != nil || !prepared || len(unapplied.UDP.Incarnations) != 1 || unapplied.UDP.Incarnations[0].ID != string(founded) {
+		t.Fatalf("UnapplyUDP dropped pre-existing secret incarnation: %+v prepared=%v err=%v", unapplied.UDP, prepared, err)
+	}
+	advanceUDPOpToCommitting(t, s, op.ID)
+	r := udpStoredRelease(t, op, p, in.Desired)
+	if err = s.CommitRelease(ctx, p.App, r); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.TransitionOperation(ctx, op.ID, ops.Committing, ops.Succeeded); err != nil {
+		t.Fatal(err)
+	}
+	requireUDPState(t, s, op, p, "committed")
+}
+
+func TestUDPUnapplyFreshCreateRemovesSyntheticIncarnationOnResume(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	in := udpStoreInput(t)
+	op, p := saveUDPOperation(t, s, in, "fresh-udp-create")
+	if p.UDP.Incarnation != "" {
+		t.Fatalf("fresh create unexpectedly had incarnation %s", p.UDP.Incarnation)
+	}
+	if err := s.PrepareUDP(ctx, op.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	preparedState, err := s.LoadBrineState(ctx, in.Snapshot.Identity, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unapplied, prepared, err := plan.UnapplyUDP(preparedState, p, []string{op.ID})
+	if err != nil || !prepared || len(unapplied.UDP.Incarnations) != 0 {
+		t.Fatalf("UnapplyUDP did not strip synthetic incarnation: %+v prepared=%v err=%v", unapplied.UDP, prepared, err)
+	}
+	rebuiltIn := in
+	rebuiltIn.State = unapplied
+	rebuilt, err := plan.Build(rebuiltIn)
+	if err != nil || rebuilt.Hash != p.Hash {
+		t.Fatalf("rebuilt plan drifted after UnapplyUDP: %s vs %s err=%v", rebuilt.Hash, p.Hash, err)
+	}
+}

@@ -35,7 +35,6 @@ func ExecuteWithRuntime(deps Dependencies, args []string, lifecycle RuntimeLifec
 			deps.HostOperationRunner = lazyOperationRunner{&runtime}
 		}
 		deps.HostReconciler = lazyReconciler{&runtime}
-		deps.HostArchives = lazyArchives{&runtime}
 		deps.HostArchiveMaintenance = lazyArchiveMaintenance{&runtime}
 		deps.HostArchiveCredentials = lazyArchiveCredentials{&runtime}
 	}
@@ -154,7 +153,6 @@ func validEnvelopeStream(data []byte, command string) bool {
 }
 
 type RuntimeServices struct {
-	Archives           archive.Service
 	ArchiveMaintenance archive.MaintenanceService
 	ArchiveCredentials backupcredentials.ArchiveService
 	Permits            replication.LaunchReader

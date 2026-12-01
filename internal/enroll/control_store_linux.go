@@ -24,19 +24,36 @@ func (h *host) inspectControlStore(ctx context.Context) (*store.BootstrapProof, 
 
 func (h *host) checkControlStore(ctx context.Context) (bool, error) {
 	proof, err := h.inspectControlStore(ctx)
-	return proof != nil, err
+	if err != nil {
+		return false, err
+	}
+	if proof == nil || proof.Partial {
+		return false, nil
+	}
+	if h.r.ControlStore != nil {
+		return true, nil
+	}
+	if proof.Generation != 0 || proof.Revision != 0 {
+		return false, errors.New("preexisting control store has durable activity")
+	}
+	return false, nil
 }
 
 func (h *host) initializeControlStore(ctx context.Context) error {
 	before, err := h.inspectControlStore(ctx)
-	if err != nil || before != nil {
+	if err != nil {
 		return err
 	}
-	if _, err := h.run(ctx, true, "runuser", "-u", "brine", "--", binaryPath, "host", "init-store"); err != nil {
-		return err
+	if before != nil && !before.Partial && (before.Generation != 0 || before.Revision != 0) {
+		return errors.New("preexisting control store has durable activity")
+	}
+	if before == nil || before.Partial {
+		if _, err := h.run(ctx, true, "runuser", "-u", "brine", "--", binaryPath, "host", "init-store"); err != nil {
+			return err
+		}
 	}
 	proof, err := h.inspectControlStore(ctx)
-	if err != nil || proof == nil || proof.Generation != 0 || proof.Revision != 0 {
+	if err != nil || proof == nil || proof.Partial || proof.Generation != 0 || proof.Revision != 0 {
 		return errors.Join(errors.New("control store bootstrap proof unavailable"), err)
 	}
 	h.r.ControlStore = proof

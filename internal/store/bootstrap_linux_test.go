@@ -117,6 +117,84 @@ func requireResetWithoutWrite(t *testing.T, ddl string, version int) {
 	}
 }
 
+func TestLegacyV37WALRefusalLeavesNoSidecarsOrWrites(t *testing.T) {
+	ctx := t.Context()
+	dir := bootstrapTestDirectory(t)
+	path := filepath.Join(dir, controlFilename)
+	// #nosec G304 -- Fixed controlFilename inside test TempDir.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openControlDB(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mode string
+	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&mode); err != nil || mode != "wal" {
+		_ = db.Close()
+		t.Fatalf("wal mode = %q: %v", mode, err)
+	}
+	if _, err := db.ExecContext(ctx, "CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (37);"); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, lock := range bootstrapLocks {
+		if err := os.WriteFile(filepath.Join(dir, lock), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, sidecar := range []string{"-wal", "-shm"} {
+		if _, err := os.Lstat(path + sidecar); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("checkpointed v37 fixture started with sidecar %s: %v", sidecar, err)
+		}
+	}
+	before := quickCheckFiles(t, dir)
+	for _, attempt := range []struct {
+		name string
+		run  func() error
+	}{
+		{"Initialize", func() error { return Initialize(ctx, dir) }},
+		{"OpenReadOnly", func() error {
+			s, err := OpenReadOnly(ctx, dir)
+			if s != nil {
+				_ = s.Close()
+			}
+			return err
+		}},
+		{"OpenReadWrite", func() error {
+			s, err := OpenReadWrite(ctx, dir)
+			if s != nil {
+				_ = s.Close()
+			}
+			return err
+		}},
+	} {
+		err := attempt.run()
+		var schemaErr *SchemaError
+		if !errors.As(err, &schemaErr) || schemaErr.Version != 37 {
+			t.Fatalf("%s returned %v, want SchemaError{Version: 37}", attempt.name, err)
+		}
+		if after := quickCheckFiles(t, dir); !reflect.DeepEqual(before, after) {
+			t.Fatalf("%s mutated legacy v37 directory: before=%v after=%v", attempt.name, mapKeys(before), mapKeys(after))
+		}
+	}
+}
+
+func mapKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
 func bootstrapTestDirectory(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "state")

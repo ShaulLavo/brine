@@ -53,7 +53,6 @@ type Dependencies struct {
 	HostUndoStore          func(context.Context, store.BootstrapProof) error
 	HostWriterAttempt      func(context.Context, string) error
 	HostBackupCredentials  dispatch.BackupCredentialOperations
-	HostArchives           ArchiveOperations
 	HostArchiveMaintenance ArchiveMaintenanceOperations
 	HostArchiveCredentials ArchiveCredentialOperations
 	HostDataInitialization dispatch.DataInitializationOperations

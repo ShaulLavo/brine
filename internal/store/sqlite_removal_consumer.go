@@ -40,19 +40,23 @@ func (prep sqlitePreparation) validateArchiveConsumer(ctx context.Context, q dat
 	if err = checkRemovalPreparedHistory(ctx, q, prep); err != nil {
 		return err
 	}
-	state, err := readArchiveStateByPlan(ctx, q, p.ID)
-	if err != nil || state.OperationID != claim.ArchiveOperationID || len(state.Events) == 0 || state.Events[0].Sequence != 1 || state.Events[0].Stage != archive.Intent {
+	attempt, err := readArchiveAttemptByPlan(ctx, q, p.ID)
+	if err != nil || attempt.OperationID != claim.ArchiveOperationID {
 		return errors.Join(&IntegrityError{}, err)
 	}
-	created, parseErr := time.Parse(time.RFC3339Nano, state.Events[0].CreatedAt)
-	if parseErr != nil || !created.Equal(c.ClaimedAt) || !archiveStateHasFence(state, ref.DatabaseID, ref.Fence.ID) {
+	stages, err := readArchiveStages(ctx, q, attempt.TaskOperationID)
+	if err != nil || len(stages) == 0 || stages[0].Sequence != 1 || stages[0].Stage != archive.Intent {
+		return errors.Join(&IntegrityError{}, err)
+	}
+	created, parseErr := time.Parse(time.RFC3339Nano, stages[0].CreatedAt)
+	if parseErr != nil || !created.Equal(c.ClaimedAt) || !archiveAttemptHasFence(attempt, ref.DatabaseID, ref.Fence.ID) {
 		return &IntegrityError{}
 	}
-	return validateSQLiteArchiveConsumerCompletion(ctx, q, p, state, prep, claim, op)
+	return validateSQLiteArchiveConsumerCompletion(ctx, q, p, attempt, prep, claim, op)
 }
 
-func archiveStateHasFence(state archiveStateRecord, dbID data.DatabaseID, fenceID data.FenceID) bool {
-	for _, f := range state.Fences {
+func archiveAttemptHasFence(attempt archiveAttempt, dbID data.DatabaseID, fenceID data.FenceID) bool {
+	for _, f := range attempt.Fences {
 		if f.DatabaseID == dbID && f.ID == fenceID {
 			return true
 		}
@@ -60,14 +64,18 @@ func archiveStateHasFence(state archiveStateRecord, dbID data.DatabaseID, fenceI
 	return false
 }
 
-func validateSQLiteArchiveConsumerCompletion(ctx context.Context, q dataQuerier, p archive.Plan, state archiveStateRecord, prep sqlitePreparation, claim sqliteArchiveClaim, op ops.Operation) error {
-	if state.Completion == nil {
+func validateSQLiteArchiveConsumerCompletion(ctx context.Context, q dataQuerier, p archive.Plan, attempt archiveAttempt, prep sqlitePreparation, claim sqliteArchiveClaim, op ops.Operation) error {
+	completion, err := readArchiveCompletion(ctx, q, attempt.TaskOperationID)
+	if err != nil {
+		return errors.Join(&IntegrityError{}, err)
+	}
+	if completion == nil {
 		if op.State == ops.Succeeded {
 			return &IntegrityError{}
 		}
 		return checkSQLiteRemovalFence(ctx, q, prep.intent.Fence, data.FenceHeld)
 	}
-	comp := *state.Completion
+	comp := *completion
 	if comp.AttemptOperationID != op.ID {
 		return &IntegrityError{}
 	}
@@ -96,7 +104,7 @@ func validateSQLiteArchiveConsumerCompletion(ctx context.Context, q dataQuerier,
 	if comp.Outcome != string(archive.Abandoned) {
 		return &IntegrityError{}
 	}
-	entry, ok := state.ConsumerCompletions[claim.PreparationID]
+	entry, ok := comp.ConsumerCompletions[claim.PreparationID]
 	if !ok || entry.OperationID != fin.ID || entry.FenceID != claim.FenceID {
 		return &IntegrityError{}
 	}
@@ -142,12 +150,12 @@ func (s *Store) SQLiteArchiveFence(ctx context.Context, archiveID data.ArchiveID
 }
 
 func checkSQLiteRemovalCompletion(ctx context.Context, q dataQuerier, p archive.Plan, r archive.RemovalReceipt) error {
-	state, err := readArchiveStateByPlan(ctx, q, p.ID)
-	if err != nil || state.TaskOperationID != r.AttemptOperationID {
+	attempt, err := readArchiveAttemptByPlan(ctx, q, p.ID)
+	if err != nil || attempt.TaskOperationID != r.AttemptOperationID {
 		return errors.Join(&IntegrityError{}, err)
 	}
-	original, input, err := readSQLiteRetireOperation(ctx, q, state.TaskOperationID)
-	if err != nil || original.Kind != ops.SQLiteRetire || input.PlanID != p.ID || r.OperationID == state.TaskOperationID && original.State != ops.Succeeded || r.OperationID != state.TaskOperationID && original.State != ops.RecoveryRequired {
+	original, input, err := readSQLiteRetireOperation(ctx, q, attempt.TaskOperationID)
+	if err != nil || original.Kind != ops.SQLiteRetire || input.PlanID != p.ID || r.OperationID == attempt.TaskOperationID && original.State != ops.Succeeded || r.OperationID != attempt.TaskOperationID && original.State != ops.RecoveryRequired {
 		return errors.Join(&IntegrityError{}, err)
 	}
 	if err = checkSQLiteRemovalTerminalReceipt(ctx, q, p, r); err != nil {

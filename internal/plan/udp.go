@@ -266,7 +266,11 @@ func planUDP(in Input, p *Plan, release *CurrentRelease, current *target.App, ad
 		copy := row
 		active = &copy
 	}
-	if release != nil && u.Incarnation == "" || release == nil && u.Incarnation != "" {
+	if release != nil && u.Incarnation == "" {
+		add(ArtifactDrift, "udp.incarnation")
+		return
+	}
+	if len(p.DataMounts) != 0 && u.Incarnation != "" && u.Incarnation != string(p.DataMounts[0].Database.IncarnationID) {
 		add(ArtifactDrift, "udp.incarnation")
 		return
 	}

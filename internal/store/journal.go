@@ -273,7 +273,7 @@ func (s *Store) EventsAfter(ctx context.Context, id OpID, cursor uint64, limit i
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT seq,kind,state,payload,created_at FROM events WHERE operation_id=? AND seq>? ORDER BY seq LIMIT ?", id, cursor, limit)
+	rows, err := s.db.QueryContext(ctx, "SELECT seq,kind,state,payload,created_at FROM events WHERE operation_id=? AND seq>? AND kind NOT IN (?,?,?) ORDER BY seq LIMIT ?", id, cursor, archiveStageEvent, archiveDispositionEvent, archiveCompletionEvent, limit)
 	if err != nil {
 		return nil, err
 	}

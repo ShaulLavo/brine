@@ -178,3 +178,82 @@ func TestPreparationRecoveryInspectsCompletionWithoutReplayingEffects(t *testing
 		})
 	}
 }
+
+func completeSecretSetForTest(t *testing.T, r *deployRig, key string) data.AppIncarnationID {
+	t.Helper()
+	ctx := t.Context()
+	op, _, err := r.store.CreateOperation(ctx, ops.Intent{Kind: ops.SecretSet, App: "hello", SecretRef: "api-token"}, r.service.Requester, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = r.store.TransitionOperation(ctx, op.ID, ops.Queued, ops.Preparing); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.store.TransitionOperation(ctx, op.ID, ops.Preparing, ops.Succeeded); err != nil {
+		t.Fatal(err)
+	}
+	founded, err := r.store.ActiveDataIncarnation(ctx, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return founded
+}
+
+func TestSecretSetBeforeFirstSQLitePreparationSharesIncarnation(t *testing.T) {
+	r, _, pull, _ := connectedPreparationRig(t)
+	ctx := t.Context()
+	founded := completeSecretSetForTest(t, r, "secret-first")
+	planned := r.call(t, "data_prepare_plan", dispatch.PlanArgs{Spec: r.spec}).Data.(dispatch.Planned)
+	if planned.Kind != plan.Create {
+		t.Fatalf("expected create plan after secret set: %+v", planned)
+	}
+	p, _, err := r.store.LoadPlan(ctx, planned.PlanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DataAllocations[0].Database.IncarnationID != founded {
+		t.Fatalf("allocation incarnation %s != secret incarnation %s", p.DataAllocations[0].Database.IncarnationID, founded)
+	}
+	accepted := r.call(t, "apply", dispatch.ApplyArgs{PlanID: planned.PlanID, IdempotencyKey: "apply-after-secret"}).Data.(jobs.Accepted)
+	if err = r.runner.Run(ctx, accepted.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	status := r.call(t, "operation", dispatch.OperationArgs{OperationID: accepted.OperationID}).Data.(jobs.Status)
+	if status.Operation.State != ops.Succeeded || pull.calls != 1 {
+		t.Fatalf("preparation after secret failed: %+v pulls=%d", status, pull.calls)
+	}
+	scopes, err := r.store.ReadCredentialScopes(ctx, "hello")
+	if err != nil || len(scopes) != 1 || scopes[0].Database.IncarnationID != founded {
+		t.Fatalf("unexpected credential scopes: %+v %v", scopes, err)
+	}
+}
+
+func TestSecretSetAfterSQLitePreparationPlanFailsPreflightAndReplanSucceeds(t *testing.T) {
+	r, _, pull, _ := connectedPreparationRig(t)
+	ctx := t.Context()
+	stale := r.call(t, "data_prepare_plan", dispatch.PlanArgs{Spec: r.spec}).Data.(dispatch.Planned)
+	if stale.Kind != plan.Create {
+		t.Fatalf("initial plan: %+v", stale)
+	}
+	founded := completeSecretSetForTest(t, r, "secret-after-plan")
+	accepted := r.call(t, "apply", dispatch.ApplyArgs{PlanID: stale.PlanID, IdempotencyKey: "apply-stale"}).Data.(jobs.Accepted)
+	if err := r.runner.Run(ctx, accepted.OperationID); err == nil {
+		t.Fatal("stale allocation plan unexpectedly succeeded after secret set")
+	}
+	status := r.call(t, "operation", dispatch.OperationArgs{OperationID: accepted.OperationID}).Data.(jobs.Status)
+	if status.Operation.State != ops.Failed || pull.calls != 0 {
+		t.Fatalf("stale plan should fail cleanly in preflight: %+v pulls=%d", status, pull.calls)
+	}
+	replanned := r.call(t, "data_prepare_plan", dispatch.PlanArgs{Spec: r.spec}).Data.(dispatch.Planned)
+	if replanned.Kind != plan.Create {
+		t.Fatalf("replan after secret set: %+v", replanned)
+	}
+	applied := r.call(t, "apply", dispatch.ApplyArgs{PlanID: replanned.PlanID, IdempotencyKey: "apply-replanned"}).Data.(jobs.Accepted)
+	if err := r.runner.Run(ctx, applied.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	scopes, err := r.store.ReadCredentialScopes(ctx, "hello")
+	if err != nil || len(scopes) != 1 || scopes[0].Database.IncarnationID != founded {
+		t.Fatalf("replanned scope mismatch: %+v %v", scopes, err)
+	}
+}

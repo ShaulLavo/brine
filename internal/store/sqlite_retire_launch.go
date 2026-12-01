@@ -16,10 +16,9 @@ func checkSQLiteRetireLaunchFailure(ctx context.Context, tx *sql.Tx, op ops.Oper
 		return &IntegrityError{}
 	}
 	var effects int
-	err := tx.QueryRowContext(ctx, `SELECT
-		(SELECT count(*) FROM plans WHERE kind=? AND (json_extract(CAST(canonical AS TEXT),'$.task_operation_id')=? OR json_extract(CAST(canonical AS TEXT),'$.completion.completing_operation_id')=?)) +
-		(SELECT count(*) FROM operations WHERE id=? AND effect_state IS NOT NULL)`,
-		archiveStateKind, op.ID, op.ID, op.ID).Scan(&effects)
+	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM operations
+		WHERE id=? AND (archive_id IS NOT NULL OR effect_state IS NOT NULL OR archive_recovery IS NOT NULL)`,
+		op.ID).Scan(&effects)
 	if err != nil {
 		return err
 	}

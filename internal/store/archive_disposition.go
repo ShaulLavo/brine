@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -18,32 +19,51 @@ func readArchiveDisposition(ctx context.Context, q dataQuerier, id data.ArchiveI
 	if err != nil {
 		return out, false, err
 	}
-	rec, err := readArchiveStateByArchive(ctx, q, id)
+	attempt, err := readArchiveAttemptByArchive(ctx, q, id)
 	if errors.Is(err, ErrNotFound) {
 		return out, false, nil
 	}
 	if err != nil {
 		return out, false, err
 	}
-	for _, next := range rec.Dispositions {
-		if next.ArchiveID != id || !archive.DispositionNext(out, next, len(p.Trees)) {
+	rows, err := q.QueryContext(ctx, "SELECT payload FROM events WHERE operation_id=? AND kind=? ORDER BY seq", attempt.TaskOperationID, archiveDispositionEvent)
+	if err != nil {
+		return out, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var raw []byte
+		if err = rows.Scan(&raw); err != nil {
+			return out, false, err
+		}
+		var next archive.Disposition
+		if json.Unmarshal(raw, &next) != nil || next.ArchiveID != id || !archive.DispositionNext(out, next, len(p.Trees)) {
 			return out, false, &IntegrityError{}
 		}
 		out = next
 		exists = true
 	}
-	return out, exists, nil
+	return out, exists, rows.Err()
 }
 
 func loadArchivePlanByArchive(ctx context.Context, q dataQuerier, id data.ArchiveID) (archive.Plan, error) {
-	var planID string
 	if !data.ValidID(string(id)) {
 		return archive.Plan{}, ErrInvalid
 	}
-	if err := q.QueryRowContext(ctx, "SELECT id FROM plans WHERE kind=? AND json_extract(CAST(canonical AS TEXT),'$.archive_id')=?", archivePlanKind, id).Scan(&planID); err != nil {
+	var planID, hash string
+	var raw []byte
+	if err := q.QueryRowContext(ctx, "SELECT id,canonical,content_hash FROM plans WHERE kind=? AND archive_id=?", archivePlanKind, id).Scan(&planID, &raw, &hash); err != nil {
 		return archive.Plan{}, err
 	}
-	return loadArchivePlan(ctx, q, planID)
+	var p archive.Plan
+	if len(raw) > archive.MaxManifestBytes || digest(raw) != hash || json.Unmarshal(raw, &p) != nil || !p.Valid() || p.ID != planID || p.ArchiveID != id {
+		return archive.Plan{}, &IntegrityError{}
+	}
+	encoded, err := json.Marshal(p)
+	if err != nil || !bytes.Equal(raw, encoded) {
+		return archive.Plan{}, &IntegrityError{}
+	}
+	return p, nil
 }
 
 // LoadArchivePlanByArchive resolves the immutable identity even before a manifest exists.
@@ -102,15 +122,14 @@ func validateDispositionOperation(ctx context.Context, tx *sql.Tx, o archive.Ope
 
 func appendDispositionTx(ctx context.Context, tx *sql.Tx, next archive.Disposition) error {
 	raw, err := json.Marshal(next)
-	if err != nil || len(raw) > 4096 {
+	if err != nil || len(raw) > MaxEventBytes {
 		return ErrInvalid
 	}
-	rec, err := readArchiveStateByArchive(ctx, tx, next.ArchiveID)
+	attempt, err := readArchiveAttemptByArchive(ctx, tx, next.ArchiveID)
 	if err != nil {
 		return err
 	}
-	rec.Dispositions = append(rec.Dispositions, next)
-	return writeArchiveState(ctx, tx, rec, false)
+	return appendArchiveJournalEvent(ctx, tx, attempt.TaskOperationID, archiveDispositionEvent, raw, timestamp())
 }
 
 func (s *Store) AdvanceArchiveDisposition(ctx context.Context, o archive.Operation, old, next archive.Disposition) (archive.Disposition, error) {

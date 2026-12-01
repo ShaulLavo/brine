@@ -114,6 +114,6 @@ func hostRuntimeOpener(args []string, authenticated string) func(context.Context
 		if err != nil {
 			return cli.RuntimeServices{}, err
 		}
-		return cli.RuntimeServices{Archives: runtime.Archives, ArchiveMaintenance: runtime.ArchiveMaintenance, ArchiveCredentials: runtime.ArchiveCredentials, Runner: runtime.Runner, Reconciler: runtime.Reconciler, Close: runtime.Close}, nil
+		return cli.RuntimeServices{ArchiveMaintenance: runtime.ArchiveMaintenance, ArchiveCredentials: runtime.ArchiveCredentials, Runner: runtime.Runner, Reconciler: runtime.Reconciler, Close: runtime.Close}, nil
 	}
 }

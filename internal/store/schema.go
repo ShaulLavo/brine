@@ -32,6 +32,7 @@ CREATE TABLE plans (
     app TEXT NOT NULL,
     app_id TEXT REFERENCES apps(id),
     database_id TEXT REFERENCES databases(id),
+    archive_id TEXT,
     kind TEXT NOT NULL,
     canonical BLOB NOT NULL CHECK (length(canonical) <= 16777216),
     content_hash TEXT NOT NULL,
@@ -41,6 +42,7 @@ CREATE TABLE plans (
     CHECK ((desired IS NULL) = (desired_hash IS NULL))
 ) STRICT;
 CREATE INDEX plans_app_kind ON plans (app, kind);
+CREATE UNIQUE INDEX plans_archive_id ON plans (archive_id) WHERE kind = 'archive_plan' AND archive_id IS NOT NULL;
 
 CREATE TABLE releases (
     id TEXT PRIMARY KEY,
@@ -72,7 +74,17 @@ CREATE TABLE operations (
     outcome BLOB CHECK (length(outcome) <= 65536),
     effect_state TEXT,
     effect_fence_id TEXT,
+    archive_id TEXT,
+    archive_plan_id TEXT REFERENCES plans(id),
+    archive_op_id TEXT,
+    archive_claim BLOB CHECK (length(archive_claim) <= 65536),
+    archive_coverage BLOB CHECK (length(archive_coverage) <= 1048576),
+    archive_manifest BLOB CHECK (length(archive_manifest) <= 1048576),
+    archive_recovery BLOB CHECK (length(archive_recovery) <= 1048576),
     CHECK ((input IS NULL) = (input_hash IS NULL)),
+    CHECK ((archive_id IS NULL) = (archive_plan_id IS NULL)),
+    CHECK ((archive_id IS NULL) = (archive_op_id IS NULL)),
+    CHECK ((archive_id IS NULL) = (archive_claim IS NULL)),
     UNIQUE (requester, idempotency_key)
 ) STRICT;
 CREATE INDEX operations_app ON operations (app, updated_at DESC, id DESC);
@@ -80,6 +92,10 @@ CREATE UNIQUE INDEX initialization_attempt ON operations(secret_ref) WHERE kind=
 CREATE INDEX operations_unfinished ON operations (state, app);
 CREATE UNIQUE INDEX unresolved_source ON operations (recovery_of)
     WHERE recovery_of IS NOT NULL AND state NOT IN ('failed', 'recovery_required');
+CREATE UNIQUE INDEX operations_archive_id ON operations (archive_id) WHERE archive_id IS NOT NULL;
+CREATE UNIQUE INDEX operations_archive_plan_id ON operations (archive_plan_id) WHERE archive_plan_id IS NOT NULL;
+CREATE UNIQUE INDEX operations_archive_op_id ON operations (archive_op_id) WHERE archive_op_id IS NOT NULL;
+CREATE INDEX operations_app_archive ON operations (app_id) WHERE archive_id IS NOT NULL;
 
 CREATE TABLE events (
     operation_id TEXT NOT NULL REFERENCES operations(id),

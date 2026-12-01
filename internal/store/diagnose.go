@@ -33,6 +33,9 @@ func OpenReadOnly(ctx context.Context, stateDir string) (*Store, error) {
 			return nil, err
 		}
 	}
+	if err := classifyLiveSchemaWithoutSidecars(ctx, dir); err != nil {
+		return nil, err
+	}
 	db, err := openControlDB(dir, false)
 	if err != nil {
 		return nil, err

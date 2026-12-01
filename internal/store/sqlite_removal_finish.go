@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -55,21 +56,31 @@ func (s *Store) FinishRemoval(ctx context.Context, task string, o archive.Operat
 	if !receipt.Valid() {
 		return old, receipt, ErrInvalid
 	}
-	rec, err := readArchiveStateByArchive(ctx, tx, p.ArchiveID)
-	if err != nil || rec.Completion != nil {
+	attemptRow, err := readArchiveAttemptByArchive(ctx, tx, p.ArchiveID)
+	if err != nil {
 		return old, receipt, errors.Join(ErrConflict, err)
 	}
-	rec.Completion = &archiveCompletionRecord{AttemptOperationID: attempt.ID, CompletingOperationID: executing.ID, Outcome: receipt.Outcome}
+	existingComp, err := readArchiveCompletion(ctx, tx, attemptRow.TaskOperationID)
+	if err != nil || existingComp != nil {
+		return old, receipt, errors.Join(ErrConflict, err)
+	}
+	comp := archiveCompletionRecord{AttemptOperationID: attempt.ID, CompletingOperationID: executing.ID, Outcome: receipt.Outcome}
 	if next.Stage == archive.Retired {
 		err = retireArchiveIdentityTx(ctx, tx, p, executing.ID, next)
 	} else {
-		err = releaseRemovalFences(ctx, tx, p, o, &rec, executing.ID)
+		err = releaseRemovalFences(ctx, tx, p, o, &comp, executing.ID)
 	}
 	if err != nil {
 		return old, receipt, err
 	}
-	rec.Dispositions = append(rec.Dispositions, next)
-	if err = writeArchiveState(ctx, tx, rec, false); err != nil {
+	if err = appendDispositionTx(ctx, tx, next); err != nil {
+		return old, receipt, err
+	}
+	compRaw, err := json.Marshal(comp)
+	if err != nil {
+		return old, receipt, err
+	}
+	if err = appendArchiveJournalEvent(ctx, tx, attemptRow.TaskOperationID, archiveCompletionEvent, compRaw, now.Format(time.RFC3339Nano)); err != nil {
 		return old, receipt, err
 	}
 	raw, err := archive.EncodeRemovalReceipt(receipt)
@@ -92,11 +103,11 @@ func admitRemovalCompletion(ctx context.Context, tx *sql.Tx, p archive.Plan, o a
 	if err != nil || executing.State != ops.Preflight || in.PlanID != p.ID {
 		return executing, ops.Operation{}, errors.Join(ErrConflict, err)
 	}
-	state, err := readArchiveStateByOperation(ctx, tx, o.ID)
-	if err != nil || state.TaskOperationID == "" {
+	attemptRow, err := readArchiveAttemptByOperation(ctx, tx, o.ID)
+	if err != nil || attemptRow.TaskOperationID == "" {
 		return executing, ops.Operation{}, errors.Join(ErrConflict, err)
 	}
-	attempt, _, err := readSQLiteRetireOperation(ctx, tx, state.TaskOperationID)
+	attempt, _, err := readSQLiteRetireOperation(ctx, tx, attemptRow.TaskOperationID)
 	if err != nil || attempt.Kind != ops.SQLiteRetire {
 		return executing, attempt, errors.Join(ErrConflict, err)
 	}
@@ -178,16 +189,16 @@ func recheckRemovalOriginals(ctx context.Context, q dataQuerier, p archive.Plan,
 	return nil
 }
 
-func releaseRemovalFences(ctx context.Context, tx *sql.Tx, p archive.Plan, o archive.Operation, rec *archiveStateRecord, completing string) error {
+func releaseRemovalFences(ctx context.Context, tx *sql.Tx, p archive.Plan, o archive.Operation, comp *archiveCompletionRecord, completing string) error {
 	for _, f := range o.Fences {
 		if ref, found := removalPlanRef(p, f.DatabaseID); found {
-			if rec.ConsumerCompletions == nil {
-				rec.ConsumerCompletions = map[string]sqliteConsumerCompletionEntry{}
+			if comp.ConsumerCompletions == nil {
+				comp.ConsumerCompletions = map[string]sqliteConsumerCompletionEntry{}
 			}
-			if _, exists := rec.ConsumerCompletions[ref.PreparationID]; exists {
+			if _, exists := comp.ConsumerCompletions[ref.PreparationID]; exists {
 				return ErrConflict
 			}
-			rec.ConsumerCompletions[ref.PreparationID] = sqliteConsumerCompletionEntry{OperationID: completing, FenceID: f.ID}
+			comp.ConsumerCompletions[ref.PreparationID] = sqliteConsumerCompletionEntry{OperationID: completing, FenceID: f.ID}
 		}
 		updated, err := tx.ExecContext(ctx, "UPDATE databases SET fence_id=NULL,fence_owner=NULL WHERE id=? AND app_id=? AND fence_id=? AND fence_owner=?", f.DatabaseID, f.IncarnationID, f.ID, f.OperationID)
 		if err != nil {

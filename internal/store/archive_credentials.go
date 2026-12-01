@@ -55,8 +55,8 @@ func validateArchiveCredentialScope(ctx context.Context, q dataQuerier, scope ba
 	if err != nil {
 		return archive.Plan{}, "", err
 	}
-	state, err := readArchiveStateByArchive(ctx, q, p.ArchiveID)
-	if err != nil || state.OperationID != manifest.OperationID {
+	attempt, err := readArchiveAttemptByArchive(ctx, q, p.ArchiveID)
+	if err != nil || attempt.OperationID != manifest.OperationID {
 		return archive.Plan{}, "", errors.Join(ErrConflict, err)
 	}
 	for _, database := range p.Candidate.Databases {
@@ -68,7 +68,7 @@ func validateArchiveCredentialScope(ctx context.Context, q dataQuerier, scope ba
 			if string(epoch.Destination.Reference) != scope.Destination || epoch.Destination.CredentialRef != scope.CredentialRef {
 				return archive.Plan{}, "", ErrConflict
 			}
-			if err := verifyArchiveHeldFence(ctx, q, state, dbID); err != nil {
+			if err := verifyArchiveHeldFence(ctx, q, attempt, dbID); err != nil {
 				return archive.Plan{}, "", err
 			}
 			return p, dbID, nil
@@ -77,8 +77,8 @@ func validateArchiveCredentialScope(ctx context.Context, q dataQuerier, scope ba
 	return archive.Plan{}, "", ErrConflict
 }
 
-func verifyArchiveHeldFence(ctx context.Context, q dataQuerier, state archiveStateRecord, dbID data.DatabaseID) error {
-	for _, f := range state.Fences {
+func verifyArchiveHeldFence(ctx context.Context, q dataQuerier, attempt archiveAttempt, dbID data.DatabaseID) error {
+	for _, f := range attempt.Fences {
 		if f.DatabaseID != dbID {
 			continue
 		}

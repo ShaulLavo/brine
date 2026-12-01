@@ -13,7 +13,7 @@ import (
 
 func readUDPState(ctx context.Context, tx *sql.Tx) (*plan.UDPState, error) {
 	state := &plan.UDPState{Incarnations: []plan.AppIncarnation{}, Reservations: []plan.UDPReservation{}}
-	rows, err := tx.QueryContext(ctx, "SELECT name,id FROM apps WHERE retired_at IS NULL AND current_release_id IS NOT NULL ORDER BY name")
+	rows, err := tx.QueryContext(ctx, "SELECT name,id FROM apps WHERE retired_at IS NULL ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
