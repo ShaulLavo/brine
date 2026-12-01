@@ -76,19 +76,20 @@ type operationFacts struct {
 	recoveryOperation ops.Operation
 }
 
-func (f operationFacts) Read(ctx context.Context) (apply.Facts, error) {
+func (f operationFacts) Read(ctx context.Context, purpose apply.FactsPurpose) (apply.Facts, error) {
 	service := f.service
 	if collector, ok := service.Inventory.(operationCollector); ok {
 		service.Inventory = operationInventory{collector: collector, id: f.recoveryOperation.ID, planID: f.recoveryPlan.Hash}
 	}
+	planning := purpose == apply.FactsPurposePlan
 	if f.removal {
-		facts, err := service.removalFacts(ctx, f.desired)
+		facts, err := service.removalFacts(ctx, f.desired, planning)
 		if err == nil {
 			facts.Input, err = f.udpRebuild(ctx, facts.Input)
 		}
 		return facts, err
 	}
-	facts, err := service.facts(ctx, App(f.desired))
+	facts, err := service.collectFacts(ctx, App(f.desired), planning)
 	if err != nil {
 		return facts, err
 	}
@@ -101,6 +102,7 @@ func (f operationFacts) Read(ctx context.Context) (apply.Facts, error) {
 
 type operationCollector interface {
 	CollectFor(context.Context, string, string) (target.Snapshot, error)
+	CollectPlanFor(context.Context, string, string, string) (target.Snapshot, error)
 }
 
 // operationInventory observes as the operation whose freshness is checked.
@@ -112,6 +114,10 @@ type operationInventory struct {
 
 func (i operationInventory) Collect(ctx context.Context) (target.Snapshot, error) {
 	return i.collector.CollectFor(ctx, i.id, i.planID)
+}
+
+func (i operationInventory) CollectPlan(ctx context.Context, app string) (target.Snapshot, error) {
+	return i.collector.CollectPlanFor(ctx, i.id, i.planID, app)
 }
 
 // The runner hook intentionally has an error-only contract: run-op owns the

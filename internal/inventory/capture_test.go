@@ -42,7 +42,7 @@ func TestLargeSecretCollection(t *testing.T) {
 	}
 	r := fakeRunner{"podman --remote=false secret ls --format {{.ID}} {{.Name}}": out.String()}
 	s := target.Snapshot{Runner: target.Runner{User: target.Known("brine")}, Apps: unknown[[]target.App]()}
-	(Collector{FS: f, Runner: r, RunnerUser: "brine"}).apps(context.Background(), &s, "/home/brine", true, nil)
+	(Collector{FS: f, Runner: r, RunnerUser: "brine"}).discoverApps(context.Background(), &s, "/home/brine", true, nil)
 	if s.Apps.Value == nil || len(*s.Apps.Value) != 160 {
 		t.Fatalf("apps status = %s, want 160 complete apps", s.Apps.Status)
 	}
@@ -156,7 +156,7 @@ func TestSecretOverflowKeepsAppsUnknown(t *testing.T) {
 	for _, size := range []int{secretOutputLimit, secretOutputLimit + 1} {
 		r := fakeRunner{"podman --remote=false secret ls --format {{.ID}} {{.Name}}": record + strings.Repeat(" ", size-len(record))}
 		s := target.Snapshot{Runner: target.Runner{User: target.Known("brine")}, Apps: unknown[[]target.App]()}
-		(Collector{FS: f, Runner: r, RunnerUser: "brine"}).apps(context.Background(), &s, "/home/brine", true, nil)
+		(Collector{FS: f, Runner: r, RunnerUser: "brine"}).discoverApps(context.Background(), &s, "/home/brine", true, nil)
 		if size == secretOutputLimit {
 			if s.Apps.Value == nil || len(*s.Apps.Value) != 1 || (*s.Apps.Value)[0].Secrets.Value == nil {
 				t.Fatal("exact-limit secret collection rejected")

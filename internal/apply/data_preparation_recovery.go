@@ -51,7 +51,7 @@ func (e *Executor) inspectDataPreparationRecovery(ctx context.Context, op Operat
 	if !intent {
 		return r, nil
 	}
-	facts, err := e.Facts.Read(ctx)
+	facts, err := e.Facts.Read(ctx, FactsPurposeRecovery)
 	if err != nil {
 		return r, err
 	}

@@ -174,7 +174,7 @@ func TestArchiveOnlyRetirementThroughProductionCollector(t *testing.T) {
 				}
 			}
 			if published {
-				runner[`podman --remote=false ps --all --format {{.Names}} {{.Label "PODMAN_SYSTEMD_UNIT"}}`] = "systemd-" + p.Candidate.App + " " + p.Candidate.App + ".service"
+				runner[`podman --remote=false ps --all --format {"name":{{json .Names}},"unit":{{json (.Label "PODMAN_SYSTEMD_UNIT")}}}`] = `{"name":"systemd-` + p.Candidate.App + `","unit":"` + p.Candidate.App + `.service"}`
 				in.Snapshot, err = collector.Collect(ctx)
 				if err != nil {
 					t.Fatal(err)

@@ -155,3 +155,59 @@ func TestConnectedConfigIsPlanOnlyUntilApply(t *testing.T) {
 		t.Fatal("config release not committed", release, err)
 	}
 }
+
+func TestConnectedConfigAndLifecycleSingleFreshnessRead(t *testing.T) {
+	r := newDeployRig(t)
+	ctx := t.Context()
+	initial := r.call(t, "plan", dispatch.PlanArgs{Spec: r.spec}).Data.(dispatch.Planned)
+	initOp := r.call(t, "apply", dispatch.ApplyArgs{PlanID: initial.PlanID, IdempotencyKey: "cfg-init"}).Data.(jobs.Accepted)
+	if err := r.runner.Run(ctx, initOp.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	active := true
+	invBase := lifecycleInventory{r.inventory, &active}
+	r.server.Config = apps.Service{Store: r.store, Inventory: invBase, LoadPolicy: r.policy.Load}
+	exec := r.runner.Executor.(Executor)
+	manager := exec.Engine.Systemd.(*systemd.Fake)
+	manager.StopFunc = func(context.Context, systemd.Unit) error { active = false; return nil }
+	manager.StartFunc = func(context.Context, systemd.Unit) error { active = true; return nil }
+	manager.IsActiveFunc = func(context.Context, systemd.Unit) (bool, error) { return active, nil }
+	manager.ShowFunc = func(_ context.Context, unit systemd.Unit) (systemd.Properties, error) {
+		if unit.String() == "hello.service" && active {
+			return systemd.Properties{ActiveState: "active", SubState: "running"}, nil
+		}
+		return systemd.Properties{ActiveState: "inactive", SubState: "dead"}, nil
+	}
+	exec.Engine.Podman.(*podman.Fake).ContainerStateFunc = func(context.Context, podman.Name) (podman.ContainerState, error) {
+		if active {
+			return podman.ContainerState{Running: true, Status: "running"}, nil
+		}
+		return podman.ContainerState{Status: "exited"}, nil
+	}
+	r.runner.Executor = exec
+
+	runSingle := func(name, planID, key string) {
+		t.Helper()
+		accepted := r.call(t, "apply", dispatch.ApplyArgs{PlanID: planID, IdempotencyKey: key}).Data.(jobs.Accepted)
+		inv := &countingOperationInventory{t: t, base: invBase, store: r.store, maxReads: 1}
+		imgs := &countingImages{t: t, delegate: r.images, store: r.store, requireLock: true}
+		exec := r.runner.Executor.(Executor)
+		exec.Service.Inventory = inv
+		exec.Service.Images = imgs
+		r.runner.Executor = exec
+		if err := r.runner.Run(ctx, accepted.OperationID); err != nil {
+			t.Fatalf("%s failed: %v", name, err)
+		}
+		if len(inv.reads) != 1 || inv.reads[0].id != accepted.OperationID || inv.reads[0].planID != planID || inv.reads[0].state != ops.Queued || !inv.reads[0].scoped || inv.reads[0].app != "hello" || imgs.calls != 1 {
+			t.Fatalf("%s reads=%+v imgs=%d", name, inv.reads, imgs.calls)
+		}
+	}
+
+	cfgPlan := r.call(t, "config_set", dispatch.ConfigArgs{App: "hello", Edits: []apps.Edit{{Key: "environment.MODE", Value: "single-pass", Action: "set"}}}).Data.(apps.ConfigPlan)
+	runSingle("config_set", cfgPlan.PlanID, "cfg-single-set")
+
+	for i, action := range []plan.ChangeKind{plan.StopApp, plan.StartApp, plan.RestartApp} {
+		lifePlan := r.call(t, "lifecycle", dispatch.LifecycleArgs{App: "hello", Action: action}).Data.(apps.ConfigPlan)
+		runSingle(string(action), lifePlan.PlanID, fmt.Sprintf("cfg-single-life-%d", i))
+	}
+}

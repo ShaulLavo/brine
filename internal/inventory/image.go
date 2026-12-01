@@ -95,17 +95,12 @@ func (c Collector) liveImage(ctx context.Context, home string, units []target.Un
 	return target.Known(target.Image{Digest: info.IndexDigest, Platform: target.Platform{OS: info.Platform.OS, Arch: info.Platform.Architecture}})
 }
 
-func (c Collector) images(ctx context.Context, s *target.Snapshot, home string, artifacts appArtifacts) {
+func (c Collector) images(ctx context.Context, s *target.Snapshot, home string, req collectionRequest, artifacts appArtifacts) {
 	if !artifacts.runner || s.Apps.Status != target.KnownStatus {
 		return
 	}
 	apps := *s.Apps.Value
-	pending := []int{}
-	for i, app := range apps {
-		if app.Image.Status == target.Unknown && app.QuadletUnits.Status == target.KnownStatus && len(*app.QuadletUnits.Value) > 0 {
-			pending = append(pending, i)
-		}
-	}
+	pending := selectImageTargets(apps, req, artifacts)
 	if len(pending) == 0 {
 		return
 	}
@@ -132,13 +127,6 @@ func (c Collector) images(ctx context.Context, s *target.Snapshot, home string, 
 		if slice <= 0 {
 			break
 		}
-		// Transitional/failed unit states must not become stopped evidence; a
-		// running container contradicting a known inactive unit stays unknown.
-		app := apps[index]
-		if app.UnitActive != nil && app.UnitActive.Status == target.KnownStatus && !*app.UnitActive.Value && !artifacts.inactive[app.Name] {
-			continue
-		}
-
 		appCtx, stop := context.WithTimeout(probes, slice)
 		apps[index].Image = c.liveImage(appCtx, home, *apps[index].QuadletUnits.Value, artifacts.containers, artifacts.inactive[apps[index].Name])
 		// A stopped owned unit retains its allocation, not a listener. Do not add
@@ -154,4 +142,54 @@ func (c Collector) images(ctx context.Context, s *target.Snapshot, home string, 
 		}
 		stop()
 	}
+}
+
+func selectImageTargets(apps []target.App, req collectionRequest, artifacts appArtifacts) []int {
+	var prioritized []int
+	var others []int
+	for i, app := range apps {
+		if app.Image.Status != target.Unknown || app.QuadletUnits.Status != target.KnownStatus || len(*app.QuadletUnits.Value) == 0 {
+			continue
+		}
+		// Transitional/failed unit states must not become stopped evidence; a
+		// running container contradicting a known inactive unit stays unknown.
+		if app.UnitActive != nil && app.UnitActive.Status == target.KnownStatus && !*app.UnitActive.Value && !artifacts.inactive[app.Name] {
+			continue
+		}
+		if req.mode == collectStatus {
+			if app.Name == req.app {
+				prioritized = append(prioritized, i)
+			}
+			continue
+		}
+		if req.mode == collectPlan {
+			if app.Name == req.app {
+				prioritized = append(prioritized, i)
+				continue
+			}
+			// Keep image probes for inactive other apps whenever they can establish
+			// a retained host port consumed by the planner's admission projection.
+			if artifacts.inactive[app.Name] && app.AllocatedHostPort.Status == target.Unknown && appHasPinnedListenerPort(app, artifacts.containers) {
+				others = append(others, i)
+			}
+			continue
+		}
+		others = append(others, i)
+	}
+	return append(prioritized, others...)
+}
+
+func appHasPinnedListenerPort(app target.App, containers map[string][]byte) bool {
+	if app.QuadletUnits.Value == nil {
+		return false
+	}
+	for _, unit := range *app.QuadletUnits.Value {
+		if !strings.HasSuffix(unit.Name, ".container") {
+			continue
+		}
+		if _, ok := pinnedListenerPort(string(containers[unit.Name])); ok {
+			return true
+		}
+	}
+	return false
 }

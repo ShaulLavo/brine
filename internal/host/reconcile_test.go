@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/ShaulLavo/brine/internal/apply"
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/reconcile"
@@ -30,11 +31,11 @@ func TestRecoveryFactoryBindsFreshOperationFacts(t *testing.T) {
 		t.Fatal("shared mutable executor")
 	}
 	r.inventory.generationOffset = 1
-	one, err := first.Facts.Read(context.Background())
+	one, err := first.Facts.Read(context.Background(), apply.FactsPurposeRecovery)
 	if err != nil {
 		t.Fatal(err)
 	}
-	two, err := second.Facts.Read(context.Background())
+	two, err := second.Facts.Read(context.Background(), apply.FactsPurposeRecovery)
 	if err != nil {
 		t.Fatal(err)
 	}

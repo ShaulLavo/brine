@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	udpRuntimeContainers = `podman --remote=false ps --all --format {{.Names}} {{.Label "PODMAN_SYSTEMD_UNIT"}}`
+	udpRuntimeContainers = `podman --remote=false ps --all --format {"name":{{json .Names}},"unit":{{json (.Label "PODMAN_SYSTEMD_UNIT")}}}`
 	udpRuntimeInspect    = `podman --remote=false inspect --type container --format {"name":{{json .Name}},"running":{{json .State.Running}},"unit":{{json (index .Config.Labels "PODMAN_SYSTEMD_UNIT")}},"network":{{json .HostConfig.NetworkMode}},"ports":{{json .NetworkSettings.Ports}}} systemd-hello`
 	udpRuntimeAdapt      = "caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile"
 	udpRuntimeSiteAdapt  = "caddy adapt --config /etc/caddy/brine/current/hello.caddy --adapter caddyfile"
@@ -246,7 +246,7 @@ func (h *udpRuntime) sync() {
 		h.exec[udpRuntimeSiteAdapt] = strings.ReplaceAll(h.read("../inventory/testdata/import-site.json"), "127.0.0.1:20000", "127.0.0.1:"+h.httpPort())
 	}
 	h.exec["ss -H -lunpe"], h.exec[udpRuntimeContainers] = "", ""
-	h.exec["systemctl --user show hello.service --property=ActiveState --value"] = "inactive"
+	h.exec["systemctl --user show --property=Id,ActiveState -- hello.service"] = "Id=hello.service\nActiveState=inactive\n"
 	delete(h.exec, udpRuntimeInspect)
 	delete(h.exec, "podman container exists systemd-hello")
 	delete(h.exec, "podman container inspect systemd-hello")
@@ -254,8 +254,8 @@ func (h *udpRuntime) sync() {
 		return
 	}
 	h.exec["ss -H -lunpe"] = h.socket
-	h.exec[udpRuntimeContainers] = "systemd-hello hello.service"
-	h.exec["systemctl --user show hello.service --property=ActiveState --value"] = "active"
+	h.exec[udpRuntimeContainers] = `{"name":"systemd-hello","unit":"hello.service"}`
+	h.exec["systemctl --user show --property=Id,ActiveState -- hello.service"] = "Id=hello.service\nActiveState=active\n"
 	h.exec["podman container exists systemd-hello"] = ""
 	h.exec["podman container inspect systemd-hello"] = `[{"Name":"systemd-hello","Image":"748902c9f9368aa7437b05e353c23968266b0bc882ac1d74067fc1768a102ba6","Config":{"Labels":{"PODMAN_SYSTEMD_UNIT":"hello.service"}},"State":{"Status":"running","Running":true}}]`
 	h.exec[udpRuntimeInspect] = `{"name":"systemd-hello","running":true,"unit":"hello.service","network":"pasta","ports":{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":"` + h.httpPort() + `"}],"7777/udp":[{"HostIp":"192.0.2.10","HostPort":"4433"}]}}`

@@ -18,6 +18,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/podman"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/quadlet"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/systemd"
 	"github.com/ShaulLavo/brine/internal/target"
@@ -119,7 +120,7 @@ func newRig(t testing.TB, update bool) *rig {
 		}
 	}
 	r.facts = Facts{Input: in, Routing: route}
-	r.executor = Executor{Journal: r, Releases: r, Plans: r, Facts: FactsFunc(r.readFacts), Units: r, Routes: r, Health: r, Compatibility: r, EffectTimeout: time.Second}
+	r.executor = Executor{Journal: r, Releases: r, Plans: r, Facts: factsPurposeFunc(r.readFacts), Units: r, Routes: r, Health: r, Compatibility: r, EffectTimeout: time.Second}
 	r.executor.Podman = &podman.Fake{
 		ContainerStateFunc: func(context.Context, podman.Name) (podman.ContainerState, error) {
 			return podman.ContainerState{Running: r.active, Status: "exited"}, nil
@@ -156,16 +157,16 @@ func newRig(t testing.TB, update bool) *rig {
 	configureSettledRecoveryWriter(r)
 	return r
 }
-func (r *rig) readFacts(ctx context.Context) (Facts, error) {
-	if r.intent == "preflight" {
-		return r.facts, r.hit("preflight")
+func (r *rig) readFacts(ctx context.Context, purpose FactsPurpose) (Facts, error) {
+	if _, bounded := ctx.Deadline(); !bounded {
+		panic("unbounded facts inspection: " + r.intent)
+	}
+	if purpose == FactsPurposePlan {
+		return r.facts, ctx.Err()
 	}
 	var outcome ops.StepPayload
 	if len(r.events) == 0 || r.events[len(r.events)-1].Kind != "step" || json.Unmarshal(r.events[len(r.events)-1].Payload, &outcome) != nil || outcome.Step != r.intent || outcome.Outcome != "unknown" {
 		panic("facts inspection without its journaled unknown outcome: " + r.intent)
-	}
-	if _, bounded := ctx.Deadline(); !bounded {
-		panic("unbounded facts inspection: " + r.intent)
 	}
 	return r.facts, ctx.Err()
 }
@@ -205,7 +206,7 @@ func TestRigRejectsUnjournaledFactsInspection(t *testing.T) {
 					t.Fatal("inspection recorded a mutation")
 				}
 			}()
-			_, _ = r.executor.Facts.Read(ctx)
+			_, _ = r.executor.Facts.Read(ctx, FactsPurposeEffect)
 		})
 	}
 }
@@ -277,6 +278,9 @@ func (r *rig) SetOperationState(_ context.Context, _ string, s State) error {
 	return nil
 }
 func (r *rig) CurrentRelease(context.Context, string) (Release, bool, error) {
+	if r.intent == "preflight" && r.failStep == "preflight" {
+		return Release{}, false, injected
+	}
 	if r.intent == "commit" && r.failCommitRead {
 		return Release{}, false, injected
 	}
@@ -363,7 +367,7 @@ func TestSuccessAndDeterministicJournal(t *testing.T) {
 	if r.state != Succeeded || !r.committed || r.release.PlanID != r.plan.Hash {
 		t.Fatalf("state %s release %+v", r.state, r.release)
 	}
-	want := []string{"preflight", "pull_image", "verify_image", "ensure_secrets", "stage_unit", "quiesce_old", "install_unit", "reload_units", "start_unit", "check_direct", "publish_route", "check_routed", "commit"}
+	want := []string{"pull_image", "verify_image", "ensure_secrets", "stage_unit", "quiesce_old", "install_unit", "reload_units", "start_unit", "check_direct", "publish_route", "check_routed", "commit"}
 	if !reflect.DeepEqual(r.effects, want) {
 		t.Fatalf("effects %v", r.effects)
 	}
@@ -502,14 +506,19 @@ func TestDriftRefusesBeforeMutation(t *testing.T) {
 		func(r *rig) { r.facts.Input.State.Generation++ },
 		func(r *rig) { r.facts.Input.Desired.PolicyHash = "sha256:" + strings.Repeat("f", 64) },
 		func(r *rig) { r.plan.HostPort++ },
-		func(r *rig) { r.release.Units = nil },
 	} {
 		r := newRig(t, true)
 		change(r)
-		failure(t, r.run(), Failed, "preflight")
-		if !reflect.DeepEqual(r.effects, []string{"preflight"}) {
-			t.Fatal(r.effects)
+		err := r.run()
+		if result.Classify(err).Code() != result.Conflict || r.state != Queued || len(r.effects) != 0 {
+			t.Fatalf("error %v state %s effects %v", err, r.state, r.effects)
 		}
+	}
+	r := newRig(t, true)
+	r.release.Units = nil
+	failure(t, r.run(), Failed, "preflight")
+	if len(r.effects) != 0 {
+		t.Fatal(r.effects)
 	}
 }
 func TestUnknownRouteStopsWithoutRollback(t *testing.T) {
@@ -713,7 +722,7 @@ func TestNoOpDoesNotTouchHost(t *testing.T) {
 	if err := r.run(); err != nil {
 		t.Fatal(err)
 	}
-	if r.state != Succeeded || !reflect.DeepEqual(r.effects, []string{"preflight"}) || r.committed {
+	if r.state != Succeeded || len(r.effects) != 0 || r.committed {
 		t.Fatalf("%s %v", r.state, r.effects)
 	}
 }
@@ -926,9 +935,15 @@ func TestPreflightTimeoutIsNotDrift(t *testing.T) {
 			})
 			err := r.run()
 			var failure *Error
-			if !errors.As(err, &failure) || failure.Step != "preflight" || failure.Code != "inventory_failed" || r.state != Failed || !errors.Is(err, context.DeadlineExceeded) || len(r.effects) != 0 {
-				t.Fatalf("error %v state %s effects %v", err, r.state, r.effects)
+			if !errors.As(err, &failure) || failure.Step != "preflight" || failure.Code != "inventory_failed" || result.Classify(err).Code() == result.Conflict || r.state != Queued || !errors.Is(err, context.DeadlineExceeded) || len(r.effects) != 0 || len(r.events) != 0 {
+				t.Fatalf("error %v state %s effects %v events %v", err, r.state, r.effects, r.events)
 			}
 		})
 	}
+}
+
+type factsPurposeFunc func(context.Context, FactsPurpose) (Facts, error)
+
+func (f factsPurposeFunc) Read(ctx context.Context, purpose FactsPurpose) (Facts, error) {
+	return f(ctx, purpose)
 }

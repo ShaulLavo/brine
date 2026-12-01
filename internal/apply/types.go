@@ -45,6 +45,17 @@ type PlanLoader interface {
 	LoadPlan(context.Context, string) (plan.Plan, policy.Desired, error)
 }
 
+// FactsPurpose tells the facts reader why the executor is observing the host.
+// Only the initial freshness decision requests planning-scoped evidence.
+type FactsPurpose uint8
+
+const (
+	FactsPurposeFull FactsPurpose = iota
+	FactsPurposePlan
+	FactsPurposeEffect
+	FactsPurposeRecovery
+)
+
 // FactsReader must collect fresh inventory, current policy-normalized desired
 // input, verified registry metadata and committed releases under the host lock.
 // Routing.Sites is reconstructed from those committed inputs, never live text.
@@ -53,7 +64,7 @@ type Facts struct {
 	Routing caddy.State
 }
 type FactsReader interface {
-	Read(context.Context) (Facts, error)
+	Read(context.Context, FactsPurpose) (Facts, error)
 }
 type Units interface {
 	// VerifyCurrent freshly proves the active file matches an allowed owned hash.

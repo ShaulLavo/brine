@@ -54,7 +54,7 @@ func TestRootlessListenerOwnership(t *testing.T) {
 				"podman --remote=false inspect --type container --format " + runtimePortFormat + " systemd-api": `{"name":"systemd-api","running":true,"unit":"api.service","ports":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"20080"}]}}`,
 			}
 			if tc.name == "inactive unit cannot own socket" {
-				r["systemctl --user show api.service --property=ActiveState --value"] = "inactive"
+				r["systemctl --user show --property=Id,ActiveState -- api.service"] = "Id=api.service\nActiveState=inactive\n"
 			}
 
 			if tc.name == "container-side drift" {

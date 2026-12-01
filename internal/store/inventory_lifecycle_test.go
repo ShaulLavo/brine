@@ -97,7 +97,7 @@ func inventoryLifecycleFixture(t *testing.T, s *Store) (inventory.Collector, inv
 		t.Fatal(err)
 	}
 	const listCommand = "podman --remote=false secret ls --format {{.ID}} {{.Name}}"
-	const containersCommand = `podman --remote=false ps --all --format {{.Names}} {{.Label "PODMAN_SYSTEMD_UNIT"}}`
+	const containersCommand = `podman --remote=false ps --all --format {"name":{{json .Names}},"unit":{{json (.Label "PODMAN_SYSTEMD_UNIT")}}}`
 	const liveConfigCommand = "curl --disable --noproxy * --silent --fail --max-time 2 http://127.0.0.1:2019/config/"
 	const adaptCommand = "caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile"
 	empty := read("../inventory/testdata/import-empty.json")
@@ -115,7 +115,7 @@ func TestCreateRemoveRecreateThroughProductionCollector(t *testing.T) {
 	s := openTest(t)
 	collector, runner, root, write, read := inventoryLifecycleFixture(t, s)
 	const listCommand = "podman --remote=false secret ls --format {{.ID}} {{.Name}}"
-	const containersCommand = `podman --remote=false ps --all --format {{.Names}} {{.Label "PODMAN_SYSTEMD_UNIT"}}`
+	const containersCommand = `podman --remote=false ps --all --format {"name":{{json .Names}},"unit":{{json (.Label "PODMAN_SYSTEMD_UNIT")}}}`
 	const liveConfigCommand = "curl --disable --noproxy * --silent --fail --max-time 2 http://127.0.0.1:2019/config/"
 	const adaptCommand = "caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile"
 	empty := read("../inventory/testdata/import-empty.json")
@@ -159,8 +159,8 @@ func TestCreateRemoveRecreateThroughProductionCollector(t *testing.T) {
 		runner[adaptCommand] = read("../inventory/testdata/import-global.json")
 		runner[liveConfigCommand] = runner[adaptCommand]
 		runner["caddy adapt --config /etc/caddy/brine/current/hello.caddy --adapter caddyfile"] = read("../inventory/testdata/import-site.json")
-		runner[containersCommand] = "systemd-hello hello.service"
-		runner["systemctl --user show hello.service --property=ActiveState --value"] = "active"
+		runner[containersCommand] = `{"name":"systemd-hello","unit":"hello.service"}`
+		runner["systemctl --user show --property=Id,ActiveState -- hello.service"] = "Id=hello.service\nActiveState=active\n"
 		for _, file := range []struct{ command, fixture string }{
 			{"image inspect ghcr.io/team/hello@" + p.Image.Digest, "image-inspect.json"},
 			{"image inspect ghcr.io/team/hello@" + *p.Image.ManifestDigest.Value, "platform-image-inspect.json"},

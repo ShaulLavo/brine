@@ -2,15 +2,14 @@ package inventory
 
 import (
 	"context"
-	"strings"
 
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
-const containerInventoryFormat = `{{.Names}} {{.Label "PODMAN_SYSTEMD_UNIT"}}`
+const containerInventoryFormat = `{"name":{{json .Names}},"unit":{{json (.Label "PODMAN_SYSTEMD_UNIT")}}}`
 
-func (c Collector) absence(ctx context.Context, s *target.Snapshot, artifacts appArtifacts, control *target.ControlInventory, udpPorts target.Observation[[]target.Port]) {
+func (c Collector) absence(ctx context.Context, s *target.Snapshot, req collectionRequest, artifacts *appArtifacts, control *target.ControlInventory, udpPorts target.Observation[[]target.Port]) {
 	if udpPorts.Status != target.KnownStatus || !artifacts.runner || s.Apps.Status != target.KnownStatus || s.Generation.Status != target.KnownStatus || s.UsedPorts.Status != target.KnownStatus || s.PortOwners.Status != target.KnownStatus {
 		return
 	}
@@ -25,6 +24,9 @@ func (c Collector) absence(ctx context.Context, s *target.Snapshot, artifacts ap
 	}
 	candidates := []int{}
 	for i, app := range *s.Apps.Value {
+		if req.mode == collectStatus && app.Name != req.app {
+			continue
+		}
 		state, recorded := states[app.Name]
 		retired := recorded && state.Status == target.Absent && (control.Target != nil || state.NeverReleased)
 		if app.UnitsAbsent() && (!recorded || retired) {
@@ -34,28 +36,13 @@ func (c Collector) absence(ctx context.Context, s *target.Snapshot, artifacts ap
 	if len(candidates) == 0 {
 		return
 	}
-	out, err := c.probe(ctx, containerOutputLimit, "podman", "--remote=false", "ps", "--all", "--format", containerInventoryFormat)
-	if err != nil {
+	listing := c.ensureContainerListing(ctx, artifacts)
+	if !listing.valid {
 		return
-	}
-	containers := map[string]bool{}
-	units := map[string]bool{}
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		if len(fields) > 2 || !safeToken.MatchString(fields[0]) || len(fields) == 2 && !safeToken.MatchString(fields[1]) {
-			return
-		}
-		containers[fields[0]] = true
-		if len(fields) == 2 {
-			units[fields[1]] = true
-		}
 	}
 	for _, i := range candidates {
 		app := &(*s.Apps.Value)[i]
-		if containers[app.Name] || containers["systemd-"+app.Name] || containers["systemd-brine-"+app.Name] || units[app.Name+".service"] || units["brine-"+app.Name+".service"] {
+		if listing.hasApp(app.Name) {
 			continue
 		}
 		state := states[app.Name]

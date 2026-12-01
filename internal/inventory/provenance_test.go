@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -336,4 +338,349 @@ func TestBrineImportRequiresRootExecutionContext(t *testing.T) {
 			}
 		})
 	}
+}
+
+func manyAppParityFixture(t *testing.T) (fixtureFS, *batchFakeRunner, target.ControlInventory, plan.Input) {
+	t.Helper()
+	f, r, control := manyAppFixture(t, 5)
+	routesFS, routesRunner := productionRoutes(t, false)
+	for k, v := range routesFS.files {
+		if strings.HasPrefix(k, "/etc/caddy") {
+			f.files[k] = v
+		}
+	}
+	for k, v := range routesFS.dirs {
+		if strings.HasPrefix(k, "/etc/caddy") {
+			f.dirs[k] = v
+		}
+	}
+	for k, v := range routesFS.links {
+		if strings.HasPrefix(k, "/etc/caddy") {
+			f.links[k] = v
+		}
+	}
+	for k, v := range routesRunner {
+		r.base[k] = v
+	}
+	r.base["systemctl --version"] = "systemd 257 (257.2-1)"
+	r.base["podman version --format json"] = `{"Client":{"Version":"5.4.2"}}`
+	r.base["passt --version"] = "passt 0.0~git20250503.587980c"
+	r.base["caddy version"] = "2.6.2"
+	const repository = "registry.example/app@"
+	index := "sha256:" + strings.Repeat("a", 64)
+	manifest := "sha256:" + strings.Repeat("b", 64)
+	imageInspect, err := os.ReadFile("../podman/testdata/image-inspect.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	platformInspect, err := os.ReadFile("../podman/testdata/platform-image-inspect.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.execResults["image exists "+repository+index] = ""
+	r.execResults["image exists "+repository+manifest] = ""
+	r.execResults["image inspect "+repository+index] = string(imageInspect)
+	r.execResults["image inspect "+repository+manifest] = string(platformInspect)
+	// Give app-00 (inactive, uncommitted) a rendered unit on port 20000 so stopped-image fallback retains 20000.
+	dir := "/home/brine/.config/containers/systemd"
+	f.files[dir+"/app-00.container"] = "# Brine-owned plan=" + index + "\n# IndexDigest=" + index + "\n# PlatformManifestDigest=" + manifest + "\n# Platform=linux/arm64\n[Container]\nImage=" + repository + manifest + "\nPublishPort=127.0.0.1:20000:8080\n"
+	// Put active app-01 on port 20001 and expose a busy TCP listener on 20001.
+	f.files[dir+"/app-01.container"] = "# Brine-owned plan=" + index + "\n[Container]\nPublishPort=127.0.0.1:20001:8080\n"
+	r.inspectRecords["systemd-app-01"] = `{"name":"systemd-app-01","running":true,"unit":"app-01.service","network":"pasta","ports":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"20001"}]}}`
+	r.base["ss -H -ltnpe"] = "LISTEN 0 128 127.0.0.1:20001 0.0.0.0:*"
+	in := routePlanInput(t, "ready-arm64")
+	in.Desired.Name = "newapp"
+	in.Desired.Domains = []spec.Domain{"newapp.example.com"}
+	in.State.Generation = 1
+	return f, r, control, in
+}
+
+func TestManyAppConnectedPlanAndApplyParity(t *testing.T) {
+	cases := []struct {
+		name     string
+		mutate   func(fixtureFS, *batchFakeRunner, *target.ControlInventory, *plan.Input)
+		wantKind plan.Kind
+		wantPort target.Port
+		wantCode plan.ConflictCode
+	}{
+		{
+			name:     "busy_port_and_inactive_uncommitted_retained_port",
+			mutate:   func(fixtureFS, *batchFakeRunner, *target.ControlInventory, *plan.Input) {},
+			wantKind: plan.Create,
+			wantPort: 20002, // skips 20000 (inactive uncommitted app-00 retained port) and 20001 (busy app-01 port)
+		},
+		{
+			name: "unknown_allocation_on_other_app",
+			mutate: func(_ fixtureFS, r *batchFakeRunner, _ *target.ControlInventory, _ *plan.Input) {
+				delete(r.inspectRecords, "systemd-app-03")
+			},
+			wantKind: plan.Conflict,
+			wantCode: plan.UnknownFacts,
+		},
+		{
+			name: "caddy_domain_claim",
+			mutate: func(_ fixtureFS, _ *batchFakeRunner, _ *target.ControlInventory, in *plan.Input) {
+				in.Desired.Domains = []spec.Domain{"hello.example.com"}
+			},
+			wantKind: plan.Conflict,
+			wantCode: plan.DomainOwned,
+		},
+		{
+			name: "udp_current_overlap",
+			mutate: func(_ fixtureFS, r *batchFakeRunner, _ *target.ControlInventory, in *plan.Input) {
+				in.Desired.UDP = &policy.UDPDesired{
+					ContainerPort: 7777,
+					Exposure:      spec.UDPPublic,
+					Grant: policy.UDPGrant{
+						App:           "newapp",
+						Exposure:      spec.UDPPublic,
+						BindAddress:   "192.0.2.10",
+						ClientAddress: "relay.example.test",
+						HostPorts:     policy.PortRange{Min: 4433, Max: 4433},
+					},
+				}
+				in.State.UDP = &plan.UDPState{
+					Incarnations: []plan.AppIncarnation{{App: "app-02", ID: strings.Repeat("b", 32)}},
+					Reservations: []plan.UDPReservation{{
+						ID: "udp-other", App: "app-02", Incarnation: strings.Repeat("b", 32),
+						State: "active", Endpoint: plan.UDPEndpoint{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433},
+					}},
+				}
+				r.base["ss -H -lunpe"] = `UNCONN 0 0 192.0.2.10:4433 0.0.0.0:*`
+			},
+			wantKind: plan.Conflict,
+			wantCode: plan.UDPPortOwned,
+		},
+		{
+			name: "udp_past_remnant_overlap",
+			mutate: func(_ fixtureFS, r *batchFakeRunner, _ *target.ControlInventory, in *plan.Input) {
+				in.Desired.UDP = &policy.UDPDesired{
+					ContainerPort: 7777,
+					Exposure:      spec.UDPPublic,
+					Grant: policy.UDPGrant{
+						App:           "newapp",
+						Exposure:      spec.UDPPublic,
+						BindAddress:   "192.0.2.10",
+						ClientAddress: "relay.example.test",
+						HostPorts:     policy.PortRange{Min: 4433, Max: 4433},
+					},
+				}
+				in.State.UDP = &plan.UDPState{
+					Incarnations: []plan.AppIncarnation{{App: "retired-app", ID: strings.Repeat("d", 32)}},
+					Reservations: []plan.UDPReservation{{
+						ID: "udp-old", App: "retired-app", Incarnation: strings.Repeat("d", 32),
+						State: "releasing", Owner: "op-remove", Endpoint: plan.UDPEndpoint{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433},
+					}},
+				}
+				r.base["ss -H -lunpe"] = `UNCONN 0 0 0.0.0.0:4433 0.0.0.0:*`
+			},
+			wantKind: plan.Conflict,
+			wantCode: plan.UDPPortOwned,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, r, control, baseIn := manyAppParityFixture(t)
+			tc.mutate(f, r, &control, &baseIn)
+			var gotOpID, gotPlanID string
+			c := Collector{
+				FS:             f,
+				Runner:         r,
+				IdentityKey:    []byte("fixture-only-key"),
+				StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil },
+				OperationState: func(_ context.Context, id, planID string) (target.ControlInventory, error) {
+					gotOpID, gotPlanID = id, planID
+					return control, nil
+				},
+			}
+			fullSnap, err := c.Collect(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			planSnap, err := c.CollectPlan(t.Context(), string(baseIn.Desired.Name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			opSnap, err := c.CollectPlanFor(t.Context(), "op-parity", "plan-parity", string(baseIn.Desired.Name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotOpID != "op-parity" || gotPlanID != "plan-parity" {
+				t.Fatalf("CollectPlanFor forwarded (%q, %q)", gotOpID, gotPlanID)
+			}
+			buildFor := func(snap target.Snapshot) plan.Plan {
+				in := baseIn
+				in.Snapshot = snap
+				in.State.Target = snap.Identity
+				in.State.Generation = *snap.Generation.Value
+				p, buildErr := plan.Build(in)
+				if buildErr != nil {
+					t.Fatal(buildErr)
+				}
+				return p
+			}
+			fullPlan := buildFor(fullSnap)
+			scopedPlan := buildFor(planSnap)
+			opPlan := buildFor(opSnap)
+			if fullPlan.Kind != tc.wantKind {
+				t.Fatalf("kind=%s want %s (conflicts=%+v)", fullPlan.Kind, tc.wantKind, fullPlan.Conflicts)
+			}
+			if tc.wantPort != 0 && fullPlan.HostPort != tc.wantPort {
+				t.Fatalf("hostPort=%d want %d", fullPlan.HostPort, tc.wantPort)
+			}
+			if tc.wantCode != "" {
+				found := false
+				for _, conflict := range fullPlan.Conflicts {
+					if conflict.Code == tc.wantCode {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("missing expected conflict %s in %+v", tc.wantCode, fullPlan.Conflicts)
+				}
+			}
+			for label, candidate := range map[string]plan.Plan{"CollectPlan": scopedPlan, "CollectPlanFor": opPlan} {
+				if candidate.Kind != fullPlan.Kind || candidate.Hash != fullPlan.Hash || candidate.HostPort != fullPlan.HostPort {
+					t.Fatalf("%s diverged from Collect: got=(%s %s port=%d) want=(%s %s port=%d)", label, candidate.Kind, candidate.Hash, candidate.HostPort, fullPlan.Kind, fullPlan.Hash, fullPlan.HostPort)
+				}
+				if !bytes.Equal(candidate.DecisionInput(), fullPlan.DecisionInput()) {
+					t.Fatalf("%s canonical decision input diverged from Collect:\ngot:  %s\nwant: %s", label, candidate.DecisionInput(), fullPlan.DecisionInput())
+				}
+				if !reflect.DeepEqual(candidate.Conflicts, fullPlan.Conflicts) {
+					t.Fatalf("%s conflicts diverged: got=%+v want=%+v", label, candidate.Conflicts, fullPlan.Conflicts)
+				}
+			}
+		})
+	}
+
+	t.Run("apply_drift_refusal_parity_after_busy_port_change", func(t *testing.T) {
+		f, r, control, baseIn := manyAppParityFixture(t)
+		c := Collector{
+			FS:             f,
+			Runner:         r,
+			IdentityKey:    []byte("fixture-only-key"),
+			StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil },
+			OperationState: func(context.Context, string, string) (target.ControlInventory, error) { return control, nil },
+		}
+		initialSnap, err := c.CollectPlan(t.Context(), "newapp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := baseIn
+		in.Snapshot = initialSnap
+		in.State.Target = initialSnap.Identity
+		in.State.Generation = *initialSnap.Generation.Value
+		planned, err := plan.Build(in)
+		if err != nil || planned.Kind != plan.Create || planned.HostPort != 20002 {
+			t.Fatalf("initial plan=%+v err=%v", planned, err)
+		}
+		// Simulate a foreign listener seizing port 20002 before apply executes.
+		r.base["ss -H -ltnpe"] = "LISTEN 0 128 127.0.0.1:20001 0.0.0.0:*\nLISTEN 0 128 127.0.0.1:20002 0.0.0.0:*"
+		fullAfter, err := c.Collect(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		opAfter, err := c.CollectPlanFor(t.Context(), "op-drift", planned.Hash, "newapp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		inFull := baseIn
+		inFull.Snapshot = fullAfter
+		inFull.State.Target = fullAfter.Identity
+		inFull.State.Generation = *fullAfter.Generation.Value
+		rebuiltFull, err := plan.Build(inFull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inOp := baseIn
+		inOp.Snapshot = opAfter
+		inOp.State.Target = opAfter.Identity
+		inOp.State.Generation = *opAfter.Generation.Value
+		rebuiltOp, err := plan.Build(inOp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rebuiltFull.Hash == planned.Hash || rebuiltOp.Hash != rebuiltFull.Hash || !bytes.Equal(rebuiltOp.DecisionInput(), rebuiltFull.DecisionInput()) {
+			t.Fatalf("apply drift rebuild diverged: planned=%s full=%s op=%s", planned.Hash, rebuiltFull.Hash, rebuiltOp.Hash)
+		}
+		driftFull, err := plan.CompareDecisionInputs(planned.DecisionInput(), rebuiltFull.DecisionInput())
+		if err != nil {
+			t.Fatal(err)
+		}
+		driftOp, err := plan.CompareDecisionInputs(planned.DecisionInput(), rebuiltOp.DecisionInput())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(driftOp, driftFull) || driftOp.Changed == 0 {
+			t.Fatalf("drift paths diverged: op=%+v full=%+v", driftOp, driftFull)
+		}
+	})
+
+	t.Run("foreign_listener_taken_during_inspect_changes_rebuilt_plan_hash", testForeignListenerTakenDuringInspectChangesRebuiltPlanHash)
+}
+
+func testForeignListenerTakenDuringInspectChangesRebuiltPlanHash(t *testing.T) {
+	f, r, control, baseIn := manyAppParityFixture(t)
+	c := Collector{
+		FS:             f,
+		Runner:         r,
+		IdentityKey:    []byte("fixture-only-key"),
+		StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil },
+		OperationState: func(context.Context, string, string) (target.ControlInventory, error) { return control, nil },
+	}
+	initialSnap, err := c.CollectPlan(t.Context(), "newapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := baseIn
+	in.Snapshot = initialSnap
+	in.State.Target = initialSnap.Identity
+	in.State.Generation = *initialSnap.Generation.Value
+	planned, err := plan.Build(in)
+	if err != nil || planned.Kind != plan.Create || planned.HostPort != 20002 {
+		t.Fatalf("initial plan=%+v err=%v", planned, err)
+	}
+	r.commands = nil
+	r.onInspect = func(_ context.Context, _ []string) (string, error, bool) {
+		r.mu.Lock()
+		r.base["ss -H -ltnpe"] = "LISTEN 0 128 127.0.0.1:20001 0.0.0.0:*\nLISTEN 0 128 127.0.0.1:20002 0.0.0.0:*"
+		r.mu.Unlock()
+		return "", nil, false
+	}
+	opAfter, err := c.CollectPlanFor(t.Context(), "op-mid-inspect", planned.Hash, "newapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastInspect, firstSS := inspectAndListenerOrder(r.commands)
+	if lastInspect < 0 || firstSS < 0 || firstSS < lastInspect {
+		t.Fatalf("expected ss capture after inspect batches: lastInspect=%d firstSS=%d cmds=%v", lastInspect, firstSS, r.commands)
+	}
+	if opAfter.UsedPorts.Value == nil || !slices.Contains(*opAfter.UsedPorts.Value, target.Port(20002)) {
+		t.Fatalf("operation-bound collection missed foreign listener taken during inspect: used=%+v", opAfter.UsedPorts)
+	}
+	inAfter := baseIn
+	inAfter.Snapshot = opAfter
+	inAfter.State.Target = opAfter.Identity
+	inAfter.State.Generation = *opAfter.Generation.Value
+	rebuilt, err := plan.Build(inAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rebuilt.Hash == planned.Hash || rebuilt.HostPort == planned.HostPort {
+		t.Fatalf("rebuilt plan missed port taken during inspect: planned=(%s port=%d) rebuilt=(%s port=%d)", planned.Hash, planned.HostPort, rebuilt.Hash, rebuilt.HostPort)
+	}
+}
+
+func inspectAndListenerOrder(commands []string) (int, int) {
+	lastInspect, firstSS := -1, -1
+	for i, cmd := range commands {
+		if strings.HasPrefix(cmd, "podman --remote=false inspect ") {
+			lastInspect = i
+		}
+		if firstSS == -1 && strings.HasPrefix(cmd, "ss -H ") {
+			firstSS = i
+		}
+	}
+	return lastInspect, firstSS
 }

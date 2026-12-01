@@ -1,14 +1,12 @@
 package apply
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"maps"
 	"reflect"
 
 	"github.com/ShaulLavo/brine/internal/caddy"
-	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/result"
@@ -33,32 +31,11 @@ func (e *Executor) runRemove(ctx context.Context, id string, p plan.Plan, d poli
 	if e.Facts == nil || e.Releases == nil || !desiredMatches(p, d) || len(p.Conflicts) != 0 || p.Kind != plan.Update && p.Kind != plan.NoOp {
 		return result.New(result.Conflict, nil)
 	}
-	facts, err := e.Facts.Read(ctx)
-	if err != nil {
+	x := &execution{executor: e, id: id, plan: p, desired: d}
+	if err := x.observeFreshness(ctx, FactsPurposePlan); err != nil {
 		return err
 	}
-	op, err := e.Journal.GetOperation(ctx, id)
-	if err != nil {
-		return err
-	}
-	input, _, err := plan.RebuildInput(facts.Input, p, []string{op.ID})
-	if err != nil {
-		return err
-	}
-	fresh, err := plan.BuildRemove(input)
-	if err != nil {
-		return err
-	}
-	original, err := p.CanonicalBytes()
-	if err != nil {
-		return err
-	}
-	rebuilt, err := fresh.CanonicalBytes()
-	if err != nil || !bytes.Equal(original, rebuilt) {
-		return result.New(result.Conflict, errors.Join(err, ops.RecordPlanDrift(ctx, e.Journal, id, p, fresh)))
-	}
-	x := &execution{executor: e, id: id, plan: p, desired: d, facts: facts}
-	if err = x.step(ctx, "preflight", Preflight, "drift", func(ctx context.Context) error {
+	if err := x.step(ctx, "preflight", Preflight, "drift", func(ctx context.Context) error {
 		if p.Kind == plan.NoOp {
 			return nil
 		}
@@ -78,6 +55,7 @@ func (e *Executor) runRemove(ctx context.Context, id string, p plan.Plan, d poli
 		if _, ok = e.Releases.(RetirementStore); !ok || e.Systemd == nil || e.Podman == nil {
 			return errors.New("apply: removal runtime adapters required")
 		}
+		var err error
 		x.previous, x.hasPrevious, err = e.Releases.CurrentRelease(ctx, p.App)
 		if err != nil {
 			return err

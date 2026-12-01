@@ -84,7 +84,7 @@ func (x *execution) reconcileUnknown(ctx context.Context, step string) resolutio
 	switch step {
 	case "withdraw_route", "remove_unit":
 		if x.executor.Facts != nil {
-			_, _ = x.executor.Facts.Read(ctx)
+			_, _ = x.executor.Facts.Read(ctx, FactsPurposeEffect)
 		}
 	case "retire_app":
 		if store, ok := x.executor.Releases.(RetirementStore); ok && x.plan.Removal != nil {
@@ -147,7 +147,7 @@ func (x *execution) reconcileUnknown(ctx context.Context, step string) resolutio
 		if writer != writerStopped || x.executor.Facts == nil {
 			break
 		}
-		facts, err := x.executor.Facts.Read(ctx)
+		facts, err := x.executor.Facts.Read(ctx, FactsPurposeEffect)
 		if err != nil {
 			break
 		}

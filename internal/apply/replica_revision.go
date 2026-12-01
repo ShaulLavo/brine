@@ -32,7 +32,7 @@ func (x *execution) reviseReplica(ctx context.Context, completed map[string]bool
 
 func (x *execution) commitReplicaMetadata(ctx context.Context) error {
 	// A replica change must not conceal drift in the untouched app or route.
-	facts, err := x.executor.Facts.Read(ctx)
+	facts, err := x.executor.Facts.Read(ctx, FactsPurposeEffect)
 	if err != nil || !desiredMatches(x.plan, facts.Input.Desired) || !releaseArtifactsObserved(facts, x.previous, x.plan.App) || x.plan.ReplicaPrevious == nil || facts.Routing.Generation != x.plan.ReplicaPrevious.RoutingGeneration || facts.Routing.Files[x.previous.CaddyFile.Name] != x.previous.CaddyFile.Hash {
 		return &Error{Step: "commit", Code: "interrupted", Cause: err}
 	}

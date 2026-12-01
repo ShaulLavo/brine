@@ -18,7 +18,7 @@ func retainedFixture(t *testing.T) (Collector, fakeRunner, plan.Input) {
 	f.files["/etc/passwd"] = "brine:x:1001:1001::/home/brine:/bin/sh\n"
 	f.files["/proc/self/status"] = "Uid:\t1001\t1001\t1001\t1001\n"
 	f.dirs["/home/brine/.config/containers/systemd"] = []os.DirEntry{}
-	r := fakeRunner{"uname -m": "aarch64", "podman --remote=false secret ls --format {{.ID}} {{.Name}}": "fixture-id brine.fixture.fixture-token.v1", "podman --remote=false ps --all --format {{.Names}} {{.Label \"PODMAN_SYSTEMD_UNIT\"}}": "", "ss -H -ltnpe": "", "ss -H -lunpe": ""}
+	r := fakeRunner{"uname -m": "aarch64", "podman --remote=false secret ls --format {{.ID}} {{.Name}}": "fixture-id brine.fixture.fixture-token.v1", "podman --remote=false ps --all --format " + containerInventoryFormat: "", "ss -H -ltnpe": "", "ss -H -lunpe": ""}
 	raw, err := os.ReadFile("../target/testdata/ready-arm64.json")
 	if err != nil {
 		t.Fatal(err)
@@ -134,22 +134,37 @@ func TestRetainedAbsenceRequiresAffirmativeEvidence(t *testing.T) {
 			c.FS.(fixtureFS).failures["/home/brine/.config/containers/systemd"] = os.ErrPermission
 		}},
 		{"unowned named container", func(_ *Collector, r fakeRunner) {
-			r["podman --remote=false ps --all --format "+containerInventoryFormat] = "fixture"
+			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"fixture","unit":""}`
 		}},
 		{"orphan container", func(_ *Collector, r fakeRunner) {
-			r["podman --remote=false ps --all --format "+containerInventoryFormat] = "systemd-fixture fixture.service"
+			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"systemd-fixture","unit":"fixture.service"}`
 		}},
 		{"foreign named container", func(_ *Collector, r fakeRunner) {
-			r["podman --remote=false ps --all --format "+containerInventoryFormat] = "systemd-fixture foreign.service"
+			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"systemd-fixture","unit":"foreign.service"}`
 		}},
 		{"container with renamed owner", func(_ *Collector, r fakeRunner) {
-			r["podman --remote=false ps --all --format "+containerInventoryFormat] = "renamed fixture.service"
+			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"renamed","unit":"fixture.service"}`
 		}},
 		{"unreadable containers", func(_ *Collector, r fakeRunner) {
 			delete(r, "podman --remote=false ps --all --format "+containerInventoryFormat)
 		}},
 		{"malformed containers", func(_ *Collector, r fakeRunner) {
 			r["podman --remote=false ps --all --format "+containerInventoryFormat] = "bad container row"
+		}},
+		{"duplicate container name", func(_ *Collector, r fakeRunner) {
+			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"systemd-other","unit":"other.service"}` + "\n" + `{"name":"systemd-other","unit":"other.service"}`
+		}},
+		{"duplicate JSON name field", func(_ *Collector, r fakeRunner) {
+			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"systemd-fixture","name":"systemd-other","unit":"other.service"}`
+		}},
+		{"duplicate JSON unit field", func(_ *Collector, r fakeRunner) {
+			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"systemd-other","unit":"fixture.service","unit":"other.service"}`
+		}},
+		{"whitespace in container label", func(_ *Collector, r fakeRunner) {
+			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"systemd-other","unit":"other.service extra"}`
+		}},
+		{"newline in container label", func(_ *Collector, r fakeRunner) {
+			r["podman --remote=false ps --all --format "+containerInventoryFormat] = `{"name":"systemd-other","unit":"other.service\n"}`
 		}},
 		{"unowned listener", func(_ *Collector, r fakeRunner) { r["ss -H -ltnpe"] = "LISTEN 0 128 127.0.0.1:20000 0.0.0.0:*" }},
 		{"unowned UDP listener", func(_ *Collector, r fakeRunner) { r["ss -H -lunpe"] = "UNCONN 0 0 *:20000 *:*" }},
@@ -187,7 +202,8 @@ func TestRetiredAllocationCanBeOwnedByAnotherApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Identity = *state.Target
-	c.absence(context.Background(), &s, appArtifacts{runner: true}, &state, target.Known([]target.Port{}))
+	artifacts := appArtifacts{runner: true}
+	c.absence(context.Background(), &s, collectionRequest{mode: collectFull}, &artifacts, &state, target.Known([]target.Port{}))
 	if (*s.Apps.Value)[0].AllocatedHostPort.Status != target.Absent {
 		t.Fatal("retired allocation treated as a live reservation")
 	}
@@ -220,7 +236,8 @@ func TestRetiredTCPAllocationDoesNotHideUDPRemnant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.absence(context.Background(), &in.Snapshot, appArtifacts{runner: true}, &state, udpPorts)
+			artifacts := appArtifacts{runner: true}
+			c.absence(context.Background(), &in.Snapshot, collectionRequest{mode: collectFull}, &artifacts, &state, udpPorts)
 			imageStatus := (*in.Snapshot.Apps.Value)[0].Image.Status
 			p, err := plan.Build(in)
 			if err != nil {

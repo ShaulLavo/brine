@@ -19,13 +19,17 @@ import (
 var appName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 type appArtifacts struct {
+	ready        bool
+	runner       bool
 	publications map[string]publication
 	containers   map[string][]byte
-	runner       bool
+	stems        map[string]string
 	inactive     map[string]bool
+	listing      containerListing
+	listingRead  bool
 }
 
-func (c Collector) apps(ctx context.Context, s *target.Snapshot, home string, exists bool, control *target.ControlInventory) appArtifacts {
+func (c Collector) discoverApps(ctx context.Context, s *target.Snapshot, home string, exists bool, control *target.ControlInventory) appArtifacts {
 	if s.Runner.User.Status == target.Unknown {
 		return appArtifacts{}
 	}
@@ -33,69 +37,24 @@ func (c Collector) apps(ctx context.Context, s *target.Snapshot, home string, ex
 		s.Apps = target.Known([]target.App{})
 		return appArtifacts{}
 	}
-	dir := filepath.Join(home, ".config/containers/systemd")
-	entries, e := c.FS.ReadDir(ctx, dir)
-	if e != nil && !errors.Is(e, fs.ErrNotExist) {
+	byApp, containerData, ok := c.readQuadletDir(ctx, filepath.Join(home, ".config/containers/systemd"))
+	if !ok {
 		return appArtifacts{}
 	}
-	if errors.Is(e, fs.ErrNotExist) {
-		entries = []fs.DirEntry{}
-	}
-	byApp := map[string][]target.Unit{}
-	containerData := map[string][]byte{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() {
-			continue
-		}
-		ext := filepath.Ext(name)
-		switch ext {
-		case ".container", ".volume", ".network", ".pod", ".kube", ".build", ".image", ".artifact":
-		default:
-			continue
-		}
-		data, err := c.FS.ReadFile(ctx, filepath.Join(dir, name))
-		if err != nil {
-			return appArtifacts{}
-		}
-		app := strings.TrimSuffix(strings.TrimPrefix(name, "brine-"), ext)
-		if renderedUnitMarker.Match(data) {
-			app = strings.TrimSuffix(name, ext)
-		} else if !strings.HasPrefix(name, "brine-") {
-			continue
-		}
-		if !appName.MatchString(app) {
-			continue
-		}
-		byApp[app] = append(byApp[app], target.Unit{Name: name, Hash: digest(data)})
-		if ext == ".container" {
-			containerData[name] = data
-		}
-	}
-
-	secrets := []target.Secret{}
 	runnerIdentity := c.isRunner(ctx, home)
+	var secretsByOwner map[string][]target.Secret
 	if runnerIdentity {
 		out, err := c.probe(ctx, secretOutputLimit, "podman", "--remote=false", "secret", "ls", "--format", "{{.ID}} {{.Name}}")
 		if err != nil {
 			return appArtifacts{}
 		}
-		var ok bool
-		secrets, ok = secretRecords(out)
+		secretsByOwner, ok = indexSecrets(out)
 		if !ok {
 			return appArtifacts{}
 		}
-		for _, secret := range secrets {
-			if !strings.HasPrefix(secret.Name, "brine.") {
-				continue
-			}
-			candidates := secretAppNames(secret.Name)
-			// Dotted names identify app ownership without guessing.
-			if len(candidates) != 1 {
-				return appArtifacts{}
-			}
-			if _, ok := byApp[candidates[0]]; !ok {
-				byApp[candidates[0]] = []target.Unit{}
+		for owner := range secretsByOwner {
+			if _, exists := byApp[owner]; !exists {
+				byApp[owner] = []target.Unit{}
 			}
 		}
 	} else if len(byApp) == 0 {
@@ -103,23 +62,99 @@ func (c Collector) apps(ctx context.Context, s *target.Snapshot, home string, ex
 	}
 	if control != nil {
 		for _, app := range control.Apps {
-			if _, ok := byApp[app.Name]; !ok {
+			if _, exists := byApp[app.Name]; !exists {
 				byApp[app.Name] = []target.Unit{}
 			}
 		}
 	}
-	publications := map[string]publication{}
-	inactive := map[string]bool{}
 	apps := make([]target.App, 0, len(byApp))
-	for app, units := range byApp {
+	stems := map[string]string{}
+	for name, units := range byApp {
 		sort.Slice(units, func(i, j int) bool { return units[i].Name < units[j].Name })
-		a := c.runtimeApp(ctx, app, units, runnerIdentity, publications, inactive, secrets)
-		apps = append(apps, a)
+		app := target.App{
+			UDPPublication:    unknown[target.UDPPublication](),
+			Name:              name,
+			Image:             unknown[target.Image](),
+			AllocatedHostPort: unknown[target.Port](),
+			QuadletUnits:      target.Known(units),
+			Secrets:           unknown[[]target.Secret](),
+		}
+		if runnerIdentity {
+			observed := secretsByOwner[name]
+			if observed == nil {
+				observed = []target.Secret{}
+			}
+			app.Secrets = target.Known(observed)
+		}
+		if stem, eligible := containerStem(units); eligible {
+			stems[name] = stem
+		}
+		apps = append(apps, app)
 	}
 	sort.Slice(apps, func(i, j int) bool { return apps[i].Name < apps[j].Name })
-
 	s.Apps = target.Known(apps)
-	return appArtifacts{publications: publications, containers: containerData, runner: runnerIdentity, inactive: inactive}
+	return appArtifacts{
+		ready:        true,
+		runner:       runnerIdentity,
+		publications: map[string]publication{},
+		containers:   containerData,
+		stems:        stems,
+		inactive:     map[string]bool{},
+	}
+}
+
+func (c Collector) readQuadletDir(ctx context.Context, dir string) (map[string][]target.Unit, map[string][]byte, bool) {
+	entries, e := c.FS.ReadDir(ctx, dir)
+	if e != nil && !errors.Is(e, fs.ErrNotExist) {
+		return nil, nil, false
+	}
+	if errors.Is(e, fs.ErrNotExist) {
+		entries = []fs.DirEntry{}
+	}
+	byApp := map[string][]target.Unit{}
+	containerData := map[string][]byte{}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		ext := filepath.Ext(name)
+		if !isQuadletExt(ext) {
+			continue
+		}
+		data, err := c.FS.ReadFile(ctx, filepath.Join(dir, name))
+		if err != nil {
+			return nil, nil, false
+		}
+		app, ok := quadletOwner(name, ext, data)
+		if !ok {
+			continue
+		}
+		byApp[app] = append(byApp[app], target.Unit{Name: name, Hash: digest(data)})
+		if ext == ".container" {
+			containerData[name] = data
+		}
+	}
+	return byApp, containerData, true
+}
+
+func isQuadletExt(ext string) bool {
+	switch ext {
+	case ".container", ".volume", ".network", ".pod", ".kube", ".build", ".image", ".artifact":
+		return true
+	default:
+		return false
+	}
+}
+
+func quadletOwner(name, ext string, data []byte) (string, bool) {
+	app := strings.TrimSuffix(strings.TrimPrefix(name, "brine-"), ext)
+	if renderedUnitMarker.Match(data) {
+		app = strings.TrimSuffix(name, ext)
+	} else if !strings.HasPrefix(name, "brine-") {
+		return "", false
+	}
+	return app, appName.MatchString(app)
 }
 
 func (c Collector) isRunner(ctx context.Context, home string) bool {
@@ -329,8 +364,8 @@ func adminBinding(data []byte) target.Observation[bool] {
 	return target.Known(ip.IsLoopback())
 }
 
-func secretRecords(out string) ([]target.Secret, bool) {
-	secrets := []target.Secret{}
+func indexSecrets(out string) (map[string][]target.Secret, bool) {
+	byOwner := map[string][]target.Secret{}
 	names := map[string]bool{}
 	ids := map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
@@ -343,19 +378,23 @@ func secretRecords(out string) ([]target.Secret, bool) {
 		}
 		ids[f[0]] = true
 		names[f[1]] = true
-		secrets = append(secrets, target.Secret{ID: f[0], Name: f[1]})
+		if !strings.HasPrefix(f[1], "brine.") {
+			continue
+		}
+		// Dotted names identify app ownership without guessing.
+		if !ops.ValidSecretVersionName(f[1]) {
+			return nil, false
+		}
+		owner := strings.Split(f[1], ".")[1]
+		byOwner[owner] = append(byOwner[owner], target.Secret{ID: f[0], Name: f[1]})
 	}
-	return secrets, true
+	for _, list := range byOwner {
+		sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	}
+	return byOwner, true
 }
 
 func sameJSON(a, b []byte) bool {
 	var left, right any
 	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && reflect.DeepEqual(left, right)
-}
-
-func secretAppNames(name string) []string {
-	if !ops.ValidSecretVersionName(name) {
-		return nil
-	}
-	return []string{strings.Split(name, ".")[1]}
 }

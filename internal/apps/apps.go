@@ -78,11 +78,40 @@ type RollbackPlan struct {
 	Conflicts     []plan.Diagnostic       `json:"conflicts"`
 }
 
-func (s Service) observed(ctx context.Context) (target.Snapshot, plan.BrineState, error) {
+type statusInventory interface {
+	CollectStatus(context.Context, string) (target.Snapshot, error)
+}
+type planInventory interface {
+	CollectPlan(context.Context, string) (target.Snapshot, error)
+}
+
+func (s Service) observedStatus(ctx context.Context, app string) (target.Snapshot, plan.BrineState, error) {
+	return s.observedWith(ctx, func(ctx context.Context) (target.Snapshot, error) {
+		if app != "" {
+			if scoped, ok := s.Inventory.(statusInventory); ok {
+				return scoped.CollectStatus(ctx, app)
+			}
+		}
+		return s.Inventory.Collect(ctx)
+	})
+}
+
+func (s Service) observedPlan(ctx context.Context, app string) (target.Snapshot, plan.BrineState, error) {
+	return s.observedWith(ctx, func(ctx context.Context) (target.Snapshot, error) {
+		if app != "" {
+			if scoped, ok := s.Inventory.(planInventory); ok {
+				return scoped.CollectPlan(ctx, app)
+			}
+		}
+		return s.Inventory.Collect(ctx)
+	})
+}
+
+func (s Service) observedWith(ctx context.Context, collect func(context.Context) (target.Snapshot, error)) (target.Snapshot, plan.BrineState, error) {
 	if s.Store == nil || s.Inventory == nil {
 		return target.Snapshot{}, plan.BrineState{}, result.New(result.DependencyMissing, nil)
 	}
-	snap, err := s.Inventory.Collect(ctx)
+	snap, err := collect(ctx)
 	if err != nil {
 		return snap, plan.BrineState{}, err
 	}
@@ -106,7 +135,7 @@ func (s Service) releaseView(ctx context.Context, r ops.Release) (Release, error
 }
 func (s Service) Status(ctx context.Context, app string) (Report, error) {
 	report := Report{Apps: []Status{}}
-	snap, state, err := s.observed(ctx)
+	snap, state, err := s.observedStatus(ctx, app)
 	if err != nil {
 		return report, err
 	}
@@ -172,7 +201,7 @@ func (s Service) Status(ctx context.Context, app string) (Report, error) {
 }
 
 func (s Service) Rollback(ctx context.Context, app, id string) (RollbackPlan, error) {
-	snap, state, err := s.observed(ctx)
+	snap, state, err := s.observedPlan(ctx, app)
 	if err != nil {
 		return RollbackPlan{}, err
 	}

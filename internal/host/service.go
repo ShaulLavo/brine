@@ -2,7 +2,6 @@
 package host
 
 import (
-	"bytes"
 	"context"
 	"errors"
 
@@ -67,7 +66,7 @@ func (s Service) Plan(ctx context.Context, app spec.App) (dispatch.Planned, erro
 		return dispatch.Planned{}, err
 	}
 	defer lock.Release()
-	facts, err := s.facts(ctx, app)
+	facts, err := s.collectFacts(ctx, app, true)
 	if err != nil {
 		return dispatch.Planned{}, err
 	}
@@ -80,7 +79,24 @@ func (s Service) Plan(ctx context.Context, app spec.App) (dispatch.Planned, erro
 	return summary, err
 }
 
+type planCollector interface {
+	CollectPlan(context.Context, string) (target.Snapshot, error)
+}
+
+func (s Service) collectSnapshot(ctx context.Context, app string, planning bool) (target.Snapshot, error) {
+	if planning && app != "" {
+		if scoped, ok := s.Inventory.(planCollector); ok {
+			return scoped.CollectPlan(ctx, app)
+		}
+	}
+	return s.Inventory.Collect(ctx)
+}
+
 func (s Service) facts(ctx context.Context, app spec.App) (apply.Facts, error) {
+	return s.collectFacts(ctx, app, false)
+}
+
+func (s Service) collectFacts(ctx context.Context, app spec.App, planning bool) (apply.Facts, error) {
 	var out apply.Facts
 	if s.Store == nil || s.Inventory == nil || s.Policy == nil || s.Images == nil {
 		return out, result.New(result.DependencyMissing, nil)
@@ -97,7 +113,7 @@ func (s Service) facts(ctx context.Context, app spec.App) (apply.Facts, error) {
 	if err != nil {
 		return out, err
 	}
-	snap, err := s.Inventory.Collect(ctx)
+	snap, err := s.collectSnapshot(ctx, string(d.Name), planning)
 	if err != nil {
 		return out, err
 	}
@@ -142,42 +158,8 @@ func (e Executor) Run(ctx context.Context, id string, p plan.Plan, d policy.Desi
 	if p.Lifecycle == plan.PrepareData {
 		return e.runDataPreparation(ctx, id, p, d)
 	}
-	if p.Lifecycle == plan.RemoveApp {
-		engine := e.Engine
-		engine.Facts = operationFacts{service: e.Service, desired: d, removal: true, recoveryPlan: p, recoveryOperation: ops.Operation{ID: id}}
-		return engine.Run(ctx, id, p, d)
-	}
-	if p.Image.ManifestDigest.Status != target.KnownStatus || p.Image.ManifestDigest.Value == nil {
-		return result.New(result.Conflict, nil)
-	}
-	reader := operationFacts{service: e.Service, desired: d, recoveryPlan: p, recoveryOperation: ops.Operation{ID: id}}
-	facts, err := reader.Read(ctx)
-	if err != nil {
-		return result.New(result.Conflict, err)
-	}
-	input, _, err := plan.RebuildInput(facts.Input, p, []string{id})
-	if err != nil {
-		return result.New(result.Conflict, err)
-	}
-	var fresh plan.Plan
-	if p.Lifecycle != "" {
-		fresh, err = plan.BuildLifecycle(input, p.Lifecycle)
-	} else {
-		fresh, err = plan.Build(input)
-	}
-	if err != nil {
-		return result.New(result.Conflict, err)
-	}
-	original, err := p.CanonicalBytes()
-	if err != nil {
-		return result.New(result.Conflict, err)
-	}
-	rebuilt, err := fresh.CanonicalBytes()
-	if err != nil || !bytes.Equal(original, rebuilt) {
-		return result.New(result.Conflict, errors.Join(err, ops.RecordPlanDrift(ctx, e.Service.Store, id, p, fresh)))
-	}
 	engine := e.Engine
-	engine.Facts = reader
+	engine.Facts = operationFacts{service: e.Service, desired: d, removal: p.Lifecycle == plan.RemoveApp, recoveryPlan: p, recoveryOperation: ops.Operation{ID: id}}
 	return engine.Run(ctx, id, p, d)
 }
 
