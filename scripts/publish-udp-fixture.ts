@@ -371,8 +371,8 @@ function releaseIDs(source: string): string[] {
 
 function pins(): unknown {
   const value = object(jsonFile(join(root, "fixtures/udp-echo/pins.json")));
-  requireThat(value.go_version === "1.27.3" && value.runtime_base === "scratch" && value.runtime_user === "65532:65532", "Fixture pins changed; review publication pins together");
-  requireThat(value.go_builder === "docker.io/library/golang:1.27.3@sha256:2920bb124f1a2e12a1d39f0cab756ae0068441ee1da7655dec7f5e374944095b", "Unexpected builder pin");
+  requireThat(value.go_version === "1.27.4" && value.runtime_base === "scratch" && value.runtime_user === "65532:65532", "Fixture pins changed; review publication pins together");
+  requireThat(value.go_builder === "docker.io/library/golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5", "Unexpected builder pin");
   requireThat(Array.isArray(value.third_party_dependencies) && value.third_party_dependencies.length === 0, "Fixture must remain standard-library-only");
   return value;
 }
