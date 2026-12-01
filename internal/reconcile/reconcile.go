@@ -199,7 +199,7 @@ func (r Reconciler) reconcileUnderLocks(ctx context.Context, lock, launch ops.Lo
 					return report, err
 				}
 				outcome.After = current.State
-			} else if isSQLiteRetireReconcileRecovery(op, outcome) || (op.Kind.IsTask() && op.State == ops.Preflight) {
+			} else if isSQLiteRetireReconcileSettlement(op, outcome) || (op.Kind.IsTask() && op.State == ops.Preflight) {
 				if err := r.completeTaskRecovery(ctx, op, outcome); err != nil {
 					return report, err
 				}
@@ -218,16 +218,16 @@ func (r Reconciler) reconcileUnderLocks(ctx context.Context, lock, launch ops.Lo
 	return report, nil
 }
 
-type sqliteRetireRecoveryStore interface {
-	ReconcileSQLiteRetireRecovery(context.Context, ops.Operation, ops.State, string) error
+type sqliteRetireReconcileStore interface {
+	ReconcileSQLiteRetire(context.Context, ops.Operation, ops.State, ops.State, string) error
 }
 
 func isSQLiteRetireKind(kind ops.Kind) bool {
 	return kind == ops.SQLiteRetire || kind == ops.SQLiteRetireResolve
 }
 
-func isSQLiteRetireReconcileRecovery(op ops.Operation, outcome Outcome) bool {
-	if !isSQLiteRetireKind(op.Kind) || outcome.After != ops.RecoveryRequired {
+func isSQLiteRetireReconcileSettlement(op ops.Operation, outcome Outcome) bool {
+	if !isSQLiteRetireKind(op.Kind) || (outcome.After != ops.RecoveryRequired && outcome.After != ops.Failed) {
 		return false
 	}
 	return op.State == ops.Queued || op.State == ops.LaunchUnknown || op.State == ops.Preflight
@@ -237,15 +237,15 @@ func (r Reconciler) completeTaskRecovery(ctx context.Context, op ops.Operation, 
 	if !isSQLiteRetireKind(op.Kind) {
 		return r.Store.CompleteTask(ctx, op.ID, outcome.After, ops.TaskOutcome{Error: result.RecoveryRequired})
 	}
-	retireStore, ok := r.Store.(sqliteRetireRecoveryStore)
+	retireStore, ok := r.Store.(sqliteRetireReconcileStore)
 	if !ok {
 		return errors.New("reconcile: sqlite retire recovery store required")
 	}
 	code := outcome.Code
 	if code == "" {
-		code = "recovery_required"
+		code = string(outcome.After)
 	}
-	return retireStore.ReconcileSQLiteRetireRecovery(ctx, op, op.State, code)
+	return retireStore.ReconcileSQLiteRetire(ctx, op, op.State, outcome.After, code)
 }
 
 type continuation struct {

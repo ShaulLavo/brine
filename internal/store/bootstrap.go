@@ -48,8 +48,10 @@ func Initialize(ctx context.Context, stateDir string) error {
 }
 
 // CheckInitialized verifies an enrolled v38 control store and its lock files
-// without mutating the state directory, creating WAL sidecars when no WAL exists,
-// or imposing the preview snapshot byte cap.
+// without mutating database contents or imposing the preview snapshot byte cap.
+// Checkpointed stores without control.db-wal are checked immutably with zero
+// sidecars; when control.db-wal is already present, opening read-only can
+// rebuild SQLite's control.db-shm index.
 func CheckInitialized(ctx context.Context, stateDir string) error {
 	if err := ctx.Err(); err != nil {
 		return err

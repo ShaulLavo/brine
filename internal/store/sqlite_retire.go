@@ -199,19 +199,16 @@ func (s *Store) MarkSQLiteRetireRecovery(ctx context.Context, task ops.Operation
 	return s.settleSQLiteRetire(ctx, task, ops.Preflight, ops.RecoveryRequired, code)
 }
 
-func (s *Store) ReconcileSQLiteRetireRecovery(ctx context.Context, task ops.Operation, expected ops.State, code string) error {
-	return s.settleSQLiteRetire(ctx, task, expected, ops.RecoveryRequired, code)
+func (s *Store) ReconcileSQLiteRetire(ctx context.Context, task ops.Operation, expected, state ops.State, code string) error {
+	return s.settleSQLiteRetire(ctx, task, expected, state, code)
 }
 
-func validSQLiteRetireExpectedState(expected, target ops.State) bool {
-	if target == ops.Failed {
-		return expected == ops.Preflight
-	}
+func validSQLiteRetireExpectedState(expected ops.State) bool {
 	return expected == ops.Preflight || expected == ops.Queued || expected == ops.LaunchUnknown
 }
 
 func (s *Store) settleSQLiteRetire(ctx context.Context, task ops.Operation, expected, state ops.State, code string) error {
-	if code == "" || len(code) > 128 || (state != ops.Failed && state != ops.RecoveryRequired) || !validSQLiteRetireExpectedState(expected, state) {
+	if code == "" || len(code) > 128 || (state != ops.Failed && state != ops.RecoveryRequired) || !validSQLiteRetireExpectedState(expected) {
 		return ErrInvalid
 	}
 	return s.withWrite(ctx, func(tx *sql.Tx) error {
@@ -219,16 +216,15 @@ func (s *Store) settleSQLiteRetire(ctx context.Context, task ops.Operation, expe
 		if err != nil || !sameSQLiteRetireTask(op, task) || op.State != expected {
 			return errors.Join(ErrConflict, err)
 		}
-		_, err = readArchiveAttemptByPlan(ctx, tx, in.PlanID)
-		claimed := err == nil
-		if err != nil && !errors.Is(err, ErrNotFound) {
+		if err := checkSQLiteRetireFailEligibility(ctx, tx, op, in.PlanID, expected, state); err != nil {
 			return err
 		}
-		if state == ops.Failed && (claimed || op.Kind != ops.SQLiteRetire) {
-			return ErrConflict
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE operations SET effect_state=? WHERE id=? AND effect_state IS NULL", code, op.ID); err != nil {
+		res, err := tx.ExecContext(ctx, "UPDATE operations SET effect_state=? WHERE id=? AND effect_state IS NULL", code, op.ID)
+		if err != nil {
 			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(ErrConflict, err)
 		}
 		failure := result.RecoveryRequired
 		if state == ops.Failed {
@@ -236,6 +232,33 @@ func (s *Store) settleSQLiteRetire(ctx context.Context, task ops.Operation, expe
 		}
 		return completeTaskFromStateTx(ctx, tx, op.ID, expected, state, ops.TaskOutcome{Error: failure})
 	})
+}
+
+func checkSQLiteRetireFailEligibility(ctx context.Context, tx *sql.Tx, op ops.Operation, planID string, expected, target ops.State) error {
+	if target != ops.Failed {
+		return nil
+	}
+	var ownEffects int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM operations WHERE id=? AND (archive_id IS NOT NULL OR archive_recovery IS NOT NULL)", op.ID).Scan(&ownEffects); err != nil {
+		return err
+	}
+	if ownEffects != 0 {
+		return ErrConflict
+	}
+	if expected == ops.Preflight && op.Kind != ops.SQLiteRetire {
+		return ErrConflict
+	}
+	if op.Kind != ops.SQLiteRetire {
+		return nil
+	}
+	_, err := readArchiveAttemptByPlan(ctx, tx, planID)
+	if err == nil {
+		return ErrConflict
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return nil
 }
 
 func (s *Store) ReadSQLiteRetireOutcome(ctx context.Context, id string) (*ops.TaskOutcome, error) {
@@ -292,9 +315,9 @@ func checkSQLiteRetireSettlement(ctx context.Context, q dataQuerier, op ops.Oper
 	if op.State != ops.Failed {
 		return nil
 	}
-	var claimed int
-	err := q.QueryRowContext(ctx, "SELECT count(*) FROM operations WHERE id=? AND archive_id IS NOT NULL", op.ID).Scan(&claimed)
-	if err != nil || claimed != 0 || op.Kind != ops.SQLiteRetire {
+	var ownEffects int
+	err := q.QueryRowContext(ctx, "SELECT count(*) FROM operations WHERE id=? AND (archive_id IS NOT NULL OR archive_recovery IS NOT NULL)", op.ID).Scan(&ownEffects)
+	if err != nil || ownEffects != 0 {
 		return errors.Join(&IntegrityError{}, err)
 	}
 	return nil
