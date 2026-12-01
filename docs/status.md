@@ -31,7 +31,7 @@ Brine is pre-1.0 and experimental. It has one maintainer, no release and no tag.
 | Server | Debian 13 on amd64 or arm64 | Systemd 257, cgroup v2, Podman 5.4, `passt`, `uidmap` and Caddy 2.6 from the distribution. Other distributions return `unsupported` from inventory. |
 | Client | macOS arm64, Linux | CI runs the tests on Linux and vets the macOS arm64 build. Windows is untested. |
 | Container images | Linux amd64 and arm64 | Pinned by digest, from a registry that allows anonymous pulls. Private registries that need credentials are not wired. |
-| Build | Go 1.26 or newer | `mise.toml` pins Go 1.27.3 for CI. |
+| Build | Go 1.26 or newer | `mise.toml` pins Go 1.27.4 for CI. |
 
 ## Limits by design
 

@@ -280,7 +280,7 @@ func TestCICache(t *testing.T) {
 		t.Fatal(err)
 	}
 	setup, paths, cache := action.Runs.Steps[0], action.Runs.Steps[1], action.Runs.Steps[2]
-	if setup.With["cache"] != "false" || setup.With["go-version"] != "1.27.3" {
+	if setup.With["cache"] != "false" || setup.With["go-version"] != "1.27.4" {
 		t.Fatal("setup-go must not compete with per-role caches")
 	}
 	for _, s := range []string{"go env GOMODCACHE", "go env GOCACHE", "BRINE_TOOLS=", "GOLANGCI_LINT_CACHE=", "GITHUB_ENV"} {
