@@ -41,6 +41,7 @@ func (s *gatedStore) Close() error {
 type passiveControlStore interface {
 	diagnose.OpenedStore
 	apps.Store
+	InventoryState(context.Context) (target.ControlInventory, error)
 }
 
 // emptyControlStore serves passive app/index reads for a verified empty private
@@ -85,4 +86,7 @@ func (*emptyControlStore) UDPHistory(context.Context, string) (store.UDPHistory,
 }
 func (*emptyControlStore) SavePlan(context.Context, plan.Plan, policy.Desired) (string, error) {
 	return "", result.New(result.DispatchOperationRefused, nil)
+}
+func (*emptyControlStore) InventoryState(context.Context) (target.ControlInventory, error) {
+	return target.ControlInventory{Apps: []target.ControlApp{}}, nil
 }

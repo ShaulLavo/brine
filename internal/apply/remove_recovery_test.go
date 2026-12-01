@@ -178,3 +178,19 @@ func TestInterruptedNoOpRemovalRefusesChangedAbsenceEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoveRecoveryInspectSucceedsWithoutRoutesAdapterAndRecoverRefuses(t *testing.T) {
+	r := newRemoveRig(t)
+	r.executor.Routes = nil
+	r.state = Preflight
+	events := recoveryEvents("preflight")
+	r.events = events
+	op := Operation{ID: "operation", Kind: ops.Deploy, PlanID: r.plan.Hash, State: Preflight}
+	assessment, err := r.executor.InspectRecovery(context.Background(), op, r.plan, r.desired, events)
+	if err != nil || assessment.Action != ResumeForward {
+		t.Fatalf("expected ResumeForward without Routes adapter, got %+v %v", assessment, err)
+	}
+	if err := r.executor.Recover(context.Background(), assessment); err == nil || r.state != RecoveryRequired {
+		t.Fatalf("expected Recover without Routes adapter to refuse cleanly, got state=%s err=%v", r.state, err)
+	}
+}

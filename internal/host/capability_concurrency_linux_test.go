@@ -259,7 +259,14 @@ func TestReadOnlyOperationsSucceedUnderSQLiteWriteTxAndHeldLocksWithoutStoragePr
 	}
 
 	// Dry-run reconcile
-	previewRT, err := composePreviewRuntime(ctx, deps.runner, "deploy", r.policy, deps.loadKey, deps.loadRequester, runner)
+	previewRT, err := composePreviewRuntime(ctx, previewDeps{
+		runner:        deps.runner,
+		authenticated: "deploy",
+		loader:        r.policy,
+		loadKey:       deps.loadKey,
+		loadRequester: deps.loadRequester,
+		execRunner:    runner,
+	})
 	if err != nil {
 		t.Fatalf("preview runtime failed under write tx + locks: %v", err)
 	}

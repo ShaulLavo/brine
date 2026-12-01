@@ -21,6 +21,8 @@ import (
 	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/podman"
+	"github.com/ShaulLavo/brine/internal/quadlet"
+	"github.com/ShaulLavo/brine/internal/replicapermits"
 	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/spec"
@@ -83,26 +85,41 @@ func readOnlyNoOpLock(context.Context) (func() error, error) {
 	return func() error { return nil }, nil
 }
 
+type previewDeps struct {
+	runner        enrolledRunner
+	authenticated string
+	loader        PolicyLoader
+	loadKey       func(context.Context) ([]byte, error)
+	loadRequester func(context.Context, string) (string, error)
+	execRunner    hostExecRunner
+	images        ImageResolver
+	inventory     func(context.Context, *store.Store) (dispatch.Inventory, error)
+	systemd       systemd.Adapter
+	podman        podman.Adapter
+	services      apply.ReplicaServices
+	data          PersistentFacts
+}
+
 // OpenPreview opens a lock-free, read-only reconciliation preview runtime without
-// storage probes, Caddy mutator, startup permits, or host/launch locks.
+// storage probes, Caddy mutator, or host/launch locks.
 func OpenPreview(ctx context.Context, authenticated string) (*Runtime, error) {
 	runner, err := enrolledIdentity()
 	if err != nil {
 		return nil, err
 	}
-	return composePreviewRuntime(ctx, runner, authenticated, DiskPolicy{}, readInventoryKey, readEnrolledRequester, localexec.ExecRunner{})
+	return composePreviewRuntime(ctx, previewDeps{
+		runner:        runner,
+		authenticated: authenticated,
+		loader:        DiskPolicy{},
+		loadKey:       readInventoryKey,
+		loadRequester: readEnrolledRequester,
+		execRunner:    localexec.ExecRunner{},
+		images:        Registry{},
+	})
 }
 
-func composePreviewRuntime(
-	ctx context.Context,
-	runner enrolledRunner,
-	authenticated string,
-	loader PolicyLoader,
-	loadKey func(context.Context) ([]byte, error),
-	loadRequester func(context.Context, string) (string, error),
-	execRunner hostExecRunner,
-) (_ *Runtime, err error) {
-	read, err := openPreviewState(ctx, runner.stateDir)
+func composePreviewRuntime(ctx context.Context, deps previewDeps) (_ *Runtime, err error) {
+	read, err := openPreviewState(ctx, deps.runner.stateDir)
 	if err != nil || read.previewStore == nil {
 		return read, err
 	}
@@ -111,60 +128,87 @@ func composePreviewRuntime(
 			err = errors.Join(err, read.Close())
 		}
 	}()
-	if _, err = loader.Load(ctx); err != nil {
+	if _, err = deps.loader.Load(ctx); err != nil {
 		return nil, result.New(result.DependencyMissing, err)
 	}
-	key, err := loadKey(ctx)
+	requester, err := deps.loadRequester(ctx, deps.authenticated)
 	if err != nil {
 		return nil, err
 	}
-	requester, err := loadRequester(ctx, authenticated)
-	if err != nil {
-		return nil, err
-	}
-	session, err := localexec.NewSession(execRunner, runner.uid, runner.home, time.Minute)
+	session, err := localexec.NewSession(deps.execRunner, deps.runner.uid, deps.runner.home, time.Minute)
 	if err != nil {
 		return nil, result.New(result.DependencyMissing, err)
 	}
 	state := read.previewStore
-	collector := inventory.Collector{
-		FS:             inventory.HostFS{},
-		Runner:         execRunner,
-		IdentityKey:    key,
-		StateInventory: state.InventoryState,
-		OperationState: state.OperationInventoryState,
+	collector, err := buildPreviewInventory(ctx, deps, state)
+	if err != nil {
+		return nil, err
 	}
-	runtimeSystemd := systemd.New(session)
+	runtimeSystemd := deps.systemd
+	if runtimeSystemd == nil {
+		runtimeSystemd = systemd.New(session)
+	}
+	runtimePodman := deps.podman
+	if runtimePodman == nil {
+		runtimePodman = podman.New(session)
+	}
+	replicaServices := deps.services
+	if replicaServices == nil {
+		replicaServices = replication.NewServices(session)
+	}
+	images := deps.images
+	if images == nil {
+		images = Registry{}
+	}
+	dataReader := deps.data
+	if dataReader == nil {
+		dataReader = DataFacts{
+			StateRoot:     deps.runner.stateDir,
+			Store:         state,
+			Runner:        deps.execRunner,
+			ExcludedRoots: PersistentExcludedRoots(deps.runner.home, deps.runner.stateDir),
+		}
+	}
 	service := Service{
-		Data:      DataFacts{StateRoot: runner.stateDir, Store: state, Runner: execRunner, ExcludedRoots: PersistentExcludedRoots(runner.home, runner.stateDir)},
+		Data:      dataReader,
 		Store:     state,
 		Inventory: collector,
-		Policy:    loader,
-		Images:    Registry{},
+		Policy:    deps.loader,
+		Images:    images,
 		Requester: requester,
 	}
+	permits := replicapermits.StorePermits{
+		State:   state,
+		Configs: replication.DiskConfigs{},
+		Writers: writerEvidence{
+			Operations: replicapermits.Operations{Units: runtimeSystemd},
+			Home:       deps.runner.home,
+		},
+	}
 	preparation := DataPreparation{
-		Runner:    execRunner,
+		Runner:    deps.execRunner,
 		State:     state,
-		StateRoot: runner.stateDir,
-		Home:      runner.home,
-		Publisher: replication.ArtifactPublisher{StateRoot: runner.stateDir, UnitRoot: filepath.Join(runner.home, ".config/systemd/user")},
-		Services:  replication.NewServices(session),
+		StateRoot: deps.runner.stateDir,
+		Home:      deps.runner.home,
+		Permits:   permits,
+		Services:  replicaServices,
 		Units:     runtimeSystemd,
 	}
 	engine := apply.Executor{
 		UDPReservations: state,
-		UDPChecks:       udpProof{store: state, inventory: collector},
 		PersistentData:  preparation,
 		WriterStarts:    DataWriterStarts{Store: state},
 		Compatibility:   DataCompatibility{Store: state},
 		Journal:         state,
 		Releases:        releases{state},
 		Plans:           state,
-		Podman:          podman.New(session),
+		Podman:          runtimePodman,
 		Systemd:         runtimeSystemd,
-		Units:           lazyUnits{home: runner.home, validator: quadletValidator{}},
-		Health:          policyHealth{loader},
+		Units:           previewUnits{home: deps.runner.home},
+		Health:          policyHealth{deps.loader},
+	}
+	if udpCollector, ok := collector.(udpProofCollector); ok {
+		engine.UDPChecks = udpProof{store: state, inventory: udpCollector}
 	}
 	reconciler := newReconciler(service, engine, runtimeSystemd)
 	return &Runtime{
@@ -173,6 +217,53 @@ func composePreviewRuntime(
 		Authorize:  service.Authorize,
 		close:      read.Close,
 	}, nil
+}
+
+func buildPreviewInventory(ctx context.Context, deps previewDeps, state *store.Store) (dispatch.Inventory, error) {
+	if deps.inventory != nil {
+		return deps.inventory(ctx, state)
+	}
+	key, err := deps.loadKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &inventory.Collector{
+		FS:             inventory.HostFS{},
+		Runner:         deps.execRunner,
+		IdentityKey:    key,
+		StateInventory: state.InventoryState,
+		OperationState: state.OperationInventoryState,
+	}, nil
+}
+
+type previewUnits struct{ home string }
+
+func (u previewUnits) VerifyCurrent(ctx context.Context, name string, hashes ...string) error {
+	return quadlet.VerifyCurrent(ctx, u.home, name, hashes...)
+}
+func (previewUnits) Stage(context.Context, quadlet.Unit) error {
+	return result.New(result.DispatchOperationRefused, nil)
+}
+func (previewUnits) Install(context.Context, quadlet.Unit, string) error {
+	return result.New(result.DispatchOperationRefused, nil)
+}
+func (previewUnits) Rollback(context.Context, string, string, string) error {
+	return result.New(result.DispatchOperationRefused, nil)
+}
+func (u previewUnits) VerifyRemove(ctx context.Context, name, hash string) error {
+	return quadlet.VerifyRemove(ctx, u.home, name, hash)
+}
+func (previewUnits) Remove(context.Context, string, string) error {
+	return result.New(result.DispatchOperationRefused, nil)
+}
+func (u previewUnits) VerifyArchiveRemove(ctx context.Context, name, hash string) error {
+	return quadlet.VerifyArchiveRemove(ctx, u.home, name, hash)
+}
+func (previewUnits) RemoveArchived(context.Context, string, string) error {
+	return result.New(result.DispatchOperationRefused, nil)
+}
+func (u previewUnits) InspectArchiveRemove(ctx context.Context, name, hash string) (bool, error) {
+	return quadlet.InspectArchiveRemove(ctx, u.home, name, hash)
 }
 
 type readOnlyDeps struct {
@@ -224,7 +315,7 @@ func composeReadOnlyStatus(ctx context.Context, deps readOnlyDeps) (*Runtime, er
 	if err != nil {
 		return nil, result.New(result.DependencyMissing, err)
 	}
-	collector, err := buildReadOnlyInventory(ctx, deps, nil)
+	collector, err := buildPassiveInventory(ctx, deps, passive)
 	if err != nil {
 		return nil, errors.Join(err, passive.Close())
 	}
@@ -233,6 +324,26 @@ func composeReadOnlyStatus(ctx context.Context, deps readOnlyDeps) (*Runtime, er
 		Inventory: collector,
 		Apps:      readOnlyAppStatus{service},
 		close:     passive.Close,
+	}, nil
+}
+
+func buildPassiveInventory(ctx context.Context, deps readOnlyDeps, passive passiveControlStore) (dispatch.Inventory, error) {
+	if deps.inventory != nil {
+		var st *store.Store
+		if gated, ok := passive.(*gatedStore); ok {
+			st = gated.Store
+		}
+		return deps.inventory(ctx, st)
+	}
+	key, err := deps.loadKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &inventory.Collector{
+		FS:             inventory.HostFS{},
+		Runner:         deps.execRunner,
+		IdentityKey:    key,
+		StateInventory: passive.InventoryState,
 	}, nil
 }
 
@@ -314,22 +425,7 @@ func composeReadOnlySQLiteRetireInspect(ctx context.Context, deps readOnlyDeps) 
 	if err != nil {
 		return nil, err
 	}
-	adapter := archiveHost{
-		service:   service,
-		stateRoot: deps.runner.stateDir,
-		session:   session,
-		executor:  deps.execRunner,
-		home:      deps.runner.home,
-		units:     lazyUnits{home: deps.runner.home, validator: quadletValidator{}},
-		removal:   true,
-	}
-	workflow := archive.Service{
-		Journal:   service.Store,
-		Host:      adapter,
-		Requester: service.Requester,
-		Authorize: func(ctx context.Context) error { _, err := deps.loader.Load(ctx); return err },
-		Lock:      readOnlyNoOpLock,
-	}
+	workflow := newSQLiteRetireInspector(service, deps.runner.stateDir, deps.runner.home, session, deps.execRunner)
 	retire := sqliteRetireOperations{
 		workflow: workflow,
 		jobs:     jobs.Service{Requester: service.Requester},
@@ -340,6 +436,25 @@ func composeReadOnlySQLiteRetireInspect(ctx context.Context, deps readOnlyDeps) 
 		SQLiteRetire: readOnlySQLiteRetire{retire},
 		close:        closeState,
 	}, nil
+}
+
+func newSQLiteRetireInspector(service Service, stateRoot, home string, session localexec.Session, execRunner hostExecRunner) archive.Service {
+	adapter := archiveHost{
+		service:   service,
+		stateRoot: stateRoot,
+		session:   session,
+		executor:  execRunner,
+		home:      home,
+		units:     previewUnits{home: home},
+		removal:   true,
+	}
+	return archive.Service{
+		Journal:   service.Store,
+		Host:      adapter,
+		Requester: service.Requester,
+		Authorize: func(ctx context.Context) error { _, err := service.Policy.Load(ctx); return err },
+		Lock:      readOnlyNoOpLock,
+	}
 }
 
 func openReadOnlyArchiveService(ctx context.Context, deps readOnlyDeps) (Service, localexec.Session, func() error, error) {
@@ -473,6 +588,17 @@ func openMetadataPlanRuntime(ctx context.Context, _ string, authenticated string
 	}, nil
 }
 
+type metadataSubmitDeps struct {
+	runner        enrolledRunner
+	authenticated string
+	loader        PolicyLoader
+	loadKey       func(context.Context) ([]byte, error)
+	loadRequester func(context.Context, string) (string, error)
+	execRunner    hostExecRunner
+	launcher      jobs.Launcher
+	inventory     func(context.Context, *store.Store) (dispatch.Inventory, error)
+}
+
 // openMetadataSubmitRuntime opens current-only read/write control metadata and
 // the transient job launcher for detached submissions without initializing the
 // deploy runtime, storage probes, Caddy mutator, or startup permits.
@@ -484,7 +610,14 @@ func openMetadataSubmitRuntime(ctx context.Context, op, authenticated string) (*
 	if err != nil {
 		return nil, err
 	}
-	return composeMetadataSubmitRuntime(ctx, op, runner, authenticated)
+	return composeMetadataSubmitRuntime(ctx, op, metadataSubmitDeps{
+		runner:        runner,
+		authenticated: authenticated,
+		loader:        DiskPolicy{},
+		loadKey:       readInventoryKey,
+		loadRequester: readEnrolledRequester,
+		execRunner:    localexec.ExecRunner{},
+	})
 }
 
 func openRestoreSubmitRuntime(ctx context.Context, authenticated string) (*Runtime, error) {
@@ -506,12 +639,12 @@ func openRestoreSubmitRuntime(ctx context.Context, authenticated string) (*Runti
 	}, nil
 }
 
-func composeMetadataSubmitRuntime(ctx context.Context, op string, runner enrolledRunner, authenticated string) (_ *Runtime, err error) {
-	session, err := localexec.NewSession(localexec.ExecRunner{}, runner.uid, runner.home, time.Minute)
+func composeMetadataSubmitRuntime(ctx context.Context, op string, deps metadataSubmitDeps) (_ *Runtime, err error) {
+	session, err := localexec.NewSession(deps.execRunner, deps.runner.uid, deps.runner.home, time.Minute)
 	if err != nil {
 		return nil, result.New(result.DependencyMissing, err)
 	}
-	state, err := openState(ctx, runner.stateDir, stateMutating)
+	state, err := openState(ctx, deps.runner.stateDir, stateMutating)
 	if err != nil {
 		return nil, result.New(result.DependencyMissing, err)
 	}
@@ -520,16 +653,18 @@ func composeMetadataSubmitRuntime(ctx context.Context, op string, runner enrolle
 			err = errors.Join(err, state.Close())
 		}
 	}()
-	loader := DiskPolicy{}
-	if _, err = loader.Load(ctx); err != nil {
+	if _, err = deps.loader.Load(ctx); err != nil {
 		return nil, result.New(result.DependencyMissing, err)
 	}
-	requester, err := readEnrolledRequester(ctx, authenticated)
+	requester, err := deps.loadRequester(ctx, deps.authenticated)
 	if err != nil {
 		return nil, err
 	}
-	service := Service{Store: state.Store, Policy: loader, Requester: requester}
-	launcher := systemd.NewJobLauncher(session, runner.uid)
+	service := Service{Store: state.Store, Policy: deps.loader, Requester: requester}
+	launcher := deps.launcher
+	if launcher == nil {
+		launcher = systemd.NewJobLauncher(session, deps.runner.uid)
+	}
 	taskJobs := jobs.Service{Store: state.Store, Launcher: launcher, Requester: requester}
 	r := &Runtime{
 		Jobs:      sqliteRetireOperations{jobs: taskJobs, state: state.Store},
@@ -538,31 +673,37 @@ func composeMetadataSubmitRuntime(ctx context.Context, op string, runner enrolle
 	}
 	switch op {
 	case "data_init_apply":
-		initEngine := dataInitializationService(service, runner.stateDir)
+		initEngine := dataInitializationService(service, deps.runner.stateDir)
 		initTasks := jobs.Service{Store: state.Store, Launcher: launcher, Requester: initEngine.Requester.String()}
 		r.DataInitialization = initializationOperations{engine: initEngine, tasks: initTasks}
 	case "sqlite_prepare", "sqlite_prepare_abandon":
 		r.SQLitePreparation = sqlitePreparations{service: service, jobs: taskJobs}
 	case "sqlite_retire_resolve":
-		key, keyErr := readInventoryKey(ctx)
-		if keyErr != nil {
-			return nil, keyErr
-		}
-		collector := inventory.Collector{
-			FS:             inventory.HostFS{},
-			Runner:         localexec.ExecRunner{},
-			IdentityKey:    key,
-			StateInventory: state.InventoryState,
+		collector, colErr := buildSubmitInventory(ctx, deps, state.Store)
+		if colErr != nil {
+			return nil, colErr
 		}
 		service.Inventory = collector
-		units := lazyUnits{home: runner.home, validator: quadletValidator{}}
-		workflow := newArchiveService(service, runner.stateDir, runner.home, session, localexec.ExecRunner{}, nil, units)
-		adapter := workflow.Host.(archiveHost)
-		adapter.removal = true
-		workflow.Host = adapter
+		workflow := newSQLiteRetireInspector(service, deps.runner.stateDir, deps.runner.home, session, deps.execRunner)
 		r.SQLiteRetire = sqliteRetireOperations{workflow: workflow, jobs: taskJobs, state: state.Store}
 	}
 	return r, nil
+}
+
+func buildSubmitInventory(ctx context.Context, deps metadataSubmitDeps, state *store.Store) (dispatch.Inventory, error) {
+	if deps.inventory != nil {
+		return deps.inventory(ctx, state)
+	}
+	key, err := deps.loadKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &inventory.Collector{
+		FS:             inventory.HostFS{},
+		Runner:         deps.execRunner,
+		IdentityKey:    key,
+		StateInventory: state.InventoryState,
+	}, nil
 }
 
 func metadataAuthorizer(requester string, state *store.Store) dispatch.Authorization {

@@ -97,7 +97,11 @@ func readinessStoreFixture(t *testing.T, dir, kind string) {
 	case "future":
 		queries = append(queries, "PRAGMA user_version = 999")
 	case "non_ok":
-		queries = append(queries, "CREATE TABLE check_fixture(x INTEGER)", "INSERT INTO check_fixture VALUES(NULL)", "PRAGMA writable_schema=ON", "UPDATE sqlite_master SET sql='CREATE TABLE check_fixture(x INTEGER NOT NULL)' WHERE name='check_fixture'")
+		queries = append(queries,
+			"INSERT INTO apps(id,name) VALUES('check-fixture','check-fixture')",
+			"PRAGMA writable_schema=ON",
+			"UPDATE sqlite_master SET sql=replace(sql,'retired_at TEXT','retired_at TEXT NOT NULL') WHERE type='table' AND name='apps'",
+		)
 	}
 	for _, query := range queries {
 		if _, err := db.Exec(query); err != nil {

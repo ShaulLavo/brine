@@ -180,7 +180,6 @@ func readOnlyInventoryCollector(dir string, collector dispatch.Inventory) dispat
 // bounded read through openPassiveState so empty or unavailable state never
 // mutates the filesystem.
 func diagnosticReaders(dir string, collector dispatch.Inventory) (dispatch.DiagnosticReader, dispatch.LogReader) {
-	collector = readOnlyInventoryCollector(dir, collector)
 	logReader := logs.Reader{Inventory: collector, Executor: localexec.ExecRunner{}}
 	reader := diagnose.Reader{Inventory: collector, Store: diagnose.DiskStore{Open: func(ctx context.Context) (diagnose.OpenedStore, error) {
 		return openPassiveState(ctx, dir)

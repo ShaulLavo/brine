@@ -40,11 +40,7 @@ func OpenReadOnly(ctx context.Context, stateDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	version, err := controlCatalogVersion(ctx, db)
-	if err == nil && version != SchemaVersion {
-		err = &SchemaError{Version: version}
-	}
-	if err != nil {
+	if err := verifyV38Catalog(ctx, db); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
 	return &Store{db: db, dir: dir, readOnly: true}, nil

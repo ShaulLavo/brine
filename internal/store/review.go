@@ -181,6 +181,11 @@ func readReviewCursor(ctx context.Context, q catalogQuery) (ReviewCursor, error)
 type recoveryCandidate struct {
 	id          string
 	kind        ops.Kind
+	state       ops.State
+	app         string
+	planID      string
+	secretRef   string
+	recoveryOf  string
 	effectState string
 }
 
@@ -220,9 +225,12 @@ func checkReviewScopeQuiet(ctx context.Context, tx *sql.Tx, app string) error {
 }
 
 func readRecoveryCandidates(ctx context.Context, tx *sql.Tx, app string) ([]recoveryCandidate, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,kind,COALESCE(effect_state,'')
+	// Active global reconcile is fenced above. Once a global reconcile reaches a
+	// terminal receipt, unresolved effects are represented by the affected app
+	// operations themselves rather than the historical reconcile receipt.
+	rows, err := tx.QueryContext(ctx, `SELECT id,kind,state,app,COALESCE(plan_id,''),secret_ref,COALESCE(recovery_of,''),COALESCE(effect_state,'')
 		FROM operations
-		WHERE (app=? OR app='') AND state='recovery_required'
+		WHERE (app=? OR app='') AND kind<>'reconcile' AND state='recovery_required'
 		ORDER BY id LIMIT 65`, app)
 	if err != nil {
 		return nil, err
@@ -231,7 +239,7 @@ func readRecoveryCandidates(ctx context.Context, tx *sql.Tx, app string) ([]reco
 	candidates := []recoveryCandidate{}
 	for rows.Next() {
 		var item recoveryCandidate
-		if err := rows.Scan(&item.id, &item.kind, &item.effectState); err != nil {
+		if err := rows.Scan(&item.id, &item.kind, &item.state, &item.app, &item.planID, &item.secretRef, &item.recoveryOf, &item.effectState); err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, item)
@@ -255,15 +263,103 @@ func recoveryCandidateResolved(ctx context.Context, tx *sql.Tx, item recoveryCan
 		err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM databases WHERE fence_owner=?)", item.id).Scan(&fenced)
 		return !fenced, err
 	case ops.Deploy, ops.Resolve, ops.SecretSet, ops.SQLiteRetire, ops.SQLiteRetireResolve:
-		var settled bool
-		err := tx.QueryRowContext(ctx, `WITH RECURSIVE family(id,state,depth) AS (
-			SELECT id,state,0 FROM operations WHERE recovery_of=?
-			UNION ALL
-			SELECT o.id,o.state,f.depth+1 FROM operations o JOIN family f ON o.recovery_of=f.id
-			WHERE f.depth<64
-		) SELECT EXISTS (SELECT 1 FROM family WHERE state IN ('succeeded','rolled_back'))`, item.id).Scan(&settled)
-		return settled, err
+		root, ok, err := recoveryFamilyRoot(ctx, tx, item)
+		if err != nil || !ok {
+			return false, err
+		}
+		return recoveryFamilySettled(ctx, tx, root)
 	default:
 		return false, nil
 	}
+}
+
+func recoveryFamilyRoot(ctx context.Context, tx *sql.Tx, item recoveryCandidate) (recoveryCandidate, bool, error) {
+	current := item
+	seen := map[string]bool{}
+	for range 64 {
+		if seen[current.id] {
+			return recoveryCandidate{}, false, nil
+		}
+		seen[current.id] = true
+		if isRecoveryFamilyRoot(current) {
+			return current, true, nil
+		}
+		if !isRecoveryFamilyResolver(current) || current.recoveryOf == "" {
+			return recoveryCandidate{}, false, nil
+		}
+		parent, err := readRecoveryNode(ctx, tx, current.recoveryOf)
+		if errors.Is(err, sql.ErrNoRows) {
+			return recoveryCandidate{}, false, nil
+		}
+		if err != nil {
+			return recoveryCandidate{}, false, err
+		}
+		if !sameRecoveryFamily(current, parent) {
+			return recoveryCandidate{}, false, nil
+		}
+		current = parent
+	}
+	return recoveryCandidate{}, false, nil
+}
+
+func readRecoveryNode(ctx context.Context, tx *sql.Tx, id string) (recoveryCandidate, error) {
+	var node recoveryCandidate
+	err := tx.QueryRowContext(ctx, `SELECT id,kind,state,app,COALESCE(plan_id,''),secret_ref,COALESCE(recovery_of,''),COALESCE(effect_state,'')
+		FROM operations WHERE id=?`, id).
+		Scan(&node.id, &node.kind, &node.state, &node.app, &node.planID, &node.secretRef, &node.recoveryOf, &node.effectState)
+	return node, err
+}
+
+func isRecoveryFamilyRoot(node recoveryCandidate) bool {
+	if node.recoveryOf != "" {
+		return false
+	}
+	switch node.kind {
+	case ops.Deploy, ops.SecretSet, ops.SQLiteRetire:
+		return true
+	default:
+		return false
+	}
+}
+
+func isRecoveryFamilyResolver(node recoveryCandidate) bool {
+	return node.kind == ops.Resolve || node.kind == ops.SQLiteRetireResolve
+}
+
+func sameRecoveryFamily(child, parent recoveryCandidate) bool {
+	if parent.app != child.app || parent.state != ops.RecoveryRequired {
+		return false
+	}
+	if child.kind == ops.SQLiteRetireResolve {
+		return parent.kind == ops.SQLiteRetire && parent.planID == "" && child.planID == ""
+	}
+	if child.kind != ops.Resolve {
+		return false
+	}
+	if parent.kind != ops.Deploy && parent.kind != ops.SecretSet && parent.kind != ops.Resolve {
+		return false
+	}
+	return parent.planID == child.planID && parent.secretRef == child.secretRef
+}
+
+func recoveryFamilySettled(ctx context.Context, tx *sql.Tx, root recoveryCandidate) (bool, error) {
+	var settled bool
+	if root.kind == ops.SQLiteRetire {
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM operations
+			WHERE recovery_of=? AND kind='sqlite_retire_resolve' AND app=?
+			  AND state IN ('succeeded','rolled_back')
+		)`, root.id, root.app).Scan(&settled)
+		return settled, err
+	}
+	err := tx.QueryRowContext(ctx, `WITH RECURSIVE family(id,state,depth) AS (
+		SELECT id,state,0 FROM operations
+		WHERE recovery_of=? AND kind='resolve' AND app=? AND COALESCE(plan_id,'')=? AND secret_ref=?
+		UNION ALL
+		SELECT o.id,o.state,f.depth+1 FROM operations o JOIN family f ON o.recovery_of=f.id
+		WHERE f.depth<64 AND o.kind='resolve' AND o.app=? AND COALESCE(o.plan_id,'')=? AND o.secret_ref=?
+	) SELECT EXISTS (SELECT 1 FROM family WHERE state IN ('succeeded','rolled_back'))`,
+		root.id, root.app, root.planID, root.secretRef,
+		root.app, root.planID, root.secretRef).Scan(&settled)
+	return settled, err
 }

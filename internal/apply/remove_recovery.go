@@ -32,9 +32,6 @@ func (e *Executor) inspectRemoveRecovery(ctx context.Context, op Operation, p pl
 	if !ok {
 		return r, nil
 	}
-	if _, ok = e.Routes.(RemovalRoutes); !ok {
-		return r, nil
-	}
 	store, ok := e.Releases.(RetirementStore)
 	if !ok {
 		return r, nil

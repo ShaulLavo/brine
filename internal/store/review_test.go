@@ -96,6 +96,108 @@ func TestCoherentDeploymentReviewDetectsRevisionAndActiveWork(t *testing.T) {
 	}
 }
 
+func TestCoherentReviewAllowsHistoricalReconcileAndSettledResolverSiblings(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	in := fixture(t)
+	p, err := plan.Build(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePlan(ctx, p, in.Desired); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenReadOnly(ctx, s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ro.Close() }()
+
+	// (a) Active global reconcile blocks; terminal recovery_required global reconcile
+	// followed by a clean reconcile does not permanently block reviews.
+	interruptedReconcile, err := s.CreateReconcileOperation(ctx, "requester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ro.BeginDeploymentStateReview(ctx, "hello", nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for active reconcile, got %v", err)
+	}
+	if err := s.SetOperationState(ctx, interruptedReconcile.ID, ops.RecoveryRequired); err != nil {
+		t.Fatal(err)
+	}
+	cleanReconcile, err := s.CreateReconcileOperation(ctx, "requester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, cleanReconcile.ID, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, cleanReconcile.ID, ops.Succeeded); err != nil {
+		t.Fatal(err)
+	}
+	review, err := ro.BeginDeploymentStateReview(ctx, "hello", nil)
+	if err != nil {
+		t.Fatalf("historical recovery_required reconcile blocked state review: %v", err)
+	}
+	if _, err := ro.FinishDeploymentReview(ctx, "hello", review.Cursor, p.Target); err != nil {
+		t.Fatalf("historical recovery_required reconcile blocked finish review: %v", err)
+	}
+	cpReview, err := ro.BeginDeploymentCheckpointReview(ctx, DeploymentCheckpointQuery{App: "hello", Step: "release", PlanID: p.Hash})
+	if err != nil {
+		t.Fatalf("historical recovery_required reconcile blocked checkpoint review: %v", err)
+	}
+	if _, err := ro.FinishDeploymentReview(ctx, "hello", cpReview.Cursor, p.Target); err != nil {
+		t.Fatalf("historical recovery_required reconcile blocked checkpoint finish: %v", err)
+	}
+
+	// (b) Truly unresolved source deploy blocks; earlier sibling resolver ending in
+	// recovery_required keeps blocking until a sibling resolver from the common source succeeds.
+	source, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: p.Hash}, "requester", "deploy-root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, source.ID, ops.RecoveryRequired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ro.BeginDeploymentStateReview(ctx, "hello", nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for unresolved source deploy, got %v", err)
+	}
+	resolver1, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.Resolve, PlanID: p.Hash, RecoveryOf: source.ID}, "requester", "resolve-sibling-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, resolver1.ID, ops.RecoveryRequired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ro.BeginDeploymentStateReview(ctx, "hello", nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict while sibling resolver is unresolved, got %v", err)
+	}
+	resolver2, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.Resolve, PlanID: p.Hash, RecoveryOf: source.ID}, "requester", "resolve-sibling-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, resolver2.ID, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, resolver2.ID, ops.Succeeded); err != nil {
+		t.Fatal(err)
+	}
+	review, err = ro.BeginDeploymentStateReview(ctx, "hello", nil)
+	if err != nil {
+		t.Fatalf("settled resolver family with superseded sibling blocked state review: %v", err)
+	}
+	if _, err := ro.FinishDeploymentReview(ctx, "hello", review.Cursor, p.Target); err != nil {
+		t.Fatalf("settled resolver family blocked finish review: %v", err)
+	}
+	cpReview, err = ro.BeginDeploymentCheckpointReview(ctx, DeploymentCheckpointQuery{App: "hello", Step: "release", PlanID: p.Hash})
+	if err != nil {
+		t.Fatalf("settled resolver family blocked checkpoint review: %v", err)
+	}
+	if _, err := ro.FinishDeploymentReview(ctx, "hello", cpReview.Cursor, p.Target); err != nil {
+		t.Fatalf("settled resolver family blocked checkpoint finish: %v", err)
+	}
+}
+
 func TestOpenReadOnlyRefusesMissingEmptyCorruptPartialAndOldStores(t *testing.T) {
 	ctx := t.Context()
 	// Missing dir
@@ -137,5 +239,46 @@ func TestOpenReadOnlyRefusesMissingEmptyCorruptPartialAndOldStores(t *testing.T)
 	if _, err := OpenReadOnly(ctx, oldDir); !errors.As(err, &schemaErr) {
 		t.Fatalf("expected SchemaError for v37 db, got %v", err)
 	}
+	// Partial current-version (v38) catalog missing backup_points table or target row.
+	for _, tc := range []struct {
+		name string
+		sql  string
+	}{
+		{"missing_backup_points_table", "DROP TABLE backup_points"},
+		{"missing_target_singleton", "DELETE FROM target"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertPartialV38Refused(t, tc.name, tc.sql)
+		})
+	}
 	_ = target.Identity{}
+}
+
+func assertPartialV38Refused(t *testing.T, name, stmt string) {
+	t.Helper()
+	ctx := t.Context()
+	partialDir := stateDir(t)
+	if err := Initialize(ctx, partialDir); err != nil {
+		t.Fatal(err)
+	}
+	pdb, err := sql.Open("sqlite", filepath.Join(partialDir, controlFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pdb.ExecContext(ctx, stmt); err != nil {
+		_ = pdb.Close()
+		t.Fatal(err)
+	}
+	if err := pdb.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReadOnly(ctx, partialDir); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("OpenReadOnly on %s = %v, want ErrInvalid", name, err)
+	}
+	if _, err := OpenReadWrite(ctx, partialDir); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("OpenReadWrite on %s = %v, want ErrInvalid", name, err)
+	}
+	if err := CheckInitialized(ctx, partialDir); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("CheckInitialized on %s = %v, want ErrInvalid", name, err)
+	}
 }

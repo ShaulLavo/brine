@@ -138,7 +138,9 @@ func (o sqliteRetireOperations) ResolveSQLiteArchive(ctx context.Context, a disp
 	if accepted, found, err := o.replay(ctx, resolver, a.IdempotencyKey); err != nil || found {
 		return accepted, err
 	}
-	if err = checkSQLiteRemovalResolution(ctx, o.workflow, p, a.Disposition); err != nil {
+	inspector := o.workflow
+	inspector.Lock = readOnlyNoOpLock
+	if err = checkSQLiteRemovalResolution(ctx, inspector, p, a.Disposition); err != nil {
 		return jobs.Accepted{}, err
 	}
 	return o.submit(ctx, resolver, a.IdempotencyKey)
