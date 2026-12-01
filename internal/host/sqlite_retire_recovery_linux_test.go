@@ -477,6 +477,38 @@ func TestSQLiteRetireQueuedAndLaunchUnknownReconcileAndDefiniteLaunchFailure(t *
 		})
 	}
 
+	t.Run("retire_failed_before_preflight_with_separate_claimant", func(t *testing.T) {
+		for _, tc := range []launchCase{
+			{name: "queued_before_launch_intent", unlaunched: true, initialState: ops.Queued, sys: deadInactive, wantState: ops.Failed, wantErr: result.Conflict},
+			{name: "queued_failed_unit", initialState: ops.Queued, sys: deadFailed, wantState: ops.Failed, wantErr: result.Conflict},
+			{name: "launch_unknown_failed_unit", initialState: ops.LaunchUnknown, sys: deadFailed, wantState: ops.Failed, wantErr: result.Conflict},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				source := newUnclaimedRemovalHostRigSource(t, false, false)
+				source.service.Journal = removalInterrupt{Store: source.prep.state, stage: archive.Intent}
+				r := connectRemovalRig(t, source)
+				p := r.plan(t)
+				state := source.prep.state
+				first := r.apply(t, p)
+				if err := r.runtime.Runner.Run(ctx, first.OperationID); err == nil {
+					t.Fatal("expected simulated crash right after durable archive claim")
+				}
+
+				var secondID string
+				if tc.unlaunched {
+					secondID = createUnlaunched(t, state, ops.SQLiteRetire, p.PlanID, "", "", source.prep.key())
+				} else {
+					secondID = r.apply(t, p).OperationID
+					prepareLaunchState(t, state, secondID, tc.initialState)
+				}
+				assertReconciledPollable(t, state, r, secondID, tc.sys, tc.wantState, tc.wantErr)
+				if status := r.status(t, first.OperationID); status.Operation.State != ops.RecoveryRequired {
+					t.Fatalf("first claimant changed state: %+v", status)
+				}
+			})
+		}
+	})
+
 	t.Run("definite_launch_failure_remains_pollable", func(t *testing.T) {
 		source := newUnclaimedRemovalHostRigSource(t, false, false)
 		r := connectRemovalRig(t, source)

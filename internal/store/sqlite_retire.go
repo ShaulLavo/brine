@@ -245,11 +245,11 @@ func checkSQLiteRetireFailEligibility(ctx context.Context, tx *sql.Tx, op ops.Op
 	if ownEffects != 0 {
 		return ErrConflict
 	}
-	if expected == ops.Preflight && op.Kind != ops.SQLiteRetire {
-		return ErrConflict
+	if expected != ops.Preflight {
+		return nil
 	}
 	if op.Kind != ops.SQLiteRetire {
-		return nil
+		return ErrConflict
 	}
 	_, err := readArchiveAttemptByPlan(ctx, tx, planID)
 	if err == nil {
