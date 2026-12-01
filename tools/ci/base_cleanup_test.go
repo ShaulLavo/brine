@@ -50,7 +50,9 @@ func TestBaseCleanupRemovedRuntimePaths(t *testing.T) {
 	for _, name := range []string{
 		"fixtures/spacetimedb-app", "tools/native-engine", "tools/native-reader",
 		"tools/spacetime-runtime", "internal/spacetimedb", "internal/nativecapture",
-		"internal/restic", "internal/cdn", "internal/cdnoperator",
+		"internal/nativeevidence", "internal/nativematerial", "internal/datapublish",
+		"internal/liverestore", "internal/workspaceobserve", "internal/restic",
+		"internal/cdn", "internal/cdnoperator",
 	} {
 		if _, err := fs.Stat(tree, name); !os.IsNotExist(err) {
 			t.Errorf("retired runtime path %s has stat result %v", name, err)

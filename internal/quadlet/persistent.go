@@ -13,11 +13,10 @@ import (
 )
 
 type persistentRender struct {
-	managedBinding data.ReplicaBindingID
-	runtime        *data.RuntimeIdentity
-	incarnation    data.AppIncarnationID
-	mounts         []data.Mount
-	services       []string
+	runtime     *data.RuntimeIdentity
+	incarnation data.AppIncarnationID
+	mounts      []data.Mount
+	services    []string
 }
 
 func bindPersistent(d policy.Desired, p plan.Plan) (persistentRender, error) {

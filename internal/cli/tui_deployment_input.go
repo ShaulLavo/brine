@@ -13,7 +13,7 @@ type tuiDeploymentInput struct {
 	Request dispatch.PlanArgs
 }
 
-const tuiDeploymentScopeGuidance = "TUI release review supports stateless HTTP specs only. Use brine deploy for databases, managed engines or UDP."
+const tuiDeploymentScopeGuidance = "TUI release review supports stateless HTTP specs. Use brine deploy for SQLite or UDP apps."
 
 func readTUIDeploymentInput(ctx context.Context, path string) (tuiDeploymentInput, error) {
 	if err := ctx.Err(); err != nil {

@@ -222,12 +222,7 @@ func canonicalGroupValue(value any, groups map[string]string) {
 	switch node := value.(type) {
 	case map[string]any:
 		if name, ok := node["group"].(string); ok {
-			canonical, present := groups[name]
-			if !present {
-				canonical = fmt.Sprintf("group%d", len(groups)+1)
-				groups[name] = canonical
-			}
-			node["group"] = canonical
+			node["group"] = canonicalGroupName(name, groups)
 		}
 		// Route children are arrays. Visit known children in execution order.
 		for _, key := range []string{"handle", "routes"} {
@@ -238,4 +233,13 @@ func canonicalGroupValue(value any, groups map[string]string) {
 			canonicalGroupValue(child, groups)
 		}
 	}
+}
+
+func canonicalGroupName(name string, groups map[string]string) string {
+	if canonical, ok := groups[name]; ok {
+		return canonical
+	}
+	canonical := fmt.Sprintf("group%d", len(groups)+1)
+	groups[name] = canonical
+	return canonical
 }

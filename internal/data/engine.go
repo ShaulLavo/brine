@@ -2,7 +2,6 @@ package data
 
 import (
 	"bytes"
-	"errors"
 
 	"github.com/ShaulLavo/brine/internal/strictjson"
 )
@@ -12,8 +11,6 @@ type EngineKind string
 const (
 	EngineSQLite EngineKind = "sqlite"
 )
-
-var ErrUnsupportedEngine = errors.New("data engine operation is not admitted")
 
 func (k EngineKind) Valid() bool { return k == EngineSQLite }
 
