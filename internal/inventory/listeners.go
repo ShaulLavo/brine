@@ -52,10 +52,21 @@ func (c Collector) readRawListeners(ctx context.Context) rawListeners {
 }
 
 func malformedUDPPort(line listenerLine) target.Port {
-	if strings.ContainsRune(line.Address, '[') && !strings.ContainsRune(line.Address, ']') {
-		return 0
+	if strings.HasPrefix(line.Address, "[") {
+		end := strings.IndexByte(line.Address, ']')
+		if end < 0 {
+			return 0
+		}
+		rest := line.Address[end+1:]
+		if rest == "" {
+			return line.Port
+		}
+		if !strings.HasPrefix(rest, "%") || len(rest) == 1 || strings.ContainsAny(rest, ":[]") {
+			return 0
+		}
+		return line.Port
 	}
-	if strings.ContainsRune(line.Address, ':') && (!strings.HasPrefix(line.Address, "[") || !strings.HasSuffix(line.Address, "]")) {
+	if strings.ContainsAny(line.Address, ":[]") {
 		return 0
 	}
 	return line.Port

@@ -382,6 +382,7 @@ func runMalformedUDPUnknownScopeCases(t *testing.T, setup udpNamedStatusSetup) {
 		{"unclosed_bracket_port_ambiguous", "UNCONN 0 0 [fe80::1:5353 [::]:*"},
 		{"unbracketed_ipv6_token_ambiguous", "UNCONN 0 0 2001:db8::5353 [::]:*"},
 		{"malformed_address_on_overlapping_port", "UNCONN 0 0 [fe80::1%eth0]:4433 [::]:*"},
+		{"malformed_device_suffix_on_overlapping_port", "UNCONN 0 0 [fe80::1]%_eth0:4433 [::]:*"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -410,6 +411,7 @@ func runDisjointMalformedUDPCases(t *testing.T, setup udpNamedStatusSetup) {
 	t.Helper()
 	rows := []string{
 		"UNCONN 0 0 [fe80::1%eth0]:5353 [::]:* ino:99001",
+		"UNCONN 0 0 [fe80::1]%_eth0:5353 [::]:* ino:99003",
 		"UNCONN 0 0 bad-host:5353 0.0.0.0:* ino:99002",
 	}
 	for _, badRow := range rows {
