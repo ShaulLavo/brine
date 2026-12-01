@@ -47,10 +47,7 @@ func newLogsCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 		if target.Name != name {
 			return result.New(result.TransportInvalidTarget, nil)
 		}
-		client := deps.LogsClient
-		if client == nil {
-			client = transport.Client{KnownHostsDir: filepath.Join(configDir, "pins")}
-		}
+		client := logsClientFor(deps, filepath.Join(configDir, "pins"))
 		raw, err := json.Marshal(request)
 		if err != nil {
 			return result.New(result.InternalError, nil)

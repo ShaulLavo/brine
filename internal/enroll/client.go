@@ -55,7 +55,18 @@ func (c Client) exec(ctx context.Context, path string, args []string, input []by
 	return out.Stdout, nil
 }
 func adminArgs(dest string) []string {
-	return []string{"-T", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "-o", "ConnectTimeout=10", "--", dest}
+	return []string{
+		"-T",
+		"-o", "StrictHostKeyChecking=yes",
+		"-o", "ForwardAgent=no",
+		"-o", "ClearAllForwardings=yes",
+		"-o", "PermitLocalCommand=no",
+		"-o", "ConnectTimeout=10",
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
+		"-o", "ControlPersist=no",
+		"--", dest,
+	}
 }
 func DefaultTargetName(destination string) string {
 	parts := strings.Split(destination, "@")
@@ -146,7 +157,7 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 		}
 		err = errors.Join(err, fmt.Errorf("enrollment temporary upload cleanup failed for %s; enrollment state may be complete: %w", dir, cleanupErr))
 	}()
-	scp := []string{"-q", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "--", localBinary, o.Destination + ":" + dir + "/brine"}
+	scp := []string{"-q", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no", "--", localBinary, o.Destination + ":" + dir + "/brine"}
 	if _, err = c.exec(ctx, "scp", scp, nil, time.Minute); err != nil {
 		return err
 	}

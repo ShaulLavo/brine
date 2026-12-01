@@ -190,6 +190,12 @@ func TestClientEnrollmentAndUndoWithOperatorSSH(t *testing.T) {
 		if len(cmd.Args) == 0 {
 			t.Fatal("untyped subprocess")
 		}
+		if cmd.Path == "ssh" || cmd.Path == "scp" || filepath.Base(cmd.Path) == "ssh" {
+			joined := strings.Join(cmd.Args, " ")
+			if !strings.Contains(joined, "ControlMaster=no") || !strings.Contains(joined, "ControlPath=none") {
+				t.Fatalf("enrollment command %s missing independent control overrides: %q", cmd.Path, cmd.Args)
+			}
+		}
 		if cmd.Path == "ssh" && cmd.Args[len(cmd.Args)-1] != "brine host serve" && cmd.Args[len(cmd.Args)-1] != "printf brine-unrestricted-key" {
 			if !strings.Contains(strings.Join(cmd.Args, " "), "operator@fixture") {
 				t.Fatal("admin access used deploy account")
