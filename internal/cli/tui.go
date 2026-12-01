@@ -47,12 +47,20 @@ func runTUIEntry(cmd *cobra.Command, deps Dependencies, flags operationFlags, en
 			return err
 		}
 	}
+	closeSession, boundDeps, err := bindTransportSession(deps, flags)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = closeSession() }()
 	ctx, cancel := context.WithCancel(cmd.Context())
 	defer cancel()
-	final, err := deps.RunTUI(ctx, newTUIModel(ctx, deps, flags, entry), cmd.InOrStdin(), deps.Stdout)
-	// Cancel in-flight reads before the error is presented.
+	final, err := boundDeps.RunTUI(ctx, newTUIModel(ctx, boundDeps, flags, entry), cmd.InOrStdin(), boundDeps.Stdout)
+	// Cancel in-flight reads before closing the ControlMaster session and presenting exit notices.
 	cancel()
-	if noticeErr := writeTUIExitNotice(final, deps.Stderr); noticeErr != nil {
+	if closeErr := closeSession(); closeErr != nil && err == nil {
+		err = result.New(result.InternalError, closeErr)
+	}
+	if noticeErr := writeTUIExitNotice(final, boundDeps.Stderr); noticeErr != nil {
 		return errors.Join(err, noticeErr)
 	}
 	return err

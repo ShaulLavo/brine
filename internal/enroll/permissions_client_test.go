@@ -58,7 +58,7 @@ func TestPermissionsOperatorSSHUsesPinnedHostAndFixedHelper(t *testing.T) {
 	if ssh.calls != 1 || ssh.command.Path != "ssh" || ssh.command.Args[len(ssh.command.Args)-1] != permissionsHostCommand {
 		t.Fatal("not one fixed admin request")
 	}
-	for _, option := range []string{"StrictHostKeyChecking=yes", "HostKeyAlias=brine-pin", "GlobalKnownHostsFile=none", "BatchMode=yes", "ForwardAgent=no", "PermitLocalCommand=no"} {
+	for _, option := range []string{"StrictHostKeyChecking=yes", "HostKeyAlias=brine-pin", "GlobalKnownHostsFile=none", "BatchMode=yes", "ForwardAgent=no", "ForkAfterAuthentication=no", "PermitLocalCommand=no", "ControlMaster=no", "ControlPath=none", "ControlPersist=no"} {
 		if !slices.Contains(ssh.command.Args, option) {
 			t.Fatal("missing option", option)
 		}
@@ -89,5 +89,59 @@ func TestPermissionsClientRejectsMalformedOrUnrelatedResponses(t *testing.T) {
 		if _, err := decodePermissionsResponse([]byte(raw), PermissionsRequest{Action: "show"}); err == nil {
 			t.Fatal("malformed response accepted", raw)
 		}
+	}
+}
+
+type permissionsForkExitErr int
+
+func (e permissionsForkExitErr) Error() string { return "exit status" }
+func (e permissionsForkExitErr) ExitCode() int { return int(e) }
+
+type permissionsForkRunner struct {
+	remoteCalls int
+	probeCalls  int
+	probeAccept bool
+	response    []byte
+}
+
+func (r *permissionsForkRunner) RunInput(_ context.Context, c localexec.Command) (localexec.Output, error) {
+	if slices.Contains(c.Args, "-G") {
+		r.probeCalls++
+		if r.probeAccept {
+			return localexec.Output{Stdout: []byte("forkafterauthentication no\n")}, nil
+		}
+		return localexec.Output{Stderr: []byte("command-line: line 0: Bad configuration option: forkafterauthentication\n")}, permissionsForkExitErr(255)
+	}
+	r.remoteCalls++
+	if slices.Contains(c.Args, transport.ForkAfterAuthOption) {
+		return localexec.Output{Stderr: []byte("command-line: line 0: Bad configuration option: forkafterauthentication\n")}, permissionsForkExitErr(255)
+	}
+	return localexec.Output{Stdout: r.response}, nil
+}
+
+func TestPermissionsClientFallbackOnOpenSSH84(t *testing.T) {
+	tgt, dir := permissionsClientFixture(t)
+	raw, err := json.Marshal(result.Success("brine host permissions", PermissionsResponse{
+		PolicyHash:  "sha256:" + strings.Repeat("a", 64),
+		Permissions: &operatorpolicy.Permissions{UDPGrants: []operatorpolicy.UDPGrant{}, Registries: []operatorpolicy.Registry{}, Domains: []string{}, AllowedSecrets: map[string][]string{}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	compat := &permissionsForkRunner{probeAccept: false, response: raw}
+	if _, err := (PermissionsClient{Runner: compat}).Call(t.Context(), tgt, dir, "operator@fixture", PermissionsRequest{Action: "show"}); err != nil {
+		t.Fatalf("permissions call failed on OpenSSH 8.4 runner: %v", err)
+	}
+	if compat.remoteCalls != 2 || compat.probeCalls != 1 {
+		t.Fatalf("compat calls: remote=%d probe=%d, want 2, 1", compat.remoteCalls, compat.probeCalls)
+	}
+
+	spoof := &permissionsForkRunner{probeAccept: true, response: raw}
+	if _, err := (PermissionsClient{Runner: spoof}).Call(t.Context(), tgt, dir, "operator@fixture", PermissionsRequest{Action: "show"}); err == nil {
+		t.Fatal("spoofed remote ForkAfterAuthentication error unexpectedly succeeded")
+	}
+	if spoof.remoteCalls != 1 || spoof.probeCalls != 1 {
+		t.Fatalf("spoof calls: remote=%d probe=%d, want 1, 1", spoof.remoteCalls, spoof.probeCalls)
 	}
 }

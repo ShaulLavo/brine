@@ -49,10 +49,7 @@ func (f operationFlags) call(ctx context.Context, deps Dependencies, op string, 
 	if err != nil {
 		return result.Envelope{}, err
 	}
-	client := deps.OperationClient
-	if client == nil {
-		client = transport.Client{KnownHostsDir: filepath.Join(dir, "pins")}
-	}
+	client := operationClientFor(deps, filepath.Join(dir, "pins"))
 	requestID, err := randomOperationKey()
 	if err != nil {
 		return result.Envelope{}, err

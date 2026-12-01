@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -190,6 +192,12 @@ func TestClientEnrollmentAndUndoWithOperatorSSH(t *testing.T) {
 		if len(cmd.Args) == 0 {
 			t.Fatal("untyped subprocess")
 		}
+		if cmd.Path == "ssh" || cmd.Path == "scp" || filepath.Base(cmd.Path) == "ssh" {
+			joined := strings.Join(cmd.Args, " ")
+			if !strings.Contains(joined, "ControlMaster=no") || !strings.Contains(joined, "ControlPath=none") || !strings.Contains(joined, transport.ForkAfterAuthOption) {
+				t.Fatalf("enrollment command %s missing independent/foreground overrides: %q", cmd.Path, cmd.Args)
+			}
+		}
 		if cmd.Path == "ssh" && cmd.Args[len(cmd.Args)-1] != "brine host serve" && cmd.Args[len(cmd.Args)-1] != "printf brine-unrestricted-key" {
 			if !strings.Contains(strings.Join(cmd.Args, " "), "operator@fixture") {
 				t.Fatal("admin access used deploy account")
@@ -233,5 +241,114 @@ func TestNonterminalClientNeverReachesSSH(t *testing.T) {
 	c := Client{Runner: f, Input: strings.NewReader("fixture\n"), Output: &bytes.Buffer{}}
 	if c.Run(context.Background(), o) == nil || len(f.commands) != 0 {
 		t.Fatal("agent input reached admin SSH")
+	}
+}
+
+func TestEnrollmentSCPChildRespectsForegroundAndIgnoreUnknownWithRealOpenSSH(t *testing.T) {
+	sshBin, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("system OpenSSH ssh unavailable")
+	}
+	scpBin, err := exec.LookPath("scp")
+	if err != nil {
+		t.Skip("system OpenSSH scp unavailable")
+	}
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config")
+	cfgBody := `IgnoreUnknown BrineCustomUnknownOpt
+BrineCustomUnknownOpt yes
+
+Host fixture_alias
+ HostName fixture.invalid
+ User operator
+ ForkAfterAuthentication yes
+ ControlMaster auto
+ ControlPath /tmp/hostile-scp-%r@%h:%p
+ ControlPersist 10m
+`
+	if err := os.WriteFile(cfg, []byte(cfgBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "brine")
+	if err := os.WriteFile(src, []byte("fixture-binary"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	capturedPath := filepath.Join(dir, "scp-child-args.txt")
+	captureWrapper := filepath.Join(dir, "capture-ssh.sh")
+	wrapperBody := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + capturedPath + "\nexit 1\n"
+	// #nosec G306 -- Private executable capture script inside t.TempDir.
+	if err := os.WriteFile(captureWrapper, []byte(wrapperBody), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	scpArgs := append([]string{"-S", captureWrapper}, adminSCPArgs(src, "fixture_alias", "/tmp/brine-enroll.ABCDEFGH", true)...)
+	// #nosec G204 -- Test executes system scp with typed capture wrapper args.
+	_ = exec.Command(scpBin, scpArgs...).Run()
+	// #nosec G304 -- Read captured arguments written inside t.TempDir.
+	raw, err := os.ReadFile(capturedPath)
+	if err != nil {
+		t.Fatalf("scp did not invoke ssh child wrapper: %v", err)
+	}
+	childArgs := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	sshGArgs := append([]string{"-G", "-F", cfg}, childArgs...)
+	// #nosec G204 -- Test executes system ssh -G with captured child args.
+	out, err := exec.Command(sshBin, sshGArgs...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("ssh -G on scp child args failed: %v\nargs=%q\nout=%s", err, childArgs, out)
+	}
+	got := string(out)
+	for _, want := range []string{"forkafterauthentication no\n", "ignoreunknown BrineCustomUnknownOpt\n", "controlmaster false\n", "controlpersist no\n"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("scp child ssh -G missing %q:\n%s", want, got)
+		}
+	}
+}
+
+type enrollExitErr int
+
+func (e enrollExitErr) Error() string { return "exit status" }
+func (e enrollExitErr) ExitCode() int { return int(e) }
+
+type openSSH84Runner struct {
+	base           *operatorFake
+	rejectFork     bool
+	probeAccept    bool
+	probeCalls     int
+	rejectedForks  int
+	scpWithoutFork int
+	sshWithoutFork int
+}
+
+func (r *openSSH84Runner) RunInput(ctx context.Context, c localexec.Command) (localexec.Output, error) {
+	if slices.Contains(c.Args, "-G") {
+		r.probeCalls++
+		if r.probeAccept {
+			return localexec.Output{Stdout: []byte("forkafterauthentication no\n")}, nil
+		}
+		return localexec.Output{Stderr: []byte("command-line: line 0: Bad configuration option: forkafterauthentication\n")}, enrollExitErr(255)
+	}
+	if r.rejectFork && slices.Contains(c.Args, transport.ForkAfterAuthOption) {
+		r.rejectedForks++
+		return localexec.Output{Stderr: []byte("command-line: line 0: Bad configuration option: forkafterauthentication\n")}, enrollExitErr(255)
+	}
+	if c.Path == "scp" {
+		r.scpWithoutFork++
+	}
+	if c.Path == "ssh" || filepath.Base(c.Path) == "ssh" {
+		r.sshWithoutFork++
+	}
+	return r.base.RunInput(ctx, c)
+}
+
+func TestEnrollmentFallbackOnOpenSSH84(t *testing.T) {
+	o, base := fakeClientOptions(t)
+	runner := &openSSH84Runner{base: base, rejectFork: true}
+	var output bytes.Buffer
+	client := Client{Runner: runner, Input: strings.NewReader("fixture\n"), Output: &output, Terminal: true}
+	if err := client.Run(context.Background(), o); err != nil {
+		t.Fatalf("enrollment failed on OpenSSH 8.4 runner: %v", err)
+	}
+	if runner.rejectedForks == 0 || runner.probeCalls == 0 || runner.scpWithoutFork != 1 || runner.sshWithoutFork == 0 {
+		t.Fatalf("unexpected fallback counts: rejected=%d probes=%d scp=%d ssh=%d", runner.rejectedForks, runner.probeCalls, runner.scpWithoutFork, runner.sshWithoutFork)
 	}
 }

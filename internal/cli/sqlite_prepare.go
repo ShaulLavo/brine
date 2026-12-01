@@ -64,8 +64,13 @@ func newSQLiteAbandonCmd(deps Dependencies, modes *machineModes) *cobra.Command 
 	return cmd
 }
 
-func (f taskFlags) runSQLite(cmd *cobra.Command, deps Dependencies, modes *machineModes, kind ops.Kind, input any, app string) error {
-	response, err := f.operation.call(cmd.Context(), deps, string(kind), input)
+func (f taskFlags) runSQLite(cmd *cobra.Command, deps Dependencies, modes *machineModes, kind ops.Kind, input any, app string) (retErr error) {
+	closeSession, callDeps, err := bindMultiRPCSession(deps, f.operation, !f.noWait)
+	if err != nil {
+		return err
+	}
+	defer closeSessionInto(closeSession, &retErr)
+	response, err := f.operation.call(cmd.Context(), callDeps, string(kind), input)
 	if err != nil {
 		return err
 	}
@@ -78,7 +83,7 @@ func (f taskFlags) runSQLite(cmd *cobra.Command, deps Dependencies, modes *machi
 			return result.New(result.InternalError, err)
 		}
 	}
-	value, err := f.operation.waitTask(cmd.Context(), deps, accepted, kind, f.noWait)
+	value, err := f.operation.waitTask(cmd.Context(), callDeps, accepted, kind, f.noWait)
 	if err != nil {
 		return err
 	}

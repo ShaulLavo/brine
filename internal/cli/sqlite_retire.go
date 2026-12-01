@@ -69,8 +69,13 @@ func newSQLiteRetireResolveCmd(deps Dependencies, modes *machineModes) *cobra.Co
 	cmd.Flags().BoolVar(&abandon, "abandon", false, "Settle as abandoned and release fences only if runtime and data are unchanged")
 	return cmd
 }
-func resolveSQLiteRetireCommand(cmd *cobra.Command, deps Dependencies, modes machineModes, flags taskFlags, original, disposition string) error {
-	response, err := flags.operation.call(cmd.Context(), deps, "sqlite_retire_resolve", dispatch.SQLiteRetireResolveArgs{OperationID: original, Disposition: disposition, IdempotencyKey: flags.key})
+func resolveSQLiteRetireCommand(cmd *cobra.Command, deps Dependencies, modes machineModes, flags taskFlags, original, disposition string) (retErr error) {
+	closeSession, callDeps, err := bindMultiRPCSession(deps, flags.operation, !flags.noWait)
+	if err != nil {
+		return err
+	}
+	defer closeSessionInto(closeSession, &retErr)
+	response, err := flags.operation.call(cmd.Context(), callDeps, "sqlite_retire_resolve", dispatch.SQLiteRetireResolveArgs{OperationID: original, Disposition: disposition, IdempotencyKey: flags.key})
 	if err != nil {
 		return err
 	}
@@ -78,7 +83,7 @@ func resolveSQLiteRetireCommand(cmd *cobra.Command, deps Dependencies, modes mac
 	if !response.OK || !ok {
 		return result.New(result.TransportInvalidResponse, nil)
 	}
-	value, err := flags.operation.waitTask(cmd.Context(), deps, accepted, ops.SQLiteRetireResolve, flags.noWait)
+	value, err := flags.operation.waitTask(cmd.Context(), callDeps, accepted, ops.SQLiteRetireResolve, flags.noWait)
 	if err != nil {
 		return err
 	}

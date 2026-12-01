@@ -34,7 +34,7 @@ var adminDestination = regexp.MustCompile(`^(?:[a-z_][a-z0-9_-]{0,31}@)?[A-Za-z0
 var targetName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 var tempDirectory = regexp.MustCompile(`^/tmp/brine-enroll\.[A-Za-z0-9]{8}$`)
 
-func (c Client) exec(ctx context.Context, path string, args []string, input []byte, timeout time.Duration) ([]byte, error) {
+func (c Client) execRaw(ctx context.Context, path string, args []string, input []byte, timeout time.Duration) (localexec.Output, error) {
 	runner := c.Runner
 	if runner == nil {
 		runner = localexec.ExecRunner{}
@@ -45,17 +45,86 @@ func (c Client) exec(ctx context.Context, path string, args []string, input []by
 	if agent := os.Getenv("SSH_AUTH_SOCK"); agent != "" {
 		env = []string{"SSH_AUTH_SOCK=" + agent}
 	}
-	out, err := runner.RunInput(ctx, localexec.Command{Path: path, Args: args, Stdin: input, Env: env, OutputLimit: dispatch.ResponseLimit})
+	return runner.RunInput(ctx, localexec.Command{Path: path, Args: args, Stdin: input, Env: env, OutputLimit: dispatch.ResponseLimit})
+}
+
+func (c Client) failExec(stderr []byte) error {
+	if c.Output != nil {
+		_, _ = fmt.Fprint(c.Output, string(stderr))
+	}
+	return errors.New("operator SSH command failed; inspect and reconcile the host before retrying")
+}
+
+func (c Client) exec(ctx context.Context, path string, args []string, input []byte, timeout time.Duration) ([]byte, error) {
+	out, err := c.execRaw(ctx, path, args, input, timeout)
 	if err != nil {
-		if c.Output != nil {
-			fmt.Fprint(c.Output, string(out.Stderr))
-		}
-		return nil, errors.New("operator SSH command failed; inspect and reconcile the host before retrying")
+		return nil, c.failExec(out.Stderr)
 	}
 	return out.Stdout, nil
 }
-func adminArgs(dest string) []string {
-	return []string{"-T", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "-o", "ConnectTimeout=10", "--", dest}
+
+func (c Client) execWithForkFallback(ctx context.Context, path string, buildArgs func(bool) []string, input []byte, timeout time.Duration, includeFork *bool) ([]byte, error) {
+	useFork := *includeFork
+	out, err := c.execRaw(ctx, path, buildArgs(useFork), input, timeout)
+	if err != nil && useFork && transport.ConfirmUnsupportedForkAfterAuth(ctx, c.Runner, "ssh", err, out.Stderr) {
+		*includeFork = false
+		out, err = c.execRaw(ctx, path, buildArgs(false), input, timeout)
+	}
+	if err != nil {
+		return nil, c.failExec(out.Stderr)
+	}
+	return out.Stdout, nil
+}
+
+func (c Client) execAdminSSH(ctx context.Context, dest, remoteCommand string, input []byte, timeout time.Duration, includeFork *bool) ([]byte, error) {
+	return c.execWithForkFallback(ctx, "ssh", func(withFork bool) []string {
+		return append(adminArgs(dest, withFork), remoteCommand)
+	}, input, timeout, includeFork)
+}
+
+func (c Client) execAdminSCP(ctx context.Context, localBinary, dest, dir string, timeout time.Duration, includeFork *bool) ([]byte, error) {
+	return c.execWithForkFallback(ctx, "scp", func(withFork bool) []string {
+		return adminSCPArgs(localBinary, dest, dir, withFork)
+	}, nil, timeout, includeFork)
+}
+
+func adminArgs(dest string, includeForkAfterAuth bool) []string {
+	args := []string{
+		"-T",
+		"-o", "StrictHostKeyChecking=yes",
+		"-o", "ForwardAgent=no",
+		"-o", "ClearAllForwardings=yes",
+	}
+	if includeForkAfterAuth {
+		args = append(args, "-o", transport.ForkAfterAuthOption)
+	}
+	return append(args,
+		"-o", "PermitLocalCommand=no",
+		"-o", "ConnectTimeout=10",
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
+		"-o", "ControlPersist=no",
+		"--", dest,
+	)
+}
+
+func adminSCPArgs(localBinary, dest, dir string, includeForkAfterAuth bool) []string {
+	args := []string{
+		"-q",
+		"-o", "StrictHostKeyChecking=yes",
+		"-o", "ForwardAgent=no",
+		"-o", "ClearAllForwardings=yes",
+	}
+	if includeForkAfterAuth {
+		args = append(args, "-o", transport.ForkAfterAuthOption)
+	}
+	return append(args,
+		"-o", "PermitLocalCommand=no",
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
+		"-o", "ControlPersist=no",
+		"--", localBinary, dest+":"+dir+"/brine",
+	)
 }
 func DefaultTargetName(destination string) string {
 	parts := strings.Split(destination, "@")
@@ -91,8 +160,8 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	if err != nil {
 		return err
 	}
-	args := adminArgs(o.Destination)
-	bootstrap, err := c.exec(ctx, "ssh", append(append([]string{}, args...), "uname -m; id -u"), nil, 30*time.Second)
+	includeFork := transport.SupportsForkAfterAuth(c.Runner, "ssh")
+	bootstrap, err := c.execAdminSSH(ctx, o.Destination, "uname -m; id -u", nil, 30*time.Second, &includeFork)
 	if err != nil {
 		return err
 	}
@@ -129,7 +198,7 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	if !matches {
 		return errors.New("host binary architecture mismatch; supply --host-binary for the target")
 	}
-	temp, err := c.exec(ctx, "ssh", append(append([]string{}, args...), "mktemp -d /tmp/brine-enroll.XXXXXXXX"), nil, 30*time.Second)
+	temp, err := c.execAdminSSH(ctx, o.Destination, "mktemp -d /tmp/brine-enroll.XXXXXXXX", nil, 30*time.Second, &includeFork)
 	if err != nil {
 		return err
 	}
@@ -140,28 +209,27 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	defer func() {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, cleanupErr := c.exec(cleanCtx, "ssh", append(append([]string{}, args...), "rm -- "+dir+"/brine; rmdir -- "+dir), nil, 30*time.Second)
+		_, cleanupErr := c.execAdminSSH(cleanCtx, o.Destination, "rm -- "+dir+"/brine; rmdir -- "+dir, nil, 30*time.Second, &includeFork)
 		if cleanupErr == nil {
 			return
 		}
 		err = errors.Join(err, fmt.Errorf("enrollment temporary upload cleanup failed for %s; enrollment state may be complete: %w", dir, cleanupErr))
 	}()
-	scp := []string{"-q", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "--", localBinary, o.Destination + ":" + dir + "/brine"}
-	if _, err = c.exec(ctx, "scp", scp, nil, time.Minute); err != nil {
+	if _, err = c.execAdminSCP(ctx, localBinary, o.Destination, dir, time.Minute, &includeFork); err != nil {
 		return err
 	}
 	prefix := "sudo -n "
 	if facts[1] == "0" {
 		prefix = ""
 	}
-	remote := append(append([]string{}, args...), prefix+dir+"/brine host enrollment")
+	remoteCmd := prefix + dir + "/brine host enrollment"
 	confirmed := ""
 	call := func(action, key string, verifyOnly bool) ([]byte, error) {
 		data, err := json.Marshal(HostRequest{Action: action, IdentityKey: identityKey, DeployKey: key, Confirmed: confirmed, VerifyOnly: verifyOnly})
 		if err != nil {
 			return nil, err
 		}
-		return c.exec(ctx, "ssh", remote, data, 10*time.Minute)
+		return c.execAdminSSH(ctx, o.Destination, remoteCmd, data, 10*time.Minute, &includeFork)
 	}
 	probeAction := "probe"
 	if o.Undo {

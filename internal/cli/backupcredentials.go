@@ -53,7 +53,7 @@ func newBackupCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 	planned.Flags().StringVar(&planDatabase, "database", "", "Database name (required for apps with multiple databases)")
 	planned.Flags().StringVar(&expiryText, "expires-at", "", "Optional issuer-supplied UTC expiry (RFC3339 with Z)")
 	planFlags.register(planned)
-	set := &cobra.Command{Use: "set APP --plan-id ID --target NAME", Short: "Deliver a bounded private JSON credential packet on stdin", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	set := &cobra.Command{Use: "set APP --plan-id ID --target NAME", Short: "Deliver a bounded private JSON credential packet on stdin", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) (retErr error) {
 		if !dispatch.ValidApp(args[0]) || setDatabase != "" && !dispatch.ValidApp(setDatabase) || !backupcredentials.ValidPlanID(planID) || !transport.ValidTargetName(setFlags.target) || deps.Stdin == nil || isTerminal(deps.Stdin) {
 			return result.New(result.InvalidUsage, nil)
 		}
@@ -75,7 +75,12 @@ func newBackupCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 			return result.New(result.InvalidUsage, nil)
 		}
 		defer clear(wire)
-		response, err := setFlags.call(cmd.Context(), deps, "backup_credentials_set", wire)
+		closeSession, callDeps, err := bindMultiRPCSession(deps, setFlags, !noWait)
+		if err != nil {
+			return err
+		}
+		defer closeSessionInto(closeSession, &retErr)
+		response, err := setFlags.call(cmd.Context(), callDeps, "backup_credentials_set", wire)
 		if err != nil {
 			return err
 		}
@@ -88,7 +93,7 @@ func newBackupCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 				return result.New(result.InternalError, err)
 			}
 		}
-		value, err := setFlags.waitTask(cmd.Context(), deps, accepted, ops.CredentialActivation, noWait)
+		value, err := setFlags.waitTask(cmd.Context(), callDeps, accepted, ops.CredentialActivation, noWait)
 		if err != nil {
 			return err
 		}
