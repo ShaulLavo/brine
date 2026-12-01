@@ -33,7 +33,7 @@ func (h connectedHost) DeploymentPlan(ctx context.Context, sourcePath string) (t
 	if err != nil {
 		return tuiReview{Action: actionDeploy, App: string(input.App.Name)}, err
 	}
-	if p.Managed != nil || len(p.SchemaArtifacts) != 0 {
+	if len(p.SchemaArtifacts) != 0 {
 		return tuiReview{Action: actionDeploy, App: string(input.App.Name)}, result.New(result.TransportInvalidResponse, nil)
 	}
 	return tuiReview{Action: actionDeploy, App: string(input.App.Name), PlanID: p.PlanID, Kind: p.Kind, Deployment: &p, DeploymentSummary: &summary}, nil

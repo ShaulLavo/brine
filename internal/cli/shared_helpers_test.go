@@ -108,7 +108,7 @@ func checkMalformedSharedResponse(t *testing.T, read func(context.Context, Depen
 
 func TestWaitAcceptedTaskKeepsKindCheck(t *testing.T) {
 	_, err := waitAcceptedTask(t.Context(), jobs.Accepted{Status: "accepted", OperationID: "op1"}, ops.RestoreTest, false, func(context.Context, dispatch.OperationArgs) (jobs.Status, error) {
-		return jobs.Status{Operation: ops.Operation{ID: "op1", Kind: ops.NativeRestoreTest, State: ops.RecoveryRequired}}, nil
+		return jobs.Status{Operation: ops.Operation{ID: "op1", Kind: ops.DataInitApply, State: ops.RecoveryRequired}}, nil
 	})
 	if result.Classify(err).Code() != result.TransportInvalidResponse {
 		t.Fatalf("crossed operation kind = %v", err)

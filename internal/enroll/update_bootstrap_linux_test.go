@@ -98,7 +98,6 @@ func bootstrapUpdateFixture(t *testing.T) (*updateFixture, UpdatePlan) {
 	if err := f.h.planUpdateArtifacts(&plan, ""); err != nil {
 		t.Fatal(err)
 	}
-	plan.ObserverRestart = false
 	if err := os.MkdirAll(fs.path("/etc/pam.d"), 0700); err != nil {
 		t.Fatal(err)
 	}

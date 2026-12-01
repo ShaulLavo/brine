@@ -139,9 +139,6 @@ func validateDispositionOperation(ctx context.Context, tx *sql.Tx, o archive.Ope
 		if err := guardArchiveUDP(ctx, tx, p.Candidate.App); err != nil {
 			return p, err
 		}
-		if err := guardArchiveCDN(ctx, tx, p.Candidate.App); err != nil {
-			return p, err
-		}
 	}
 	return p, nil
 }
@@ -175,15 +172,6 @@ func (s *Store) FinishArchiveDisposition(ctx context.Context, o archive.Operatio
 	if next.Stage != archive.Retired && next.Stage != archive.Abandoned || next.CommittedAt.After(time.Now().UTC()) || time.Since(next.CommittedAt) > archive.MaxEvidenceAge {
 		return old, ErrInvalid
 	}
-	databases := make([]data.DatabaseID, len(o.Fences))
-	for i, fence := range o.Fences {
-		databases[i] = fence.DatabaseID
-	}
-	guards, err := s.guardEngineDatabases(ctx, databases)
-	if err != nil {
-		return old, err
-	}
-	defer func() { _ = guards.Release() }()
 	tx, cancel, err := s.beginWrite(ctx)
 	defer cancel()
 	if err != nil {
@@ -239,9 +227,6 @@ func (s *Store) ArchiveOwnedCandidate(ctx context.Context, app, operation string
 }
 
 func retireArchiveIdentityTx(ctx context.Context, tx *sql.Tx, p archive.Plan, next archive.Disposition) error {
-	if err := checkNativeArchiveTreesMoved(ctx, tx, p); err != nil {
-		return err
-	}
 	result, err := tx.ExecContext(ctx, "DELETE FROM data_active_incarnations WHERE app=? AND incarnation_id=?", p.Candidate.App, p.Candidate.Incarnation)
 	if err != nil {
 		return err
@@ -265,9 +250,6 @@ func retireArchiveIdentityTx(ctx context.Context, tx *sql.Tx, p archive.Plan, ne
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO data_archive_retirements VALUES(?,?,?,?,?)", p.ArchiveID, p.Candidate.Incarnation, p.Candidate.App, p.Candidate.ReleaseID, raw); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM cdn_heads WHERE app=?", p.Candidate.App); err != nil {
 		return err
 	}
 	return nil

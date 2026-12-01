@@ -13,17 +13,15 @@ type rawRuntime struct {
 	GID any `toml:"gid"`
 }
 type rawDatabase struct {
-	SpacetimeDB         *rawSpacetimeDB `toml:"spacetimedb"`
-	Engine              any             `toml:"engine"`
-	Schema              any             `toml:"schema"`
-	Marker              any             `toml:"marker"`
-	Name                any             `toml:"name"`
-	PersistentRoot      any             `toml:"persistent_root"`
-	MountPath           any             `toml:"mount_path"`
-	Filename            any             `toml:"filename"`
-	BackupDestination   any             `toml:"backup_destination"`
-	RecoveryPasswordRef any             `toml:"recovery_password_ref"`
-	SyncInterval        any             `toml:"sync_interval"`
+	Engine            any `toml:"engine"`
+	Schema            any `toml:"schema"`
+	Marker            any `toml:"marker"`
+	Name              any `toml:"name"`
+	PersistentRoot    any `toml:"persistent_root"`
+	MountPath         any `toml:"mount_path"`
+	Filename          any `toml:"filename"`
+	BackupDestination any `toml:"backup_destination"`
+	SyncInterval      any `toml:"sync_interval"`
 }
 type rawCompatibility struct {
 	Database any `toml:"database"`
@@ -32,9 +30,6 @@ type rawCompatibility struct {
 }
 
 func validatePersistence(raw rawApp, app *App) error {
-	if db := managedRawDatabase(raw); db != nil {
-		return validateManaged(raw, db, app)
-	}
 	bad := func(field string) error {
 		return refusal("spec.invalid_persistence", field, "invalid persistent database declaration")
 	}
@@ -60,9 +55,6 @@ func validatePersistence(raw rawApp, app *App) error {
 	for _, r := range raw.Databases {
 		if r == nil {
 			return bad("databases")
-		}
-		if r.SpacetimeDB != nil || r.RecoveryPasswordRef != nil {
-			return bad("databases.spacetimedb")
 		}
 		if r.Engine != nil {
 			engine, err := text(r.Engine, "databases.engine")
@@ -103,11 +95,9 @@ func validatePersistence(raw rawApp, app *App) error {
 			}
 			d.SyncInterval = duration
 		}
-		declaration, declarationErr := data.SQLiteDeclaration(d)
-		if declarationErr != nil || names[d.Name] || environmentNames[data.DatabaseEnvironmentName(d.Name)] {
+		if d.Validate() != nil || names[d.Name] || environmentNames[data.DatabaseEnvironmentName(d.Name)] {
 			return bad("databases")
 		}
-		d, _ = declaration.SQLite()
 		for _, existing := range app.Databases {
 			a, b := string(d.MountPath), string(existing.MountPath)
 			if a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {

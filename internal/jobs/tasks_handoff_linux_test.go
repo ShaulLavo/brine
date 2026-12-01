@@ -38,9 +38,9 @@ func (s taskClaimStore) TransitionOperation(ctx context.Context, id string, from
 
 func TestTaskHandlerReceivesDurablePreflight(t *testing.T) {
 	cases := []taskHandoffCase{
-		{name: "apply-queued", kind: ops.ModulePublishApply, initial: ops.Queued},
-		{name: "apply-launch-unknown", kind: ops.ModulePublishApply, initial: ops.LaunchUnknown},
-		{name: "failed-claim", kind: ops.ModulePublishApply, initial: ops.Queued, conflict: true},
+		{name: "apply-queued", kind: ops.CredentialActivation, initial: ops.Queued},
+		{name: "apply-launch-unknown", kind: ops.CredentialActivation, initial: ops.LaunchUnknown},
+		{name: "failed-claim", kind: ops.CredentialActivation, initial: ops.Queued, conflict: true},
 	}
 	for _, scenario := range cases {
 		t.Run(scenario.name, func(t *testing.T) { checkTaskHandoff(t, scenario) })

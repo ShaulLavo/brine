@@ -41,7 +41,7 @@ func (s *Store) inventoryState(ctx context.Context, observer, observedPlan strin
 	if err != nil {
 		return result, err
 	}
-	if err = tx.QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM releases)+(SELECT COUNT(*) FROM app_removals)+(SELECT COUNT(*) FROM data_archive_retirements)+(SELECT COUNT(*) FROM data_engine_preparations)+(SELECT COUNT(*) FROM data_engine_desired_states)+(SELECT COUNT(*) FROM data_engine_route_states)").Scan(&result.Generation); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM releases)+(SELECT COUNT(*) FROM app_removals)+(SELECT COUNT(*) FROM data_archive_retirements)").Scan(&result.Generation); err != nil {
 		return result, err
 	}
 	udp, err := readUDPState(ctx, tx)
@@ -49,10 +49,6 @@ func (s *Store) inventoryState(ctx context.Context, observer, observedPlan strin
 		return result, err
 	}
 	reserveUDPInventory(udp, &result)
-	result.ManagedReservations, err = readManagedReservations(ctx, tx)
-	if err != nil {
-		return result, err
-	}
 	rows, err := tx.QueryContext(ctx, `SELECT c.app,EXISTS(SELECT 1 FROM release_heads h WHERE h.app=c.app),COALESCE((SELECT id FROM releases latest WHERE latest.app=c.app ORDER BY rowid DESC LIMIT 1),''),EXISTS(SELECT 1 FROM udp_reservations u WHERE u.app=c.app AND u.state<>'released') FROM (SELECT app FROM releases UNION SELECT app FROM udp_reservations) c`)
 	if err != nil {
 		return result, err

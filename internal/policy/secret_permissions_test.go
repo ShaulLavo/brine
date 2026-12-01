@@ -2,6 +2,7 @@ package policy
 
 import (
 	"bytes"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -116,15 +117,12 @@ func TestSecretPermissionsRejectMixedOtherKindsAndPreserveRejectedSlices(t *test
 		t.Fatal(err)
 	}
 	before, _ := granted.CanonicalBytes()
-	binding := cdnBindingFixture("public")
 	registry := &Registry{Host: "registry.example", RepositoryPrefixes: []string{"demo"}}
 	for _, mixed := range []PermissionAction{
 		{Kind: AllowDomain, Domain: "demo.example", Secret: grant.Secret},
 		{Kind: RevokeDomain, Domain: "demo.example", Secret: grant.Secret},
 		{Kind: AllowRegistry, Registry: registry, Secret: grant.Secret},
 		{Kind: RevokeRegistry, Registry: registry, Secret: grant.Secret},
-		{Kind: AllowCDNBinding, CDNBinding: &binding, Secret: grant.Secret},
-		{Kind: RevokeCDNBinding, CDNBinding: &binding, Secret: grant.Secret},
 	} {
 		if _, _, err := granted.EditPermissions([]PermissionAction{mixed}); err == nil {
 			t.Fatal("another action kind accepted a secret payload", mixed.Kind)
@@ -137,5 +135,22 @@ func TestSecretPermissionsRejectMixedOtherKindsAndPreserveRejectedSlices(t *test
 	after, _ := granted.CanonicalBytes()
 	if !bytes.Equal(before, after) || granted.CheckSecret("hello", "hello-token") != nil {
 		t.Fatal("rejected revocation mutated shared secret slices")
+	}
+}
+
+func assertOtherPolicyFieldsEqual(t *testing.T, before, after Policy, changed ...string) {
+	t.Helper()
+	beforeJSON, _ := before.CanonicalBytes()
+	afterJSON, _ := after.CanonicalBytes()
+	var beforeFields, afterFields map[string]any
+	if json.Unmarshal(beforeJSON, &beforeFields) != nil || json.Unmarshal(afterJSON, &afterFields) != nil {
+		t.Fatal("could not decode canonical policy")
+	}
+	for _, key := range changed {
+		delete(beforeFields, key)
+		delete(afterFields, key)
+	}
+	if !reflect.DeepEqual(beforeFields, afterFields) {
+		t.Fatal("permission edit changed unrelated policy fields")
 	}
 }

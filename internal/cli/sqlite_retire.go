@@ -49,7 +49,7 @@ func printSQLiteRemovalInspection(cmd *cobra.Command, i archive.Inspection, mode
 	return err
 }
 func newSQLiteRetireResolveCmd(deps Dependencies, modes *machineModes) *cobra.Command {
-	var flags nativeTaskFlags
+	var flags taskFlags
 	var forward, abandon bool
 	cmd := &cobra.Command{Use: "resolve OPERATION_ID --continue|--abandon --target NAME", Short: "Continue retirement or safely abandon the original removal attempt", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !jobs.ValidID(args[0]) || forward == abandon {
@@ -69,7 +69,7 @@ func newSQLiteRetireResolveCmd(deps Dependencies, modes *machineModes) *cobra.Co
 	cmd.Flags().BoolVar(&abandon, "abandon", false, "Release the original fences only if runtime and data are unchanged")
 	return cmd
 }
-func resolveSQLiteRetireCommand(cmd *cobra.Command, deps Dependencies, modes machineModes, flags nativeTaskFlags, original, disposition string) error {
+func resolveSQLiteRetireCommand(cmd *cobra.Command, deps Dependencies, modes machineModes, flags taskFlags, original, disposition string) error {
 	response, err := flags.operation.call(cmd.Context(), deps, "sqlite_retire_resolve", dispatch.SQLiteRetireResolveArgs{OperationID: original, Disposition: disposition, IdempotencyKey: flags.key})
 	if err != nil {
 		return err

@@ -280,7 +280,7 @@ func TestCICache(t *testing.T) {
 		t.Fatal(err)
 	}
 	setup, paths, cache := action.Runs.Steps[0], action.Runs.Steps[1], action.Runs.Steps[2]
-	if setup.With["cache"] != "false" || setup.With["go-version"] != "1.27.3" {
+	if setup.With["cache"] != "false" || setup.With["go-version"] != "1.27.4" {
 		t.Fatal("setup-go must not compete with per-role caches")
 	}
 	for _, s := range []string{"go env GOMODCACHE", "go env GOCACHE", "BRINE_TOOLS=", "GOLANGCI_LINT_CACHE=", "GITHUB_ENV"} {
@@ -336,24 +336,6 @@ func TestPureHelperWorkflow(t *testing.T) {
 	}
 	if !strings.Contains(string(publication), `bun-version: "1.4.4"`) || !strings.Contains(string(publication), "run: bun test tools/ci/udp-fixture") {
 		t.Fatal("merge-time Bun pin and suite must match publication without removing its checks")
-	}
-}
-
-func TestWorkerSemanticRuntime(t *testing.T) {
-	data, err := os.ReadFile("../../.github/workflows/ci.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var workflow struct{ Jobs map[string]job }
-	if err := yaml.Unmarshal(data, &workflow); err != nil {
-		t.Fatal(err)
-	}
-	steps := workflow.Jobs["test"].Steps
-	setup := step{Uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", With: map[string]string{"node-version": "26.12.1", "package-manager-cache": "false"}}
-	setupIndex := workflowStepIndex(t, steps, step{Uses: setup.Uses})
-	normalIndex := workflowStepIndex(t, steps, step{Run: "./scripts/check.sh test-normal"})
-	if setupIndex >= normalIndex || !reflect.DeepEqual(steps[setupIndex], setup) {
-		t.Fatal("normal tests must explicitly set up pinned Node before running Worker semantics")
 	}
 }
 

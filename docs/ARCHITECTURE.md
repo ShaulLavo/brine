@@ -68,7 +68,7 @@ Brine owns one directory of Caddy files, one per app, rendered from typed fields
 
 ## Data is separate from releases
 
-An app image and an app database have different identities and different authority. Rolling an app back never rewinds its data. SQLite databases are declared in `brine.toml`, live under policy-approved roots, and replicate asynchronously through Litestream to S3-compatible storage. A restore test restores into an isolated directory and checks the result, and it never touches the live file. Managed SpacetimeDB follows the same rule with its own commands, fenced operations and encrypted native backups ([D11](DECISIONS.md#d11-persistent-sqlite-uses-a-mapped-app-user-and-a-host-litestream-unit), [D13](DECISIONS.md#d13-spacetimedb-is-a-managed-data-engine-alongside-sqlite)). See [Reviewed first-database initialization](data-initialization.md).
+An app image and an app database have different identities and different authority. Rolling an app back never rewinds its data. SQLite databases are declared in `brine.toml`, live under policy-approved roots, and replicate asynchronously through Litestream to S3-compatible storage. A restore test restores into an isolated directory and checks the result, and it never touches the live file. See [Reviewed first-database initialization](data-initialization.md).
 
 ## Guardrails
 

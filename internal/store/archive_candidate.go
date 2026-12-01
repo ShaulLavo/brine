@@ -28,9 +28,6 @@ func (s *Store) ArchiveCandidate(ctx context.Context, app string) (archive.Candi
 }
 
 func readArchiveCandidate(ctx context.Context, tx *sql.Tx, app string) (archive.Candidate, error) {
-	if err := guardArchiveCDN(ctx, tx, app); err != nil {
-		return archive.Candidate{}, err
-	}
 	return readArchiveCandidateOwned(ctx, tx, app, "")
 }
 func readArchiveCandidateOwned(ctx context.Context, q dataQuerier, app, owner string) (archive.Candidate, error) {
@@ -102,18 +99,10 @@ func readArchiveCandidateDatabase(ctx context.Context, q dataQuerier, incarnatio
 	if err := q.QueryRowContext(ctx, "SELECT engine FROM data_engine_kinds WHERE database_id=?", id).Scan(&kind); err != nil {
 		return archive.Database{}, err
 	}
-	if kind == data.EngineSpacetimeDB {
-		tx, ok := q.(*sql.Tx)
-		if !ok {
-			return archive.Database{}, ErrConflict
-		}
-		native, err := readNativeArchiveDatabase(ctx, tx, id, owner)
-		if err != nil || native.Binding.IncarnationID != incarnation {
-			return archive.Database{}, errors.Join(ErrConflict, err)
-		}
-		return archive.NativeDatabaseVariant(native), nil
-	}
 
+	if kind != data.EngineSQLite {
+		return archive.Database{}, &IntegrityError{}
+	}
 	permit, err := readReplicaPermit(ctx, q, id)
 	if err != nil || permit.Database.IncarnationID != incarnation {
 		return archive.Database{}, ErrConflict
@@ -184,26 +173,9 @@ func archiveCandidatesMatch(current, wanted archive.Candidate) bool {
 		return false
 	}
 	for i := range current.Databases {
-		normalized, ok := normalizeArchiveDatabaseCandidate(current.Databases[i], wanted.Databases[i])
-		if !ok {
-			return false
-		}
-		current.Databases[i] = normalized
+		current.Databases[i] = current.Databases[i].WithRetention(wanted.Databases[i].Retention())
 	}
 	return reflect.DeepEqual(current, wanted)
-}
-
-func normalizeArchiveDatabaseCandidate(current, wanted archive.Database) (archive.Database, bool) {
-	current = current.WithRetention(wanted.Retention())
-	native, ok := current.Native()
-	if !ok {
-		return current, true
-	}
-	target, ok := wanted.Native()
-	if !ok || !nativeArchiveCandidatesMatch(native, target) {
-		return archive.Database{}, false
-	}
-	return wanted, true
 }
 
 func archiveFenceConflict(removal bool) error {

@@ -38,7 +38,7 @@ func TestArchiveMaintenanceTaskRegistrationPreservesCurrentOperations(t *testing
 	if err != nil || resolved.RecoveryOf != first.ID {
 		t.Fatal("typed original resolution unavailable", err)
 	}
-	if _, _, err = s.CreateOperation(ctx, ops.Intent{Kind: ops.NativePrepare, App: "example", SecretRef: "sha256:" + strings.Repeat("c", 64)}, requester, "previous-kind"); err != nil {
+	if _, _, err = s.CreateOperation(ctx, ops.Intent{Kind: ops.CredentialActivation, App: "example", SecretRef: "sha256:" + strings.Repeat("c", 64)}, requester, "previous-kind"); err != nil {
 		t.Fatal("existing24 task kind lost", err)
 	}
 }

@@ -23,7 +23,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/logs"
 	"github.com/ShaulLavo/brine/internal/ops"
-	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/podman"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/quadlet"
@@ -124,13 +123,6 @@ func openRuntime(ctx context.Context, authenticated string, preview bool) (_ *Ru
 	}
 	closers = append(closers, permits.Close)
 	preparation := DataPreparation{Runner: localexec.ExecRunner{}, State: state, StateRoot: stateDir, Home: identity.HomeDir, Permits: permits.Reader, Publisher: replication.ArtifactPublisher{StateRoot: stateDir, UnitRoot: filepath.Join(identity.HomeDir, ".config/systemd/user")}, Services: replication.NewServices(session), Units: runtimeSystemd}
-	observer := managedEngineObserver{state: state, stateRoot: stateDir, home: identity.HomeDir, session: session, units: runtimeSystemd}
-	managed := managedRuntime{state: state, observer: observer, home: identity.HomeDir, routes: manager, loggingFacts: caddyValidator{session}.loggingFacts}
-	preparation.managedObserver = &observer
-	service.managedObserver = &observer
-	service.managedPreparation = preparation
-	service.managedAuthority = managed
-	service.managedLoggingFacts = caddyValidator{session}.loggingFacts
 	engine := apply.Executor{UDPReservations: state, UDPChecks: udpProof{store: state, inventory: collector}, PersistentData: preparation, WriterStarts: DataWriterStarts{Store: state}, Compatibility: DataCompatibility{Store: state}, Journal: state, Releases: releases{state}, Plans: state, Podman: podman.NewWithPullSession(session, pullSession), Systemd: runtimeSystemd, Units: units, Health: policyHealth{loader}, Routes: apply.GenerationRoutes{
 		Manager: manager,
 		Main:    func(ctx context.Context) ([]byte, error) { return trustedRead(ctx, "/etc/caddy/Caddyfile", 1<<20) },
@@ -142,26 +134,9 @@ func openRuntime(ctx context.Context, authenticated string, preview bool) (_ *Ru
 			return caddy.NewSite(App(d), p, spec.Port(port))
 		},
 	}}
-	engine.Managed = managed
-	engine.ManagedPreparation = preparation
-	routes := engine.Routes.(apply.GenerationRoutes)
-	routes.ManagedSite = func(ctx context.Context, d policy.Desired, m plan.ManagedServicePlan) (caddy.Site, error) {
-		pol, err := loader.Load(ctx)
-		if err != nil {
-			return caddy.Site{}, err
-		}
-		site, err := caddy.NewManagedSite(d, pol, m)
-		if err != nil {
-			return caddy.Site{}, err
-		}
-		return caddy.WithManagedAuthority(site, managed)
-	}
-	engine.Routes = routes
 	reconciler := newReconciler(service, engine, runtimeSystemd)
 	logReader := logs.Reader{Inventory: collector, Executor: localexec.ExecRunner{}}
 	appService := apps.Service{Data: service.Data, Store: state, Inventory: collector, Probe: apps.HTTPProbe{}, LoadPolicy: loader.Load}
-	appService.Managed = managedStatusReader{state: state, preparation: preparation, observer: observer}
-	appService.ManagedFacts = managedAppFacts{service: service}
 	secretService := secrets.Service{Store: state, Podman: podman.New(session), LoadPolicy: loader.Load, Requester: requester}
 	rotation := backupcredentials.Rotator{Journal: rotationJournal{state: state}, Host: replicaRotation{state: state, stateRoot: stateDir, home: identity.HomeDir, services: replication.NewServices(session), units: runtimeSystemd, permits: permits.Reader}}
 	taskJobs := jobs.Service{Store: state, Launcher: systemd.NewJobLauncher(session, uint32(uid)), Requester: requester}
@@ -172,42 +147,12 @@ func openRuntime(ctx context.Context, authenticated string, preview bool) (_ *Ru
 		}
 		return p.MinimumFreeDiskBytes(), nil
 	}}}
-	nativeRuntime := nativeBackupRuntime{state: state, stateRoot: stateDir, home: identity.HomeDir, session: session, routes: manager}
-	publicationOperations := modulePublications{service: service, runtime: nativeRuntime, jobs: taskJobs}
-	r.ModulePublications = publicationOperations
-	r.Runner.TaskHandlers[ops.ModulePublishApply] = modulePublicationApplyTask(publicationOperations)
-	r.Runner.TaskHandlers[ops.ModulePublishResolve] = modulePublicationResolveTask(publicationOperations)
-	resolutionOperations := nativeBackupResolutionOperations{service: service, jobs: taskJobs, runtime: nativeRuntime}
-	r.NativeBackupResolution = resolutionOperations
-	r.Runner.TaskHandlers[ops.NativeBackupResolve] = resolutionOperations.task
-	r.Runner.TaskHandlers[ops.NativeCapture] = nativeOnlineCaptureTask(service, nativeRuntime)
-	r.Runner.TaskHandlers[ops.NativeRestoreTest] = nativeHistoricalRestoreTask(service, nativeRuntime)
-	r.Runner.TaskHandlers[ops.NativePrepare] = nativePrepareTask(service, stateDir, identity.HomeDir, nativeRuntime)
-	r.Runner.TaskHandlers[ops.NativePrepareAbandon] = nativeAbandonTask(service, nativeRuntime)
 	sqlitePreparation := sqlitePreparations{service: service, jobs: taskJobs, host: sqlitePreparationHost{policy: service.Policy, identity: collector.Identity, state: state, stateRoot: stateDir, home: identity.HomeDir, session: session, executor: localexec.ExecRunner{}}}
 	r.SQLitePreparation = sqlitePreparation
 	r.Runner.TaskHandlers[ops.SQLitePrepare] = sqlitePreparation.task(sqliteprep.PrepareTask)
 	r.Runner.TaskHandlers[ops.SQLitePrepareAbandon] = sqlitePreparation.task(sqliteprep.AbandonTask)
-	backupOperations := nativeBackupOperations{service: service, jobs: taskJobs}
-	r.NativeCapture = nativeCaptureScheduler(backupOperations, nativeRuntime)
-	r.NativeBackups = backupOperations
-	r.NativeBackupStatus = nativeBackupPolicyOperations{service: service, jobs: taskJobs}
-	r.NativeBackupPolicy = nativeBackupPolicyOperations{service: service, jobs: taskJobs}
-	r.Runner.TaskHandlers[ops.NativeBackupActivate] = nativeBackupActivationTask(service, stateDir, identity.HomeDir, session)
-	nativeRestore := nativeLiveRestoreOperations{service: service, jobs: taskJobs, runtime: nativeRuntime, routes: manager}
-	r.NativeLiveRestore = nativeRestore
-	r.Runner.TaskHandlers[ops.NativeLiveRestore] = nativeRestore.task
-	r.Runner.TaskHandlers[ops.NativeLiveRestoreResolve] = nativeRestore.resolveTask
-	r.NativeRecovery = nativeRecoveryOperations{service: service, jobs: taskJobs}
-	r.NativeMaterial = nativeMaterialOperations{service: service}
-	r.CDN = cdnOperations{service: service}
-	r.Runner.TaskHandlers[ops.NativeRecoverySet] = nativeRecoveryTask(service)
 	r.Archives = newArchiveService(service, stateDir, identity.HomeDir, session, localexec.ExecRunner{}, engine.Routes.(apply.RemovalRoutes), units)
 	wireSQLiteRemoval(r, appService, r.Archives, taskJobs, state)
-	nativeRetire := nativeRetireOperations{workflow: r.Archives, jobs: taskJobs, state: state}
-	r.NativeRetire = nativeRetire
-	r.Runner.TaskHandlers[ops.NativeRetire] = nativeRetire.task
-	r.Runner.TaskHandlers[ops.NativeRetireResolve] = nativeRetire.resolveTask
 	archiveAdapter := r.Archives.Host.(archiveHost)
 	r.ArchiveMaintenance = archive.MaintenanceService{Journal: state, Host: archiveAdapter, Requester: requester, Authorize: r.Archives.Authorize, Lock: r.Archives.Lock}
 	r.ArchiveCredentials = backupcredentials.ArchiveService{Requester: requester, Journal: state, Files: backupcredentials.Files{Root: filepath.Join(stateDir, "credentials")}, Scope: archiveAdapter.archiveCredentialScope, Lock: r.Archives.Lock}
@@ -351,13 +296,6 @@ func (u lazyUnits) RemoveArchived(ctx context.Context, name, hash string) error 
 
 func (u lazyUnits) InspectArchiveRemove(ctx context.Context, name, hash string) (bool, error) {
 	return quadlet.InspectArchiveRemove(ctx, u.home, name, hash)
-}
-
-func (u lazyUnits) RemoveRetained(ctx context.Context, name, hash string) error {
-	return u.withManager(func(m *quadlet.Manager) error { return m.RemoveRetained(ctx, name, hash) })
-}
-func (u lazyUnits) RestoreRemoved(ctx context.Context, name, hash string) error {
-	return u.withManager(func(m *quadlet.Manager) error { return m.RestoreRemoved(ctx, name, hash) })
 }
 
 func closeRuntimeResources(closers []func() error) error {

@@ -24,14 +24,13 @@ type Edit struct {
 	Action string `json:"action"`
 }
 type ConfigPlan struct {
-	Archive          *archive.RemovalSummary    `json:"archive,omitempty"`
-	ManagedLifecycle *plan.ManagedLifecyclePlan `json:"managed_lifecycle,omitempty"`
-	SecretRetention  string                     `json:"secret_retention,omitempty"`
-	Lifecycle        plan.ChangeKind            `json:"lifecycle,omitempty"`
-	PlanID           string                     `json:"plan_id"`
-	Kind             plan.Kind                  `json:"kind"`
-	Diff             *plan.ConfigurationDiff    `json:"diff"`
-	Conflicts        []plan.Diagnostic          `json:"conflicts"`
+	Archive         *archive.RemovalSummary `json:"archive,omitempty"`
+	SecretRetention string                  `json:"secret_retention,omitempty"`
+	Lifecycle       plan.ChangeKind         `json:"lifecycle,omitempty"`
+	PlanID          string                  `json:"plan_id"`
+	Kind            plan.Kind               `json:"kind"`
+	Diff            *plan.ConfigurationDiff `json:"diff"`
+	Conflicts       []plan.Diagnostic       `json:"conflicts"`
 }
 
 func SpecFromDesired(d policy.Desired) spec.App { return d.App() }
@@ -145,9 +144,6 @@ func (s Service) currentInput(ctx context.Context, app string) (plan.Input, poli
 			return plan.Input{}, pol, result.New(result.Conflict, nil)
 		}
 		in := plan.Input{Desired: d, Snapshot: snap, State: state, Image: r.Image}
-		if err := s.collectManaged(ctx, &in); err != nil {
-			return in, pol, err
-		}
 		return in, pol, nil
 	}
 	return plan.Input{}, pol, result.New(result.AppNotFound, nil)
@@ -157,7 +153,7 @@ func (s Service) saveConfig(ctx context.Context, p plan.Plan, d policy.Desired) 
 	if err != nil {
 		return ConfigPlan{}, err
 	}
-	out := ConfigPlan{ManagedLifecycle: p.ManagedLifecycle, Lifecycle: p.Lifecycle, PlanID: id, Kind: p.Kind, Diff: p.Diff, Conflicts: p.Conflicts}
+	out := ConfigPlan{Lifecycle: p.Lifecycle, PlanID: id, Kind: p.Kind, Diff: p.Diff, Conflicts: p.Conflicts}
 	if p.Lifecycle == plan.RemoveApp {
 		out.SecretRetention = "d5_retained_releases"
 	}
@@ -175,9 +171,6 @@ func (s Service) ConfigSet(ctx context.Context, app string, edits []Edit) (Confi
 	if err := s.collectPersistent(ctx, &in); err != nil {
 		return ConfigPlan{}, err
 	}
-	if err := s.collectManaged(ctx, &in); err != nil {
-		return ConfigPlan{}, err
-	}
 	p, err := plan.Build(in)
 	if err != nil {
 		return ConfigPlan{}, err
@@ -185,12 +178,6 @@ func (s Service) ConfigSet(ctx context.Context, app string, edits []Edit) (Confi
 	return s.saveConfig(ctx, p, in.Desired)
 }
 func (s Service) Lifecycle(ctx context.Context, app string, action plan.ChangeKind) (ConfigPlan, error) {
-	return s.lifecycle(ctx, app, action, false)
-}
-func (s Service) EngineStop(ctx context.Context, app string) (ConfigPlan, error) {
-	return s.lifecycle(ctx, app, plan.StopApp, true)
-}
-func (s Service) lifecycle(ctx context.Context, app string, action plan.ChangeKind, includeEngine bool) (ConfigPlan, error) {
 	if action == plan.RemoveApp {
 		return s.remove(ctx, app)
 	}
@@ -205,22 +192,7 @@ func (s Service) lifecycle(ctx context.Context, app string, action plan.ChangeKi
 	if err := s.collectPersistent(ctx, &in); err != nil {
 		return ConfigPlan{}, err
 	}
-	if in.Desired.SpacetimeDB != nil {
-		current, err := plan.ManagedClientDesired(in, in.Desired)
-		if err != nil {
-			return ConfigPlan{}, result.New(result.Conflict, err)
-		}
-		in.Desired, err = policy.Normalize(current.App(), pol)
-		if err != nil {
-			return ConfigPlan{}, err
-		}
-	}
-	var p plan.Plan
-	if includeEngine {
-		p, err = plan.BuildEngineStop(in)
-	} else {
-		p, err = plan.BuildLifecycle(in, action)
-	}
+	p, err := plan.BuildLifecycle(in, action)
 	if err != nil {
 		return ConfigPlan{}, err
 	}

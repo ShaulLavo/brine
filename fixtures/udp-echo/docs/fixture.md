@@ -76,7 +76,7 @@ network position; it is not independently authenticated geography.
 
 ## Build recipe
 
-Run from the repository root with Go 1.27.3 from `mise.toml`:
+Run from the repository root with the Go version pinned in `mise.toml`:
 
 ```sh
 fixtures/udp-echo/build.sh /work/tmp/new-release-a release-a

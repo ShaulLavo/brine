@@ -91,19 +91,17 @@ type Input struct {
 	// SecretExact, when non-nil, binds exactly these historical versions by
 	// environment and reference instead of the newest retained version.
 	SecretExact []SecretBinding
-	Managed     *ManagedFacts
 }
 
 // BrineState comes from the target control database, not host observation. It
 // binds committed releases to the snapshot identity and control generation.
 // Releases must be non-nil; [] affirmatively records no committed releases.
 type BrineState struct {
-	UDP                 *UDPState                       `json:"udp,omitempty"`
-	Target              target.Identity                 `json:"target"`
-	Generation          uint64                          `json:"generation"`
-	Releases            []CurrentRelease                `json:"releases"`
-	DataIncarnations    []DataIncarnation               `json:"data_incarnations,omitempty"`
-	ManagedReservations []target.ManagedPortReservation `json:"managed_reservations,omitempty"`
+	UDP              *UDPState         `json:"udp,omitempty"`
+	Target           target.Identity   `json:"target"`
+	Generation       uint64            `json:"generation"`
+	Releases         []CurrentRelease  `json:"releases"`
+	DataIncarnations []DataIncarnation `json:"data_incarnations,omitempty"`
 }
 
 // DataIncarnation records live persistent ownership independently of releases.
@@ -114,18 +112,17 @@ type DataIncarnation struct {
 }
 
 type CurrentRelease struct {
-	PlanID          string              `json:"-"`
-	UDP             *UDPAllocation      `json:"udp,omitempty"`
-	App             string              `json:"app"`
-	ID              string              `json:"id"`
-	Desired         policy.Desired      `json:"desired"`
-	Image           Image               `json:"image"`
-	HostPort        target.Port         `json:"host_port"`
-	Secrets         []SecretBinding     `json:"secrets"`
-	Units           []target.Unit       `json:"units"`
-	CaddyFile       target.CaddyFile    `json:"caddy_file"`
-	CaddyGeneration uint64              `json:"caddy_generation"`
-	Managed         *ManagedServicePlan `json:"managed,omitempty"`
+	PlanID          string           `json:"-"`
+	UDP             *UDPAllocation   `json:"udp,omitempty"`
+	App             string           `json:"app"`
+	ID              string           `json:"id"`
+	Desired         policy.Desired   `json:"desired"`
+	Image           Image            `json:"image"`
+	HostPort        target.Port      `json:"host_port"`
+	Secrets         []SecretBinding  `json:"secrets"`
+	Units           []target.Unit    `json:"units"`
+	CaddyFile       target.CaddyFile `json:"caddy_file"`
+	CaddyGeneration uint64           `json:"caddy_generation"`
 }
 
 type SecretBinding struct {
@@ -203,14 +200,9 @@ type ReplicaPrevious struct {
 }
 
 type Plan struct {
-	UDP                   *UDPPlan              `json:"udp,omitempty"`
-	ManagedPreview        *ManagedBlueprint     `json:"managed_preview,omitempty"`
-	SchemaArtifacts       []data.SchemaArtifact `json:"schema_artifacts,omitempty"`
-	DatabaseEnvironment   []policy.Environment  `json:"database_environment,omitempty"`
-	Managed               *ManagedServicePlan   `json:"managed,omitempty"`
-	ManagedLifecycle      *ManagedLifecyclePlan `json:"managed_lifecycle,omitempty"`
-	ManagedRouteRevision  uint64                `json:"managed_route_revision,omitempty"`
-	ManagedIntentRevision uint64                `json:"managed_intent_revision,omitempty"`
+	UDP                 *UDPPlan              `json:"udp,omitempty"`
+	SchemaArtifacts     []data.SchemaArtifact `json:"schema_artifacts,omitempty"`
+	DatabaseEnvironment []policy.Environment  `json:"database_environment,omitempty"`
 
 	decisionInput      []byte
 	ReplicaPrevious    *ReplicaPrevious               `json:"replica_previous,omitempty"`
@@ -247,12 +239,6 @@ type Plan struct {
 // puts every set and ordered change in canonical order. Callers must not mutate
 // a returned Plan before serializing or storing it under its Hash.
 func (p Plan) CanonicalBytes() ([]byte, error) {
-	if p.Managed != nil && (!p.Managed.Valid() || len(p.SchemaArtifacts) != 0 || len(p.DataAllocations) != 0 || len(p.DataMounts) != 0 || len(p.DataSchemas) != 0 || len(p.DataCredentials) != 0 || p.Backup != nil || p.Runtime != nil || p.ReplicaPrevious != nil) {
-		return nil, fmt.Errorf("managed plan contains foreign data payload")
-	}
-	if p.ManagedLifecycle != nil && (p.Managed == nil || !p.ManagedLifecycle.Valid(p.Lifecycle, *p.Managed, p.ManagedIntentRevision)) {
-		return nil, fmt.Errorf("invalid managed lifecycle intent")
-	}
 	b, e := json.Marshal(p)
 	if e != nil {
 		return nil, e
@@ -285,15 +271,6 @@ func Build(in Input) (Plan, error) {
 		in.Image.ManifestDigest.Value = &detached
 	}
 	in = projectUDP(in)
-	if in.Desired.SpacetimeDB != nil && udpInvolved(in) {
-		return Plan{}, ErrInvalidUDPExecution
-	}
-	if in.Desired.SpacetimeDB != nil {
-		if in.Managed != nil && in.Managed.Runtime != nil && in.Managed.Runtime.State == data.EngineInitialized {
-			return buildManagedDeployment(in, desired)
-		}
-		return buildManagedPreview(in, desired)
-	}
 	in.Snapshot = portAdmissionSnapshot(in)
 	snapshot, e = canonicalDecisionFacts(in)
 	if e != nil {
@@ -319,11 +296,6 @@ func Build(in Input) (Plan, error) {
 	p := Plan{SchemaArtifacts: slices.Clone(in.Desired.SchemaArtifacts), DatabaseEnvironment: in.Desired.DatabaseEnvironmentValues(), SchemaVersion: SchemaVersion, App: string(in.Desired.Name), Target: in.Snapshot.Identity, ObservedGeneration: in.Snapshot.Generation, PolicyVersion: in.Desired.PolicyVersion, PolicyHash: in.Desired.PolicyHash, DesiredHash: hash(desired), Image: in.Image, Secrets: []SecretBinding{}, SecretExact: in.SecretExact != nil && len(in.Desired.Secrets) > 0, Changes: []Change{}, Conflicts: []Diagnostic{}}
 	add := func(code ConflictCode, field string) {
 		p.Conflicts = append(p.Conflicts, Diagnostic{Code: code, Field: field})
-	}
-	for _, reservation := range in.State.ManagedReservations {
-		if reservation.App == p.App {
-			add(ArtifactDrift, "managed_engine_ownership")
-		}
 	}
 	for _, release := range in.State.Releases {
 		if release.App == p.App && CadenceOnly(in.Desired, release.Desired) && reflect.DeepEqual(in.Image, release.Image) {
@@ -474,10 +446,6 @@ func Build(in Input) (Plan, error) {
 		for _, committed := range in.State.Releases {
 			reserved[committed.App] = committed.HostPort
 			busy[committed.HostPort] = true
-		}
-		for _, reservation := range in.State.ManagedReservations {
-			busy[reservation.EnginePort] = true
-			busy[reservation.FrontendPort] = true
 		}
 		for _, a := range *in.Snapshot.Apps.Value {
 			_, committed := reserved[a.Name]
@@ -797,9 +765,6 @@ func canonicalState(state BrineState) ([]byte, error) {
 		return nil, e
 	}
 	if err := canonicalUDPState(state.UDP); err != nil {
-		return nil, err
-	}
-	if err := canonicalManagedReservations(state.ManagedReservations); err != nil {
 		return nil, err
 	}
 	slices.SortFunc(state.DataIncarnations, func(a, b DataIncarnation) int { return strings.Compare(a.App, b.App) })

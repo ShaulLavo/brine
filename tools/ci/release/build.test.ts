@@ -22,7 +22,7 @@ function fixture() {
   mkdirSync(join(root, "bin"));
   for (const file of ["build-release.sh", "build-release.ts"]) cpSync(join(repo, "scripts", file), join(source, "scripts", file));
   writeFileSync(join(source, "internal/cli/root.go"), 'package cli\nconst Version = "0.1.74-dev"\n');
-  writeFileSync(join(source, "mise.toml"), '[tools]\ngo = "1.27.3"\n');
+  writeFileSync(join(source, "mise.toml"), '[tools]\ngo = "1.27.4"\n');
   writeFileSync(join(source, "go.mod"), 'module fixture\n\ngo 1.26.0\n');
   git(source, "init", "-q");
   git(source, "add", ".");
@@ -31,7 +31,7 @@ function fixture() {
 import { writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 const args = process.argv.slice(2);
-if (args[0] === "version") { process.stdout.write("go version " + (process.env.FIXTURE_GO_VERSION ?? "go1.27.3 linux/amd64") + "\\n"); process.exit(0); }
+if (args[0] === "version") { process.stdout.write("go version " + (process.env.FIXTURE_GO_VERSION ?? "go1.27.4 linux/amd64") + "\\n"); process.exit(0); }
 if (args[0] === "env") { process.stdout.write(args.length === 2 ? (args[1] === "GOHOSTOS" ? "linux\\n" : "amd64\\n") : "linux\\namd64\\n"); process.exit(0); }
 if (args[0] !== "build") process.exit(2);
 if (process.env.FIXTURE_CHANGE === "dirty") writeFileSync("untracked", "changed");
@@ -77,11 +77,11 @@ for (const change of ["dirty", "head"]) {
 
 
 test("wrong Go pin or host refuses before creating output", () => {
-  for (const pin of ["go1.27.2 linux/amd64", "go1.27.3 darwin/arm64"]) {
+  for (const pin of ["go1.27.2 linux/amd64", "go1.27.4 darwin/arm64"]) {
     const f = fixture();
     const result = build(f, "v0.1.74-dev", "", { FIXTURE_GO_VERSION: pin });
     expect(result.exitCode).not.toBe(0);
-    expect(result.stderr.toString()).toContain("requires pinned go1.27.3 on Linux amd64");
+    expect(result.stderr.toString()).toContain("requires pinned go1.27.4 on Linux amd64");
     expect(existsSync(f.output)).toBe(false);
   }
 });

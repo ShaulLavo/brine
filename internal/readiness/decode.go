@@ -7,8 +7,8 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/ShaulLavo/brine/internal/cdnoperator"
 	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/ShaulLavo/brine/internal/strictjson"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -19,7 +19,7 @@ var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+~:-]{0,127}$`)
 func DecodeReport(raw []byte) (Report, error) {
 	var r Report
 	bad := func() (Report, error) { return Report{}, result.New(result.TransportInvalidResponse, nil) }
-	if len(raw) > MaxReportBytes || cdnoperator.DecodeExact(raw, &r) != nil || r.SchemaVersion != 1 || !validFacts(r.Facts) || r.Registries == nil || r.Domains == nil || r.Findings == nil || len(r.Registries) > MaxItems || len(r.Domains) > MaxItems || !validBackups(r.Backups) {
+	if len(raw) > MaxReportBytes || strictjson.DecodeExact(raw, &r) != nil || r.SchemaVersion != 1 || !validFacts(r.Facts) || r.Registries == nil || r.Domains == nil || r.Findings == nil || len(r.Registries) > MaxItems || len(r.Domains) > MaxItems || !validBackups(r.Backups) {
 		return bad()
 	}
 	for i, registry := range r.Registries {
@@ -99,7 +99,7 @@ func validBackups(f Fact[[]Backup]) bool {
 	seen := map[string]bool{}
 	for _, b := range *f.Value {
 		key := b.App + "/" + b.Database
-		if !namePattern.MatchString(b.App) || !namePattern.MatchString(b.Database) || seen[key] || !slices.Contains([]string{"sqlite", "spacetimedb"}, b.Engine) || !enum(b.State, "inactive", "recovery_required", "unverified", "verified", "degraded", "observed") || !validFact(b.Stale) {
+		if !namePattern.MatchString(b.App) || !namePattern.MatchString(b.Database) || seen[key] || b.Engine != "sqlite" || !enum(b.State, "inactive", "recovery_required", "unverified", "verified", "degraded", "observed") || !validFact(b.Stale) {
 			return false
 		}
 		seen[key] = true

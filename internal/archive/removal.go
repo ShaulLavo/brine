@@ -66,7 +66,7 @@ func removalTime(t time.Time) bool {
 
 func (r PreparedRef) valid() bool {
 	f := r.Fence
-	if !data.ValidID(string(r.DatabaseID)) || !data.ValidID(r.PreparationID) || !data.ValidID(r.SourcePointID) || !data.ValidID(string(f.ID)) || !data.ValidID(string(f.IncarnationID)) || f.DatabaseID != r.DatabaseID || f.State != data.FenceHeld || !nativeArchiveOperationID.MatchString(f.OperationID) || r.CredentialVersion == 0 || r.CredentialVersion > 1<<63-1 {
+	if !data.ValidID(string(r.DatabaseID)) || !data.ValidID(r.PreparationID) || !data.ValidID(r.SourcePointID) || !data.ValidID(string(f.ID)) || !data.ValidID(string(f.IncarnationID)) || f.DatabaseID != r.DatabaseID || f.State != data.FenceHeld || !archiveOperationID.MatchString(f.OperationID) || r.CredentialVersion == 0 || r.CredentialVersion > 1<<63-1 {
 		return false
 	}
 	for _, hash := range []string{r.PreparedSHA256, r.DestinationSHA256, r.RetentionSHA256, r.LocationSHA256} {

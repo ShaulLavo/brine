@@ -31,7 +31,7 @@ type updateFixture struct {
 func newUpdateFixture(t *testing.T) *updateFixture {
 	t.Helper()
 	root := t.TempDir()
-	for _, path := range []string{recordDir, "/usr/local/bin", "/etc/systemd/system", "/etc/systemd/user", "/etc/systemd/user-generators", "/etc/polkit-1/rules.d", "/etc/ssh/brine/authorized_keys", "/etc/ssh/sshd_config.d", "/etc/caddy", "/opt/brine/litestream/0.5.17", "/opt/brine/restic/0.19.1", "/opt/brine/native-reader/brine-native-reader-v1", "/etc/brine", "/" + admissionState, "/proc", "/var/lib/systemd/linger"} {
+	for _, path := range []string{recordDir, "/usr/local/bin", "/etc/systemd/system", "/etc/systemd/user", "/etc/systemd/user-generators", "/etc/polkit-1/rules.d", "/etc/ssh/brine/authorized_keys", "/etc/ssh/sshd_config.d", "/etc/caddy", "/opt/brine/litestream/0.5.17", "/etc/brine", "/" + admissionState, "/proc", "/var/lib/systemd/linger"} {
 		if err := os.MkdirAll(filepath.Join(root, strings.TrimPrefix(path, "/")), 0700); err != nil {
 			t.Fatal(err)
 		}

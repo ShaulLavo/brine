@@ -6,16 +6,13 @@ import (
 	"context"
 	"os"
 
-	"github.com/ShaulLavo/brine/internal/restic"
 	"github.com/ShaulLavo/brine/internal/runnerstorage"
-	"github.com/ShaulLavo/brine/internal/workspaceobserve"
 )
 
 type enrollmentArtifactID uint8
 
 const (
 	artifactBinary enrollmentArtifactID = iota
-	artifactObserverUnit
 	artifactReconcileUnit
 	artifactReconcileGenerator
 	artifactPolkit
@@ -25,10 +22,7 @@ const (
 	artifactSSHPolicy
 	artifactCaddyImport
 	artifactOperatorPolicy
-	artifactObserverGrant
 	artifactLitestream
-	artifactRestic
-	artifactNativeReader
 	artifactRunnerStorage
 	artifactAdmissionState
 	artifactAdmissionLock
@@ -63,7 +57,6 @@ func enrollmentArtifacts() [artifactCount]enrollmentArtifact {
 		artifactAdmissionStageLock: {admissionDir + "/stage.lock", 0644, artifactAdmission, func(*host) []byte { return nil }},
 		artifactAdmissionSettle:    {settleUnitPath, 0644, artifactUpdatable, func(*host) []byte { return []byte(settleUnit) }},
 		artifactBinary:             {binaryPath, 0755, artifactUpdatable, func(h *host) []byte { return h.source }},
-		artifactObserverUnit:       {workspaceobserve.UnitPath, 0644, artifactUpdatable, func(*host) []byte { return []byte(workspaceobserve.Unit) }},
 		artifactReconcileUnit:      {reconcileUnitPath, 0644, artifactUpdatable, func(*host) []byte { return []byte(reconcileUnit) }},
 		artifactReconcileGenerator: {reconcileGeneratorPath, 0755, artifactUpdatable, func(*host) []byte { return []byte(reconcileGenerator) }},
 		artifactPolkit:             {rulePath, 0644, artifactAuthority, func(*host) []byte { return []byte(policy) }},
@@ -75,13 +68,8 @@ func enrollmentArtifacts() [artifactCount]enrollmentArtifact {
 		artifactSSHPolicy:      {sshPolicyPath, 0644, artifactAuthority, func(*host) []byte { return []byte(sshPolicy) }},
 		artifactCaddyImport:    {mainPath, 0644, artifactAuthority, nil},
 		artifactOperatorPolicy: {operatorPolicyPath, 0644, artifactOperatorOwned, nil},
-		artifactObserverGrant: {workspaceobserve.GrantPath, 0600, artifactOperatorOwned, func(*host) []byte {
-			return []byte(workspaceobserve.DefaultGrant)
-		}},
-		artifactLitestream:    {LitestreamPath, 0755, artifactToolPin, nil},
-		artifactRestic:        {restic.ToolPath, 0755, artifactToolPin, nil},
-		artifactNativeReader:  {NativeReaderPinPath, 0644, artifactToolPin, nil},
-		artifactRunnerStorage: {runnerstorage.Path, 0644, artifactToolPin, nil},
+		artifactLitestream:     {LitestreamPath, 0755, artifactToolPin, nil},
+		artifactRunnerStorage:  {runnerstorage.Path, 0644, artifactToolPin, nil},
 	}
 }
 

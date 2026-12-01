@@ -44,7 +44,7 @@ count=0
 for path in README.md docs/CONTRACTS.md 'docs/guides/new guide.md' .internal/plans/release.md docs/assets/hero.webp; do
   check_scope "$path" "$path" docs
 done
-for path in internal/example.go internal/testdata/input.md fixtures/app/README.md docs/testdata/input.md docs/Fixtures/input.md docs/fixture/input.md docs/example.go docs/example.toml docs/assets/new.wasm .github/workflows/ci.yml scripts/check.sh scripts/prepare-ci-test-namespace.sh scripts/test-ci-test-namespace.sh scripts/publish-udp-fixture.ts scripts/build-release.ts scripts/release.ts tools/ci/udp-fixture/*.ts tools/ci/release/*.ts .github/workflows/release.yml fixtures/udp-echo/pins.json .github/workflows/udp-fixture.yml internal/cdn/cloudflare/worker.test.mjs internal/cdn/testdata/eligibility.json go.sum mise.toml unknown.txt; do
+for path in internal/example.go internal/testdata/input.md fixtures/app/README.md docs/testdata/input.md docs/Fixtures/input.md docs/fixture/input.md docs/example.go docs/example.toml docs/assets/new.wasm .github/workflows/ci.yml scripts/check.sh scripts/prepare-ci-test-namespace.sh scripts/test-ci-test-namespace.sh scripts/publish-udp-fixture.ts scripts/build-release.ts scripts/release.ts tools/ci/udp-fixture/*.ts tools/ci/release/*.ts .github/workflows/release.yml fixtures/udp-echo/pins.json .github/workflows/udp-fixture.yml go.sum mise.toml unknown.txt; do
   check_scope "$path" "$path" full
 done
 check_scope docs/old.md docs/new.md full
@@ -71,9 +71,6 @@ set -eu
 where=root
 [[ $PWD != */tools/webtransport-experiment ]] || where=experiment
 printf '%s|%s|%s %s\n' "$where" "${GOOS:-}" "${GOARCH:-}" "$*" >> "$COMMAND_LOG"
-if [[ $* == 'test -p 1 -timeout 30m ./...' ]]; then
-  [[ ${BRINE_REQUIRE_NODE:-} == 1 ]] || { echo 'Normal tests must require Node.' >&2; exit 89; }
-fi
 if [[ $* == 'list ./...' ]]; then
   printf 'github.com/ShaulLavo/brine/internal/%s\n' store host cli
 fi
@@ -142,7 +139,7 @@ root|| test -race -p 1 -timeout 40m ./internal/host/
 EXPECTED
 check_commands test-race-rest <<'EXPECTED'
 root|| list ./...
-root|| test -race -p 1 -timeout 30m -skip ^TestWorkerSemanticContract$ github.com/ShaulLavo/brine/internal/cli
+root|| test -race -p 1 -timeout 30m github.com/ShaulLavo/brine/internal/cli
 experiment|| test -race -count=1 -timeout 1m ./...
 EXPECTED
 

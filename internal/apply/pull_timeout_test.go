@@ -8,7 +8,7 @@ import (
 )
 
 func TestDeploymentPullStepBudgets(t *testing.T) {
-	for _, step := range []string{"pull_image", "frontend_pull", "verify_image", "ensure_secrets", "stage_unit", "publish_route"} {
+	for _, step := range []string{"pull_image", "verify_image", "ensure_secrets", "stage_unit", "publish_route"} {
 		t.Run(step, func(t *testing.T) { checkDeploymentStepBudget(t, step, 0) })
 		t.Run(step+"/explicit", func(t *testing.T) { checkDeploymentStepBudget(t, step, 3*time.Second) })
 	}
@@ -20,7 +20,7 @@ func checkDeploymentStepBudget(t *testing.T, step string, explicit time.Duration
 	r.executor.EffectTimeout = explicit
 	x := &execution{executor: &r.executor, id: "operation-1", state: Preparing}
 	want := time.Minute
-	if step == "pull_image" || step == "frontend_pull" {
+	if step == "pull_image" {
 		want = 15 * time.Minute
 	}
 	if explicit > 0 {
@@ -40,20 +40,13 @@ func checkDeploymentStepBudget(t *testing.T, step string, explicit time.Duration
 }
 
 func TestDeploymentPullStepPreservesEarlierParentAndCancellation(t *testing.T) {
-	for _, step := range []string{"pull_image", "frontend_pull"} {
-		t.Run(step, func(t *testing.T) { checkPullStepParent(t, step) })
-	}
-}
-
-func checkPullStepParent(t *testing.T, step string) {
-	t.Helper()
 	r := newRig(t, false)
 	r.executor.EffectTimeout = 0
 	x := &execution{executor: &r.executor, id: "operation-1", state: Preparing}
 	deadline := time.Now().Add(time.Second)
 	parent, cancel := context.WithDeadline(t.Context(), deadline)
 	defer cancel()
-	err := x.step(parent, step, Preparing, "fixture_failed", func(ctx context.Context) error {
+	err := x.step(parent, "pull_image", Preparing, "fixture_failed", func(ctx context.Context) error {
 		got, ok := ctx.Deadline()
 		if !ok || !got.Equal(deadline) {
 			t.Errorf("pull extended parent deadline: %v", got)

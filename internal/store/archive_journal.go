@@ -124,7 +124,7 @@ func readArchiveOperation(ctx context.Context, q dataQuerier, id string) (o arch
 		if err = rows.Scan(&fence.ID, &fence.IncarnationID, &fence.DatabaseID, &fence.OperationID, &fence.State); err != nil {
 			return o, false, errors.Join(err, rows.Close())
 		}
-		if fence.State != requiredFence || fence.OperationID != o.ID && checkNativeArchiveFenceOwner(ctx, q, o, fence) != nil && checkSQLiteArchiveFenceOwner(ctx, q, o.ID, fence) != nil {
+		if fence.State != requiredFence || fence.OperationID != o.ID && checkSQLiteArchiveFenceOwner(ctx, q, o.ID, fence) != nil {
 			return o, false, errors.Join(&IntegrityError{}, rows.Close())
 		}
 		o.Fences = append(o.Fences, fence)
@@ -152,18 +152,6 @@ func (s *Store) ClaimArchive(ctx context.Context, p archive.Plan) (archive.Opera
 	if !p.Valid() || p.Removal != nil {
 		return o, ErrInvalid
 	}
-	databases := make([]data.DatabaseID, len(p.Candidate.Databases))
-	for i, database := range p.Candidate.Databases {
-		if !database.Engine().Valid() {
-			return o, data.ErrUnsupportedEngine
-		}
-		databases[i] = database.Reference().DatabaseID
-	}
-	guards, err := s.guardEngineDatabases(ctx, databases)
-	if err != nil {
-		return o, err
-	}
-	defer func() { _ = guards.Release() }()
 	tx, cancel, err := s.beginWrite(ctx)
 	defer cancel()
 	if err != nil {
@@ -189,7 +177,7 @@ func (s *Store) ClaimArchive(ctx context.Context, p archive.Plan) (archive.Opera
 		return o, err
 	}
 	for _, database := range p.Candidate.Databases {
-		fence, err := s.claimArchiveDatabase(ctx, tx, p, o, database, guards)
+		fence, err := s.claimArchiveDatabase(ctx, tx, p, o, database)
 		if err != nil {
 			return o, err
 		}
@@ -315,25 +303,9 @@ func readArchiveManifest(ctx context.Context, q dataQuerier, id data.ArchiveID) 
 	return m, nil
 }
 
-func nativeArchiveLaunchGuard(dir string, guards engineGuards, binding data.ReplicaBindingID) *data.EngineLock {
-	var launch *data.EngineLock
-	for _, lock := range guards {
-		if held, ok := lock.(*data.EngineLock); ok && held.HoldsLaunch(dir, binding) {
-			launch = held
-		}
-	}
-	return launch
-}
-
 func saveArchiveCoveragePoint(ctx context.Context, tx *sql.Tx, o archive.Operation, p archive.Plan, database archive.Database, point archive.Coverage) error {
 	if !point.Admits(p, database, o.ID, time.Now().UTC()) {
 		return ErrInvalid
-	}
-	if nativePoint, ok := point.Native(); ok {
-		native, ok := database.Native()
-		if !ok || checkNativeArchiveCoverageTx(ctx, tx, o, p, native, nativePoint) != nil {
-			return ErrConflict
-		}
 	}
 	sqlitePoint, sqlite := point.SQLite()
 	if !sqlite || sqlitePoint.Point == nil {
@@ -350,10 +322,7 @@ func saveArchiveCoveragePoint(ctx context.Context, tx *sql.Tx, o archive.Operati
 	return err
 }
 
-func (s *Store) claimArchiveDatabase(ctx context.Context, tx *sql.Tx, p archive.Plan, o archive.Operation, database archive.Database, guards engineGuards) (data.QuiescenceFence, error) {
-	if native, ok := database.Native(); ok {
-		return s.claimNativeArchiveDatabase(ctx, tx, p, o, native, nativeArchiveLaunchGuard(s.dir, guards, native.Binding.BindingID))
-	}
+func (s *Store) claimArchiveDatabase(ctx context.Context, tx *sql.Tx, p archive.Plan, o archive.Operation, database archive.Database) (data.QuiescenceFence, error) {
 	id, err := data.NewID()
 	if err != nil {
 		return data.QuiescenceFence{}, err

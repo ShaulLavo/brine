@@ -38,7 +38,7 @@ func (s Service) removalPlan(ctx context.Context, id string) (Plan, bool, error)
 }
 
 func (s Service) authorizeRemoval(ctx context.Context, p Plan) error {
-	if s.Host == nil || s.Authorize == nil || !requesterName.MatchString(s.Requester) || !nativeArchiveOperationID.MatchString(s.Operation) || !p.Valid() || p.Removal == nil || p.Requester != s.Requester {
+	if s.Host == nil || s.Authorize == nil || !requesterName.MatchString(s.Requester) || !archiveOperationID.MatchString(s.Operation) || !p.Valid() || p.Removal == nil || p.Requester != s.Requester {
 		return ErrRefused
 	}
 	if _, ok := s.Journal.(RemovalJournal); !ok {

@@ -108,7 +108,6 @@ func decodeDeploymentOperation(raw json.RawMessage) (DeploymentOperation, error)
 type DeploymentCheckpointArgs struct {
 	Spec            string                `json:"spec"`
 	SchemaArtifacts []data.SchemaArtifact `json:"schema_artifacts"`
-	ManagedModule   *ManagedModuleInput   `json:"managed_module,omitempty"`
 	PlanID          string                `json:"plan_id"`
 	Step            string                `json:"step"`
 	Database        string                `json:"database"`
@@ -136,9 +135,6 @@ func decodeDeploymentCheckpointArgs(raw json.RawMessage) (any, error) {
 		return nil, strictjson.ErrObject
 	}
 	planFields := map[string]json.RawMessage{"spec": f["spec"], "schema_artifacts": f["schema_artifacts"]}
-	if value := f["managed_module"]; value != nil {
-		planFields["managed_module"] = value
-	}
 	planRaw, err := json.Marshal(planFields)
 	if err != nil {
 		return nil, err

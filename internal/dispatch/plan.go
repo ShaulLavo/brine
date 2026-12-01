@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/jobs"
@@ -14,10 +15,8 @@ import (
 type PlanArgs struct {
 	Spec            string                `json:"spec"`
 	SchemaArtifacts []data.SchemaArtifact `json:"schema_artifacts"`
-	ManagedModule   *ManagedModuleInput   `json:"managed_module,omitempty"`
 }
 type Planned struct {
-	Managed         *ManagedPlanSummary     `json:"managed,omitempty"`
 	PlanID          string                  `json:"plan_id"`
 	Kind            plan.Kind               `json:"kind"`
 	Diff            *plan.ConfigurationDiff `json:"diff"`
@@ -25,10 +24,6 @@ type Planned struct {
 	Conflicts       []plan.Diagnostic       `json:"conflicts"`
 }
 
-type ManagedPlanSummary struct {
-	State    data.EngineDataState `json:"state"`
-	Frontend bool                 `json:"frontend"`
-}
 type Planner interface {
 	Plan(context.Context, spec.App) (Planned, error)
 }
@@ -46,11 +41,6 @@ func decodePlan(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if app.SpacetimeDB != nil {
-		if _, err := strictjson.Value[[]json.RawMessage](f["schema_artifacts"]); err != nil {
-			return nil, err
-		}
-	}
 	artifacts, err := decodeSchemaArtifacts(f["schema_artifacts"])
 	if err != nil {
 		return nil, err
@@ -58,20 +48,10 @@ func decodePlan(raw json.RawMessage) (any, error) {
 	if err := app.ResolveSchemas(artifacts); err != nil {
 		return nil, err
 	}
-	if err := attachManagedModule(&app, f["managed_module"]); err != nil {
-		return nil, err
-	}
 	return app, nil
 }
 func decodePlanned(raw json.RawMessage) (Planned, error) {
 	keys := []string{"plan_id", "kind", "diff", "conflicts", "schema_artifacts"}
-	var presence map[string]json.RawMessage
-	if json.Unmarshal(raw, &presence) != nil {
-		return Planned{}, strictjson.ErrObject
-	}
-	if _, present := presence["managed"]; present {
-		keys = append(keys, "managed")
-	}
 	fields, err := strictjson.Object(raw, keys...)
 	if err != nil {
 		return Planned{}, err
@@ -82,11 +62,6 @@ func decodePlanned(raw json.RawMessage) (Planned, error) {
 	}
 	if _, err := decodeSchemaArtifacts(fields["schema_artifacts"]); err != nil {
 		return Planned{}, err
-	}
-	if managed := fields["managed"]; managed != nil {
-		if _, err := strictjson.Object(managed, "state", "frontend"); err != nil || p.Managed == nil || p.Managed.State != data.EngineUnpublished && p.Managed.State != data.EngineInitialized || len(p.SchemaArtifacts) != 0 {
-			return Planned{}, strictjson.ErrObject
-		}
 	}
 	switch p.Kind {
 	case plan.Create, plan.Update, plan.NoOp, plan.Conflict:
@@ -133,4 +108,18 @@ func decodeSchemaArtifacts(raw json.RawMessage) ([]data.SchemaArtifact, error) {
 		artifacts = append(artifacts, artifact)
 	}
 	return artifacts, nil
+}
+
+func NewPlanArgs(raw string, app spec.App) (PlanArgs, error) {
+	if len(raw) > RequestLimit/2 {
+		return PlanArgs{}, strictjson.ErrObject
+	}
+	return PlanArgs{Spec: raw, SchemaArtifacts: slices.Clone(app.SchemaArtifacts)}, nil
+}
+
+func planFields(raw json.RawMessage, extra ...string) (map[string]json.RawMessage, error) {
+	if len(raw) > RequestLimit {
+		return nil, strictjson.ErrObject
+	}
+	return strictjson.Object(raw, append([]string{"spec", "schema_artifacts"}, extra...)...)
 }

@@ -136,15 +136,14 @@ func (h *host) planUpdateArtifacts(plan *UpdatePlan, override string) error {
 		}
 		plan.Artifacts = append(plan.Artifacts, entry)
 		changed := entry.Action != "unchanged"
-		plan.DaemonReload = plan.DaemonReload || changed && (enrollmentArtifactID(id) == artifactObserverUnit || enrollmentArtifactID(id) == artifactAdmissionSettle)
+		plan.DaemonReload = plan.DaemonReload || changed && enrollmentArtifactID(id) == artifactAdmissionSettle
 		plan.SettleEnable = plan.SettleEnable || entry.Action == "add" && enrollmentArtifactID(id) == artifactAdmissionSettle
-		plan.ObserverRestart = plan.ObserverRestart || changed && (enrollmentArtifactID(id) == artifactBinary || enrollmentArtifactID(id) == artifactObserverUnit)
 		plan.UserDaemonReload = plan.UserDaemonReload || changed && (enrollmentArtifactID(id) == artifactReconcileUnit || enrollmentArtifactID(id) == artifactReconcileGenerator)
 	}
 	return nil
 }
 func updateAddable(id enrollmentArtifactID) bool {
-	return id == artifactObserverUnit || id == artifactReconcileUnit || id == artifactReconcileGenerator || id == artifactAdmissionSettle
+	return id == artifactReconcileUnit || id == artifactReconcileGenerator || id == artifactAdmissionSettle
 }
 func (h *host) planUpdateArtifact(id enrollmentArtifactID, a enrollmentArtifact, override string) (UpdateArtifact, error) {
 	fs := h.updateEnv.fs
@@ -281,7 +280,7 @@ func (h *host) qualifyUpdatePins(ctx context.Context) error {
 	for _, asset := range []struct {
 		code  string
 		check func(context.Context) (bool, error)
-	}{{"tool_pin_changed", h.checkLitestream}, {"tool_pin_changed", h.checkRestic}, {"tool_pin_changed", h.checkNativeReader}, {"runner_storage_changed", h.checkRunnerStorage}} {
+	}{{"tool_pin_changed", h.checkLitestream}, {"runner_storage_changed", h.checkRunnerStorage}} {
 		ok, err := asset.check(ctx)
 		if err != nil || !ok {
 			return errors.Join(errors.New(asset.code), err)

@@ -4,8 +4,10 @@ package host
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 
 	"github.com/ShaulLavo/brine/internal/archive"
@@ -133,7 +135,7 @@ func archiveMaintenanceTaskReceipt(op ops.Operation, p archive.MaintenancePlan, 
 		if err != nil {
 			return nil, result.New(result.RecoveryRequired, nil)
 		}
-		receipt.EvidenceSHA256 = "sha256:" + managedServiceHash(raw)
+		receipt.EvidenceSHA256 = "sha256:" + fmt.Sprintf("%x", sha256.Sum256(raw))
 	} else {
 		return nil, result.New(result.RecoveryRequired, nil)
 	}

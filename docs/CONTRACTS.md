@@ -55,8 +55,7 @@ Default readiness combines existing HTTP health with ownership of the exact expe
 
 The strict optional `[udp]` table has two required fields, `container_port`
 and `exposure`. Ports are 1024 through 65535. Exposure is exactly `public`
-or `tailnet`. Arrays, unknown fields, host bind overrides and managed
-SpacetimeDB declarations refuse. Omission means no UDP intent and no new
+or `tailnet`. The parser rejects arrays, unknown fields and host bind overrides. Omission means no UDP intent and no new
 canonical desired or plan fields for an uninvolved HTTP-only app.
 
 An exact per-app `[[udp_grants]]` policy entry supplies `app`, `exposure`,
@@ -268,167 +267,6 @@ SQLite behavior on physical hardware remain unverified; no hardware drill has ru
 
 ## Command surface
 
-### Managed SpacetimeDB deployment and lifecycle
-
-The app declaration accepts one `[[databases]]` entry with
-`engine = "spacetimedb"`, the existing alias/root/backup-destination fields and
-a nested `[databases.spacetimedb]` service declaration. The payload binds a
-digest-pinned image, pinned runtime version, logical database name, module Wasm
-and schema-v10 sidecar paths, runtime identity, bounded resources and distinct
-publisher/signing/auth references. The database entry also requires a distinct
-`recovery_password_ref` for encrypted native backup recovery. Shared `[[schema_compatibility]]` selects
-accepted markers for the alias with `startup = "preserve"`. The current marker
-is the default accepted marker. Mixed SQLite and SpacetimeDB declarations are
-refused in this first delivery. Existing SQLite canonical records are unchanged.
-
-Application `image` and `container_port` remain a pair. Both may be omitted for
-an engine-only declaration. Such a declaration has no frontend port, container,
-data mount or application secret input. When present, the app receives
-`BRINE_DB_<NAME>_ENGINE=spacetimedb`, `_URL`, `_NAME` and sorted `_ACCEPTS`.
-The URL uses the first sorted owned domain and fixed managed prefix
-`/_brine/db/<alias>/`, including its trailing slash. It has no SQLite `_PATH`.
-Browser assets obtain only public URL/name settings through their app's config.
-
-Protected operator `[spacetimedb]` policy supplies license-use authority and
-explicit capture/verification intervals, maintenance and remote-loss budgets.
-The 24-hour/seven-day proposals are not automatic admission or a durability
-guarantee. Combined engine and frontend resource requests fit operator ceilings.
-An omitted frontend resource request uses the remaining memory and PID ceilings
-after the engine request, and refuses when either remaining budget is empty.
-Engine credentials cannot be reused as app secrets.
-
-Connected managed planning separates fresh preparation from initialized service deployment.
-Fresh preparation reserves the app incarnation, database, archive destination, and
-loopback ports. Apply creates the owned private native directory and disabled
-module-HTTP configuration. It records an unpublished database with no serving
-release, native runtime, frontend permit, or client route. Preparation never
-uploads Wasm or starts a database or frontend.
-
-Initialized deployment requires the current protected native runtime, module,
-schema, secret versions, owned unit, source observation, and unfenced serving
-scope. The optional frontend uses an ordinary Quadlet with independent ownership.
-An engine-only release has no frontend component. Frontend deployment and removal
-preserve the current database, module, keys, and epoch. Application rollback
-restores only compatible frontend artifacts and reviewed component intent.
-
-Start, stop, and restart use the existing operation engine. With a frontend,
-these actions affect the frontend and client route. For an engine-only app, they
-affect the native service and client route. Durable desired and route revisions
-record deliberate pause and resume independently of release history. Stopping
-requires owned process and file evidence. Serving requires current live permits.
-Every native start, frontend boot, and route publication checks current intent.
-
-Initialized recovery inspects completed boundaries without repeating effects.
-A committed deployment requires its immutable release plus fresh native, desired,
-route, frontend unit, manager-job, container, image, port, and loaded-Caddy proof.
-Completed lifecycle recovery requires its ordered component journal and current
-intent and route receipts. An unknown or incomplete boundary remains recovery
-required. Resolve retains the original receipt and uses a bounded same-plan
-successor chain. A successful successor grants serving only when adopted steps,
-current scope, and immutable artifact ownership agree before terminal success.
-
-After a compatible native change, historical recovery proof grants no new scope.
-A fresh ordinary lifecycle plan can authorize the existing compatible frontend
-under the current runtime. Failed deployment compensation uses that exact prior
-desired revision, completed restoration journal, and restored route and unit.
-The failed attempt remains distinct from the prior serving authority.
-
-Backup-only configuration changes return `managed_backup_revision_required` and
-cannot silently restart components or activate a new backup policy through deploy.
-Whole managed removal remains refused without the separate exact-native-archive
-consumer. These local orchestration and filesystem checks do not establish a
-working native browser connection, restart drill, or R2 restore.
-
-Ingress permits selected-database WebSocket subscription and temporary
-WebSocket-token exchange with credential presence. It denies other managed
-requests before frontend fallback. The engine authenticates JWTs; Caddy does not
-validate them. Native forwarding and boot/fence qualification require the
-separate physical acceptance drill.
-
-The executable route guard matches the original literal client path, so escaped
-and cleaned path aliases cannot pass the allowlist. Subscription queries retain
-SDK fields such as `confirmed`, `compression` and `connection_id`, but require
-one nonempty token and reject duplicate token keys, including encoded aliases.
-Malformed query encoding refuses. Both original decoded and normalized managed
-namespaces terminate before frontend fallback, including traversal out of the
-reserved prefix. Optional local checks drive the actual pinned Caddy config
-against private HTTP stubs. They qualify route selection, not native JWT or
-WebSocket subscription behavior.
-
-Wasm artifact SHA-256 and native runtime identity are distinct. The pinned
-runtime hashes program bytes with Keccak-256; API JSON encodes a little-endian
-u256, unlike its display digest. Client `ParseFile` reads confined regular files
-relative to the app declaration, refuses symlink components, and bounds Wasm to
-64 MiB and schema-v10 JSON to 1 MiB. It uses the production v2 canonicalizer and
-retains both program identities and the canonical schema hash as untrusted
-desired input. The explicit app marker and shared accepted markers stay intact;
-the sidecar creates no schema registration or initializer. Host dispatch never
-opens the client paths. Reviewed private staging must prove actual module/schema and
-register its marker before startup authority exists. A sidecar cannot grant it.
-
-### Managed ingress logging admission
-
-The pure `caddy.VerifyManagedLogging` helper reads complete adapted JSON before
-managed route admission. It requires an explicit protected default logger and
-checks every output receiving relevant error, enabled access and reverse-proxy
-logs. A qualifying output uses the exact filter/JSON encoder with
-`request>uri delete`, with only deletion filters, or an explicit `discard`
-writer. Token-only query filtering refuses because malformed request targets
-can bypass Caddy's query parser. Access logging being disabled does not protect
-default error logs.
-
-Host matches and logger mappings account for casing and wildcard matches;
-default fallback namespaces remain checked even when access skip rules exist.
-Unprotected shadow outputs, dynamic route logger names or `log_append` handlers
-on matching routes, credential logging, handler tracing, unknown filters,
-duplicate keys and ambiguous logging input refuse without exposing input values.
-Unrelated logger namespaces remain
-allowed. The helper performs no mutation and grants no managed effects.
-
-The pinned Caddy 2.10.2 server has three route roots: primary `routes`, server
-`errors.routes` and `named_routes`. For a server serving a managed domain, all
-error and named routes are checked, along with every nested handler/error tree.
-Only primary routes with a host matcher excluding all managed domains are
-skipped. Unknown server fields, route-field aliases and malformed route objects
-refuse. This includes error routes that inherit the original request without
-their own host matcher.
-
-The operator establishes protected global logging through enrollment or an
-explicitly authorized change. D4 still forbids routine Brine operations from
-editing the root Caddyfile after enrollment. See the
-[operator logging prerequisite](managed-ingress-logging.md) for the pinned
-snippet and local admission/log probe. Production caller wiring and physical
-ingress qualification remain separate gates.
-
-~~~text
-brine init [directory]
-brine validate ./brine.toml --policy ./policy.toml
-brine plan ./brine.toml --target staging
-brine plan ./brine.toml --offline --snapshot ./snapshot.json --policy ./policy.toml [--state ./brine-state.json] [--out ./plans]
-brine apply PLAN_ID --target staging
-brine status [APP] --target staging
-brine status --operation OPERATION_ID --target staging
-brine reconcile --target staging [--dry-run]          # settle already-accepted interrupted operations
-brine logs APP --target staging --tail 100
-brine rollback APP [--release RELEASE_ID] --target staging
-brine config set APP KEY=VALUE --target staging        # env, resources, domains, health
-brine secret set APP NAME --target staging             # value from stdin; stores a new immutable version, unbound until applied
-brine restart|stop|start APP --target staging
-brine remove APP --target staging                      # stateless removal or prepared SQLite archive plan (D8)
-brine data purge ARCHIVE_ID --target staging           # only if policy allows agent purge (D8)
-brine restore live APP --backup BACKUP_ID --target staging   # only if policy allows (D8)
-brine diagnose [APP] --target staging                  # read-only report
-brine host update --target staging                     # Brine-managed packages only (D8)
-brine host restart-caddy --target staging              # affects every site on the host (D8)
-brine host cleanup --target staging                    # Brine-owned leftovers only
-brine host reboot --target staging
-brine backup status APP --target staging
-brine restore test APP --target staging
-brine tui --target staging
-~~~
-
-Plan is read-only with respect to runtime/proxy/data; it stores the plan in the target's control database (D1). `plan --offline` compares to a supplied snapshot and yields a **non-applyable** preview. Applying always refers to a recorded immutable plan and revalidates target identity, policy, observed generation, and artifact hashes. Every mutating command above (`config set`, `restart`/`stop`/`start`, `rollback`, `remove`, `data purge`, `restore live` and the `host` verbs) returns a **plan**, and nothing changes until `brine apply PLAN_ID` (D8). `--apply` may combine the two for agents when policy allows. It still records the plan and journals the operation. The one exception is `secret set`, which stores an immutable new version that stays unreferenced (D5) until a plan binds it, so it never changes a running app on its own. `remove` supports stateless apps only. Persistent apps are refused until immutable archival exists; permanent deletion remains the separate, explicitly reviewed `data purge` under current target and path authorization.
-
 ### Local validation and offline planning
 
 `validate` and `plan --offline` read only local regular files. Neither performs network, SSH, subprocess, runtime, proxy or control-database operations. Both require exactly one app path and a nonempty explicit `--policy`. Specs and policies are bounded to 1 MiB each; snapshots and committed-state files to 16 MiB each. Invalid arguments, unreadable inputs, invalid specs, malformed snapshots and malformed committed state return `invalid_usage` with exit 2. Policy decode or enforcement refusals return `policy_refused` with exit 4. Diagnostics never echo input values or paths.
@@ -467,7 +305,7 @@ The TUI lists enrolled target names without opening their private files, then re
 
 `tui --spec FILE` starts connected planning and review of a bounded stateless HTTP app spec, including on an empty host. `--operation ID` starts the existing cursor observer without requiring a committed app. These entries are mutually exclusive. Empty flags, malformed IDs, control characters and positional arguments refuse with `invalid_usage` before terminal or target access. An absent target still opens the picker, even with a single enrolled target. Selecting a target opens the requested entry, not an unrelated app read.
 
-The release adapter reads the bounded source once per plan. It parses syntactic declarations and refuses databases, managed engines and UDP before artifact reads, target-pin loading or host calls. Fixed guidance directs these specs to `deploy`. Full CLI `plan` and `deploy` keep their existing artifact resolution and workflows. The release review retains the exact connected plan and an input-derived summary of image, container port, domains, health and sorted environment key names, including fields unchanged by an update. It owns the summary slices and retains no raw spec, environment values or artifact bytes. Before issue, `r` explicitly reads the source again. After issue, navigation and recovery never substitute changed file contents into the retained review.
+The release adapter reads the bounded source once per plan. It parses syntactic declarations and refuses databases and UDP before artifact reads, target-pin loading or host calls. Fixed guidance directs these specs to `deploy`. Full CLI `plan` and `deploy` keep their existing artifact resolution and workflows. The release review retains the exact connected plan and an input-derived summary of image, container port, domains, health and sorted environment key names, including fields unchanged by an update. It owns the summary slices and retains no raw spec, environment values or artifact bytes. Before issue, `r` explicitly reads the source again. After issue, navigation and recovery never substitute changed file contents into the retained review.
 
 Before issuing apply, the session retains the original target and config selection, app, exact plan, once-generated idempotency key and request identity separately from navigation. Browsing and refresh cancel only read requests. Late acceptance and every possibly post-issue acceptance error retain that original record. `u` opens it, and explicit `a`, `y` recovery reuses the same plan and key without re-planning. Until the accepted operation is validated terminal on its original selection with its history drained, no new plan or mutation can replace the record. Read-only browsing remains available. Quitting, EOF, read/write failure and short write attempt original-context recovery guidance on stderr after terminal cleanup. An undrained terminal page retains the issued identity and an observation command. A direct operation entry binds its operation ID, app, plan ID, kind and original selection on the first valid page. Later pages with crossed identity refuse before replacing events, cursor or app scope. Kinds with empty app or plan fields remain valid. Issued release observations additionally require the expected deploy kind, app and plan. Nothing cancels, relaunches or automatically repeats host work.
 
@@ -544,7 +382,7 @@ Human output identifies the local scope and shows each tool's requirement and ve
 | `logs_container_timeout` | 1 | false | Log collection timed out while inspecting or reading the owned app container with Podman. |
 | `logs_container_unavailable` | 3 | false | App logs require Podman and the managed k8s-file log driver; inspect the app unit and container configuration. |
 | `logs_invalid_container` | 1 | false | The container log response is malformed. |
-| `persistent_archive_required` | 4 | false | Removal refused. Unsupported or mixed persistent engines need brine archive native plan for the native archive path. No data will be deleted. |
+| `persistent_archive_required` | 4 | false | Removal refused. The archive workflow requires supported SQLite bindings. |
 | `removal_preparation_required` | 5 | false | Removal needs a current SQLite preparation for every written database. Run brine restore prepare, or inspect and resolve the existing preparation, then plan removal again. |
 | `udp_withdrawal_required` | 5 | false | Apply a reviewed release without UDP before preparing or removing this app. |
 | `archive_multi_epoch_unsupported` | 4 | false | SQLite removal does not support multiple replica epochs. |
@@ -553,22 +391,12 @@ Human output identifies the local scope and shows each tool's requirement and ve
 | `continue_unavailable` | 6 | false | This archive preparation cannot continue. Inspect it and use brine archive sqlite resolve with --abandon when safe. |
 | `app_not_found` | 2 | false | The app has no committed Brine release. |
 | `release_not_found` | 2 | false | The rollback release is not known for this app. |
-| `native_point_not_found` | 2 | false | The native point reference is not known on this target. |
 | `rollback_no_op` | 5 | false | The rollback target is already current or requires no changes. |
-| `native_capture_verification_refused` | 1 | false | Native capture remote verification refused. |
-| `native_capture_source_refused` | 1 | false | Native capture source recheck refused. |
-| `native_capture_live_refused` | 1 | false | Native capture live engine recheck refused. |
-| `native_capture_candidate_refused` | 1 | false | Native capture module recheck refused. |
-| `native_capture_commit_refused` | 1 | false | Native capture verified point commit refused. |
 | `internal_error` | 1 | false | The operation failed. |
 | `invalid_usage` | 2 | false | Invalid command or arguments. Use --help for usage. |
 | `dependency_missing` | 3 | false | A required dependency is missing or incompatible. |
 | `policy_refused` | 4 | false | The operation was refused by policy. |
 | `policy_registry_denied` | 4 | false | The image registry or repository is not allowed by operator policy. |
-| `native_module_schema_refused` | 4 | false | Managed publication cannot remove or change existing schema definitions. Use an additive module or a separate operator procedure. |
-| `native_schema_marker_conflict` | 5 | false | The schema marker already names a different schema. Use a distinct marker and a compatible recovery release. |
-| `native_material_requires_stop` | 5 | false | Material activation requires a reviewed full stop. Plan and apply stop --engine, then review material activation again. |
-| `native_material_lease_expired` | 4 | false | The selected native material lease cannot cover the operation. Deliver renewed material and review its activation. |
 | `backup_admission_refresh_required` | 4 | false | Backup credential delivery refused: the operator policy changed. An explicit approved admission refresh is required before continuing. |
 | `conflict` | 5 | true | The plan is stale or another operation holds the lock. |
 | `recovery_required` | 6 | false | Manual recovery is required before continuing. |
@@ -686,7 +514,6 @@ The client selects the system `ssh` from `/usr/bin:/bin`, then uses `localexec` 
 
 Connection establishment is limited to five seconds, keepalive failure to one five-second interval, and ordinary complete calls to fifteen seconds or the caller's earlier deadline. Stdout and stderr each have a **4 MiB** bound; any overflow fails the call, even when a valid response prefix exists. Raw diagnostics are not presented. Client-generated `transport_failure` envelopes add `error.details` with the dispatcher `operation`, a fixed `reason` (`deadline_exceeded`, `output_limit`, `ssh_exit_255` or `runner_failure`), and an optional `ssh_stderr_tail`. The tail retains at most the final 2 KiB and 16 lines of captured SSH stderr, replacing every line with a fixed recognized failure phrase or `[redacted]`. It never includes remote banners, addresses, paths, fingerprints or key material. Canceled observers remain `interrupted`. Responses are decoded strictly at every declared nesting level, including inventory snapshots, and the error code, fixed message, retryability and SSH exit category must agree. Exit 255 is transport failure. Calls never retry automatically. A timeout or lost connection is not proof of a remote mutation's outcome.
 
-`module_publish_plan`, `native_backup_inspect` and `native_backup_review` restore and read an exact remote point synchronously. After strict request validation, their host work budget is nine minutes, matching the existing native transport work limit. Their complete client call budget is ten minutes thirty seconds: fifteen seconds for request reading, nine minutes for work, seventy seconds for bounded cleanup and five seconds for connection establishment. The cleanup reserve covers the existing maximum sixty-second native stop plus ten-second teardown. Original caller cancellation and earlier deadlines still apply. Cleanup uses its existing separate bounded contexts; the reserve does not extend work. The descriptor deadline remains twenty seconds. `module_publish_inspect`, live-restore planning, status and other ordinary calls retain fifteen seconds. Point and material expiry, unknown-outcome handling and the no-retry rule are unchanged.
 
 Operator enrollment and live restricted-key/PAM/startup-file verification are described below. The initial protocol and fake-SSH tests alone do not establish the full production boundary.
 
@@ -719,7 +546,7 @@ The commands support `--json`, `--jsonl` and `--no-input`; authorization comes f
 existing admin credentials and the reviewed plan, not an enrollment prompt.
 
 - `permissions show` returns the current policy hash, registry and domain lists,
-  exact typed CDN bindings and the `allowed_secrets` map of app names to logical
+  UDP grants and the `allowed_secrets` map of app names to logical
   references.
 - `permissions plan` accepts repeatable `--allow-registry REGISTRY/REPOSITORY`,
   `--revoke-registry REGISTRY/REPOSITORY`, `--allow-domain DOMAIN` and
@@ -728,12 +555,6 @@ existing admin credentials and the reviewed plan, not an enrollment prompt.
   they do not remove a separately existing wildcard. `--app NAME` is optional audit
   metadata. The result contains a retained plan ID, enrollment identity, before and
   after byte hashes, both permission views, requested actions and a no-op flag.
-- `permissions plan --allow-cdn-binding FILE` and `--revoke-cdn-binding FILE`
-  accept repeatable strict JSON bindings bounded to 64 KiB each. Grants replace
-  the same reference through the reviewed before/after plan. Revocation requires
-  the full canonical binding to match when present; an absent binding is a no-op.
-  Mixed registry, domain and binding fields within one action refuse. Binding
-  JSON rejects unknown fields, aliases, duplicates and malformed nested objects.
 - `permissions plan --secret-app APP --allow-secret-ref REF` grants one exact
   app/reference pair. `--revoke-secret-ref REF` revokes only that pair. Reference
   flags repeat, but `--secret-app` must appear exactly once when either is used
@@ -760,8 +581,7 @@ policy remains root-owned at `/etc/ssh/brine/operator-policy.toml`. The enrollme
 journal's original file provenance is untouched, so unenrollment still preserves
 operator-managed policy. Request fields are closed and bounded; resource limits,
 ports, disks and data permissions cannot be edited by this command.
-Typed policy editing preserves all other fields, including secret grants and CDN
-bindings during registry or domain edits. A new reviewed inverse
+Typed policy editing preserves all other fields, including secret grants during registry or domain edits. A new reviewed inverse
 allow/revoke plan performs rollback. This changes future deployment permission;
 it does not stop an application, remove its data, mutate a provider or undo a release.
 
@@ -792,145 +612,6 @@ If the admin connection disappears, inspect status using the same key. Resume th
 same reviewed apply only when its actual before-state is still known; never invent
 a second key to bypass an unresolved operation. These local journal tests are not
 evidence of a permissions change on a real enrolled server.
-
-## CDN attachments (D14)
-
-A CDN attachment caches a declared public immutable namespace from an enrolled
-app's existing HTTPS origin. The app keeps its full OCI image and public URLs.
-CDN selection has its own revision history. Ordinary deployment and app rollback
-leave that selection alone. Managed-platform application deployments remain out
-of scope. No asset inventory, manifest, extracted store, object publication,
-pack copy or enrollment change is part of this contract.
-
-### Policy and operator profiles
-
-Protected `cdn_bindings` policy binds `reference`, `app`, target fingerprint,
-exact `hostname`, origin address and Host/TLS identity, cache policy, allowed
-edge profile scopes, traffic profile scope and exact bootstrap traffic authority.
-Each profile scope contains its reference, driver and canonical fingerprint.
-References are globally unique. Alternate bindings may share a hostname only for
-the same target and app. An accessor returns an independent binding copy only
-for the matching app and reference. Optional absent bindings leave existing
-canonical policy hashes unchanged.
-
-Native admin permission plans manage these bindings. A binding grant authorizes
-future attachment operations; it does not perform a provider write. Application
-specs contain no CDN account, zone, credential or attachment fields.
-
-`--profiles PATH` selects a private 0600 operator registry. Its default is
-`brine/cdn-profiles.json` under the platform's user configuration directory.
-The registry has `schema_version: 1` and a `profiles` array. Each entry contains
-`name`, `driver`, `configuration` and `credential`. The Cloudflare configuration
-contains `schema_version`, `account_id`, `zone_id`, `worker_prefix`,
-`route_pattern`, `dns_record_id` and `credential_ref`.
-
-Credentials resolve only in the operator process. An explicit credential source
-is either `{"kind":"environment","name":"CF_API_TOKEN"}` or
-`{"kind":"file","path":"existing-token"}`. Relative token paths resolve beside
-the registry. Token files must already exist with mode 0600. Configuration
-fingerprints exclude credential references, local paths and values, so credential
-rotation preserves provider scope. There is no ambient login fallback or
-credential minting. Provider credential values never enter the host journal, app or browser.
-Edge and traffic profiles may use separate credentials and authorities.
-
-### Native commands
-
-The sample path names one existing full public asset with a canonical SHA-256
-basename and an approved extension. The path and filename digest are bound to
-the plan. The following examples use synthetic names and placeholders:
-
-~~~sh
-brine permissions plan --target staging --admin operator@host --allow-cdn-binding ./cdn-binding.json --json --no-input
-brine permissions apply --target staging --admin operator@host --plan-id PERMISSION_PLAN_ID --idempotency-key 0123456789abcdef0123456789abcdef --json --no-input
-brine cdn plan demo --binding public --profile edge-a --sample /assets/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bin --target staging --json --no-input
-brine cdn apply --plan-id CDN_PLAN_ID --idempotency-key cdn-enable-demo --target staging --json --no-input
-brine cdn resume --operation OPERATION_ID --target staging --json --no-input
-brine cdn status --app demo --target staging --refresh --json --no-input
-~~~
-
-`cdn plan APP` requires `--binding`, `--profile`, `--sample` and `--target`.
-The default mode is `enabled`. A switch selects another approved profile through
-a new plan. `--mode direct` plans disable-to-origin. `--revision REVISION_ID`
-plans restoration of a retained CDN revision; binding, profile and mode must
-match that revision and remain authorized by current policy. Restoration uses
-the current app release and creates a new CDN revision.
-
-If a sealed step already has its desired fingerprint, the adapter sends no
-provider write. Exact independent readback can settle that step only while the
-original resource identity, version and ownership still match. Unknown writes
-that change state still require their native acknowledgement or completion proof.
-
-`cdn apply` admits one requester/idempotency operation and drives its provider
-work until `Waiting` or `Finished`. `cdn resume` continues from the host journal
-after a disconnect. `cdn status --app APP [--operation ID]` reads retained host
-history. `--refresh` adds fresh provider reads and full public GETs; it performs
-no native mutation and does not commit proof to the journal. `--config-dir`
-continues to select the pinned target directory, independently of `--profiles`.
-
-### Durable effects and revision commit
-
-The host retains the canonical plan, initial observations, ordered steps,
-resource IDs, ownership markers, native versions and before/desired fingerprints.
-It atomically admits the operation and reserves the attachment, app and hostname.
-The host lock covers local transactions, never provider network waits. Conflicting
-app deployment, rollback or removal refuses while reserved. Unrelated apps
-continue. An enabled attachment also blocks app removal and loss of its public
-hostname. Retiring a disabled app retires its attachment incarnation.
-
-The closed next-work variants are `NeedEffect`, `NeedObservation`, `Waiting` and
-`Finished`. An unissued step seals fresh native state before the host durably
-records and acknowledges its one claim. Dependencies reference strictly earlier
-confirmed owned receipts. Issued actions never change. One permit authorizes one
-native HTTP mutation for a closed action: `put_edge`, `set_edge_exposure`,
-`put_edge_route`, `set_traffic`, `remove_edge_route` or `remove_edge`.
-Edge and traffic drivers remain separate authorities. Prerequisite
-observations use the driver that owns each profile.
-
-A lost claim response gives subsequent clients inspect-only work. Lease expiry,
-client restart, timeout and desired-state GETs never grant another writer. An
-acknowledged write requires independent exact resource readback, including native
-version. An unknown write requires real native conditional or idempotent completion
-evidence. A single absent or desired GET cannot prove completion. Cloudflare
-operations without such evidence remain pending for inspection.
-
-`--recover-operation ID` on a new plan can supersede a reserved operation only
-after every issued write is confirmed or refused. The new plan explicitly selects
-its desired binding, profile and mode. Known post-cutover failure can therefore
-restore exact traffic through another reviewed plan. Unknown cutover cannot
-release its reservation or authorize a second writer.
-
-Before traffic activation, fresh edge ownership/configuration readiness and a
-healthy TLS-origin sample are required. `workers_dev=false` and a DNS-only record
-do not prove a publicly serving edge. After traffic acknowledgement and readback,
-revision commit requires fresh provider readback and public qualification.
-An already-desired zero-write plan follows the same qualification requirement.
-
-### Cache eligibility and proof
-
-Cache eligibility requires the declared canonical prefix, a SHA-256 basename,
-an approved bounded extension, full GET or HEAD, successful 200 response and a
-one-year immutable shared-cache policy. Preserve representation bytes, hash, type
-and length. Browser Cache-Control and Pragma may be excluded from the edge lookup
-only after privacy and canonical-path checks pass.
-
-Authorization or Cookie headers, including empty headers, Range, query strings
-and encoded path aliases bypass caching. HTML, mutable indexes, redirects, errors
-and responses marked private/no-store, with Set-Cookie or with unsupported
-encodings also bypass caching. Cloudflare uses generated
-generic Worker code, exact owned routes and records, and explicit
-`workers_dev=false`. It does not register an account namespace automatically.
-
-Proof binds its method, sample, selected profile, revision, time and evidence
-digest. Enabled mode requires a healthy origin and edge, at least two complete
-matching GETs and a later HIT. Direct mode requires healthy origin bytes without
-an edge cache marker or HIT. `operator_http` and `browser_network` are distinct
-methods. Operator qualification does not establish browser acceptance.
-
-Live acceptance requires a disposable browser context with two unchanged
-`fetch(..., {cache: "no-store"})` full GETs. Record emitted directives, complete-body
-hashes and a later HIT while bypassing the app's local object store. Check fresh
-HTML/index responses, uncached private/error paths, enable, switch, eviction,
-disable and recovery. Local fixture tests do not complete those live gates.
 
 ## App definition
 
@@ -1125,95 +806,14 @@ SQLite data, WAL and related files live in durable per-app directories independe
 
 **SQLite foundation; lifecycle and physical evidence remain open.** D11 governs the implemented identities, observation, preparation, replication and isolated verification below. Existing schema-1 stateless apps remain valid.
 
-### Typed engine boundary
+Database declarations, bindings, schema evidence, restore points and receipts
+use concrete SQLite records. The app declaration defaults to SQLite. Explicit
+`engine = "sqlite"` produces the same normalized input and plan. Other engine
+names are rejected at the spec boundary.
 
-Current database declarations, bindings, schema definitions/observations, restore points and verification requests/receipts are concrete SQLite types. Their canonical JSON fields, field order, plan hashes and receipt bytes remain unchanged. Existing retained records decode as SQLite because their schema is a concrete SQLite record, never because a filename ends in `.db`. No historical plan or immutable evidence is rewritten and no store migration is needed for this extraction.
-
-`data.EngineDeclaration` and `data.EngineObservation`, and `restore.Source`, have closed `sqlite` and `spacetimedb` variants. Their tagged JSON requires `engine` plus exactly that engine's payload. Unknown, duplicate, missing, null, case-aliased and mismatched fields refuse. Concrete SQLite decoders also refuse foreign engine tags. The SpacetimeDB declaration names an owned engine tree and backup reference without a SQLite filename or mount path. Its schema evidence binds native module identity and schema hash without a SQLite catalog. Its restore source names an encrypted repository snapshot and member manifest without LTX positions or SQLite checks. These are structural records, not deployment or mutation admission.
-
-The existing TOML declaration defaults to SQLite at parsing. An explicit
-`engine = "sqlite"` produces the same normalized input and canonical desired/plan
-bytes. Managed `engine = "spacetimedb"` declarations use the separate
-[managed deployment contract](#managed-spacetimedb-deployment-and-lifecycle)
-and protected native operations. Unknown engines refuse before effects.
-
-SQLite observation, snapshot capture and isolated verification use bounded
-engine dispatch to their fixed adapters. The operation owner retains fence,
-writer-quiescence, journal and source-identity checks. SpacetimeDB uses the
-[protected native capture flow](#native-backup-command-execution), whose
-capabilities require actual owned source, repository, material and replay proof.
-The typed engine boundary itself does not admit those native effects, and the
-composition does not complete their physical acceptance.
-
-The qualified `internal/spacetimedb` primitives are consumed by the
-native composition. `CanonicalSchemaV10` returns immutable bounded schema
-evidence using `spacetimedb-v10-expanded-v2`. Named declaration sets are sorted
-after positional type-reference expansion; ordered columns, variants, parameters,
-index columns and default bytes remain ordered. Unknown sections, recursive or
-invalid graphs, duplicate declarations and budget overflow refuse. Its versioned
-schema hash supplies the derived engine marker independently of a game's marker
-table.
-
-`ObserveCurrent` accepts a validated literal-loopback location, privately resolved publisher credential, expected native database/publisher/name binding and bounded deadline. Location validation is not ownership or startup authority. It performs fixed info/names/environment/schema-v10/environment GETs, requires matching current module wire identities and returns no credentials or raw headers. SQL/WS hooks are not an observer substitute. Host callers retain control serialization and establish actual runtime ownership. The module wire identity is native Keccak-256 represented through little-endian u256, distinct from Wasm SHA-256 and native digest display.
-
-Initialized startup verification must recover current persisted `st_module` in a private stopped-source copy with external bootstrap `program-bytes` inaccessible. Historical control plus missing replicas can otherwise reconstruct matching initial metadata and empty data. The original stays stopped and unchanged; verifier effects stay contained. Host/store ownership, process/job/lifetime absence, source seals, fences, epoch and startup serialization construct the opaque startup proof. The manual experiment does not construct that production proof or enable live starts. Exact data coverage also requires independently qualified native framing/high-water and replay evidence, not metadata equality or native `Complete` alone. See the pinned runtime contract.
-
-Shared startup proof binds explicit engine, incarnation, database, binding and epoch IDs, local destination ownership, settled source state and an affirmative unfenced/released state. The SQLite runtime then independently verifies the exact Litestream configuration and hash. A common identity proof is not an engine-service permit by itself. Missing/unknown engine, fence or ownership and cross-engine evidence refuse startup. Existing durable-fence, credential, reboot and archive rules remain in force.
-
-Persistent allocated/unknown desired and plan goldens, a historical SQLite restore-receipt golden, engine-tag refusal tests and store/permit tests establish this local boundary. No physical SpacetimeDB behavior is claimed. D13 requires routine online native snapshot/log archival with existing encrypted tooling and separately fenced exact data operations.
-
-### Native capture structural prerequisites
-
-`internal/nativecapture` owns bounded records under `brine-native-capture-v1` for
-SpacetimeDB `2.11.0`, upstream commit
-`6b6e0ab19e4f8f52472aa4379552e9593c8f53bb`. Constructors validate supplied
-records. They do not establish source ownership, replay success, or operation
-authority.
-
-`Inventory` owns private member records and rejects duplicate or unsafe paths.
-Native log names contain a 20-digit offset. Finalized snapshot paths contain the
-same offset in their directory and manifest names. Object paths use exactly two
-lowercase hexadecimal digits followed by 62 lowercase hexadecimal digits.
-`CheckUnchanged` compares every supplied member's content and filesystem facts.
-Detection of a removed complete tail requires an independently sealed whole-source
-inventory, not just the selected backup members.
-
-`Selection` has closed `snapshot` and `logs` variants. The snapshot choice uses
-the latest finalized manifest with a containing or immediately adjacent log
-suffix. A snapshot can lie inside the only segment or have an empty suffix.
-The log-only choice requires a segment starting at offset zero. `TailMember`
-describes the last selected filename, not a committed high-water. Qualified
-native framing and replay must still prove snapshot eligibility, suffix
-continuity, object completeness, and recovered state.
-
-`Checkpoint` owns canonical control, module, schema, configuration, and signing
-recovery records. Its binding, epoch, and replica scope allows ordinary captures
-to reuse one unchanged control generation. `Source` has closed unpublished and
-initialized variants. Unpublished records omit database, publisher owner,
-module, replica, and snapshot facts. Initialized records bind the checkpoint to
-the selected member records and reject crossed scopes or unselected members.
-All constructors and getters own mutable data. Codecs reject unknown, missing,
-duplicate, null, and crossed fields. Combined source limits count the encoded
-manifest, checkpoint members, and native members.
-
-Signing recovery records contain only immutable references, versions, and
-hashes. Recovery uses either an encrypted archive member or a tested external
-secret version. Tokens and the archive recovery password are not members.
-This unit supplies no filesystem bridge, uploader, native reader, receipt,
-fence, startup permission, or public dispatch. Real contained replay, managed
-ownership, credentials, jobs, and remote storage acceptance remain required.
-
-### Candidate schema and publication records
-
-`spacetimedb.DecodeDescriptorV10` requires exactly one `V10` envelope and delegates body validation to `CanonicalSchemaV10`. It accepts metadata, not proof that a Wasm artifact produced it. Pinned native `extract-schema` executes guest initialization and description code; protected extraction must contain those effects and establish the artifact/schema binding. The six captured native descriptors and their content pins are retained with the core evidence.
-
-`CompareSchemas` returns immutable changes and required checks. Every update, including equal schemas with changed code, requires guest review and preserved-data verification. New tables require independent new-table data evidence. Appended U8 defaults require old-column projection and default-value evidence. Removal, rename, reordering, type/access changes and changes to existing keys, indexes, constraints, sequences or defaults require a separate operator procedure. Unqualified appended defaults refuse. Callable, lifecycle and scheduler changes add explicit effects qualification. No result says an update is safe to apply.
-
-`datapublish.Plan` binds requester, current target/policy/desired/generation, app/incarnation/database/binding/epoch, source point/fence/preparation owner, candidate Wasm/native-program/schema, review and recovery releases, native preflight references and a bounded UTC expiry. Its closed source arms distinguish a recovered empty owned server bundle from initialized captured history. The empty arm has no native database, module, replica or history placeholders. Captured history is restricted to the fixed supported artifact/schema pairs under `brine-recovery-pairs-confirmed-v1`; a supplied contract label cannot widen it. Requirements derive from opaque canonical schemas during construction and private decoding. Secret references must belong to the app and be distinct across roles. Operator-selected key names and equal numeric versions across different roles are valid. Protected host lookups must independently bind those exact references to their required roles before effects.
-
-The private cursor separates immutable preparation ownership from the apply operation and consumer claim. It sequences restore, preflight, publication, data verification, disposal and an external final-transition receipt. Unknown outcomes permit inspection and matching observation only. A proven unperformed publication still consumes that attempt. `DecodeCursor` requires an exact record hash loaded independently from protected retained state. Computing the expected hash from supplied cursor bytes does not prevent rewinding history. Store composition must atomically retain each record/hash and compare-and-swap its head, authenticate proof references and enforce one consumer per point/plan.
-
-These records grant no mutation, swap, epoch activation or fence-release authority. Protected extraction, exact-point consumption, staged data/projection/effects evidence, store/jobs/host wiring and physical acceptance remain required. Publication is not complete.
+SQLite observation, snapshot capture and isolated restore use fixed adapters with
+bounded work. The operation owner checks the fence, writer quiescence, journal
+and exact source identity before using those adapters.
 
 ### Definition and typed identities
 
@@ -1277,9 +877,8 @@ Versioned runner-owned 0600 environment files contain `AWS_ACCESS_KEY_ID`, `AWS_
 
 `brine restore status APP [--database NAME] --target TARGET` sends the read-only
 `sqlite_backup_status` request with exact `app` and `database` fields. An empty
-database selects the sole SQLite database, never a native database. Ambiguous,
-foreign, missing, or inconsistent scope refuses. Native backup status remains a
-separate operation. See the [SQLite backup runbook](runbooks/sqlite-backups.md).
+database selects the sole SQLite database. Ambiguous, foreign, missing or
+inconsistent scope refuses. See the [SQLite backup runbook](runbooks/sqlite-backups.md).
 
 The host factory routes status directly to a lightweight reader. It opens the
 existing control store read-only without migration or a mutation runtime. There
@@ -1402,35 +1001,6 @@ remain committed-only. These local software paths do not establish physical host
 or provider acceptance.
 
 ### State transitions and restore evidence
-
-The native replacement prerequisite adds append-only epoch reservations and an
-intent-first bundle transition journal. Its latest immutable runtime commit is
-the sole active head. Activation compares the expected old version and commits
-the new runtime, per-epoch allocation/checkpoint references and activation event
-in one transaction while the original preparation fence stays held. Native
-permits resolve that committed epoch and incoming inode; original binding and
-allocation bytes remain historical. Every retained prefix enters destination
-ownership checks, and a new epoch cannot reuse an earlier prefix even for the
-same binding. Generic fence release refuses a nonterminal transition.
-
-First publication binds an affirmative unpublished runtime head and its protected
-allocation record. That head contains owned configuration and resource limits;
-it does not establish an initialized database. The store requires its exact
-version/hash, unpublished state, empty database/publisher identities and matching
-allocation identity/hash. Initialized replacement requires an initialized head.
-Both arms activate the next version of their recorded head. Missing runtime
-history never implies an unpublished source. Launch and lifetime capabilities
-must match the protected state directory, binding, role and current lock inode.
-
-The protected point/publication callers still own exact preparation, the
-immutable one-consumer join, target verification and fresh completion authority.
-Structural transition records and private storage helpers do not provide those
-proofs or admit public publish/live-restore operations. Normal managed start is
-separate from data completion. The rooted movement helper preserves the old
-binding leaf and promotes only the recorded staged leaf with pinned no-follow
-parents, same-device identity, no-replace rename and parent fsync. An uncertain
-rename is inspected; an already moved recorded inode permits sync and adoption
-only, never a second rename or an automatic data rewind.
 
 Deploy/update/rollback preserve incarnation/data/binding and may leave replication running. Removal/live restore require independent app-writer and replica-process/lock quiescence, not `systemctl stop` exit alone. Before freeze, verify a fresh remote restore point covering the recorded marker/TXID. Unknown upload/stop/swap outcomes enter reconciliation. No retry starts a competing writer. Archive retention begins at committed removal, lasts 30 days and is keyed only by archive ID. Recreation never reuses its incarnation or replica prefix. Purge/expiry recheck all live path and destination references immediately before deleting local archived data. They never delete remote backup objects or prefixes; Brine has no provider-delete authority. Local metadata and all recorded remote epochs stay bound to that archive.
 
@@ -1579,7 +1149,7 @@ Rollback planning compares the selected immutable release's declaration with eac
 
 Apply revalidates that comparison under the host lock before effects. Automatic deployment compensation, reconcile and resolve also need fresh schema proof before restoring an old unit or starting its writer, even if the candidate never reached healthy or schema mutation occurred outside deployment. The proof must cover the destination writer and every database it uses. `stateless_compatible` applies only to affirmatively stateless desired and observed data state. `compatibility_verified` requires current schema evidence and the destination release's declaration. It is not a reusable approval for any later schema. Unproven compensation becomes `recovery_required` rather than `rolled_back`.
 
-A down migration is itself a new reviewed migration. Live restore is a different planned operation under D8's operator-owned `allow_live_restore`, default false. Until that operation ships, a separately approved operator runbook governs live restore. The recovery decision records possible lost writes and establishes the restored schema before any app start. Neither an app rollback request nor a schema initialization/migration plan authorizes data restoration.
+A down migration is itself a new reviewed migration. Live restore requires a separately approved operator procedure. The recovery decision records possible lost writes and establishes the restored schema before any app start. Neither an app rollback request nor a schema initialization/migration plan authorizes data restoration.
 
 ### Delivery and acceptance gates
 
@@ -1615,7 +1185,7 @@ binary refusal and never serves as an upgrade shortcut.
 Only registered updatable binary and unit artifacts can change. SSH policy,
 deploy key, requester, inventory key, polkit and the Caddy import remain fixed.
 Operator-owned policy and observation-grant bytes are not update payloads.
-Tool, native-reader, runner-storage and package requirement changes refuse.
+Tool, runner-storage and package requirement changes refuse.
 `--replace-unrecorded-binary SHA256` permits only the exact observed binary
 hash. It does not adopt those bytes as a recorded rollback target. Such a
 transaction must finish forward if verified recorded rollback bytes are absent.
@@ -1767,7 +1337,7 @@ allocation identity, negative writer and settled initialization history, and a
 fresh complete empty-directory census. It needs no invented point or backup
 receipt. If it has an allocated-empty point, removal consumes that point and
 keeps its original fence. Multiple SQLite databases are supported, up to 16.
-Multiple epochs, unknown history, active UDP and enabled CDN attachments refuse
+Multiple epochs, unknown history and active UDP refuse
 before an archive plan is saved. Released UDP history does not block removal.
 Apply a reviewed release without UDP before preparation; removal does not
 withdraw UDP or cancel provider work.
@@ -1866,8 +1436,7 @@ An observed orphan artifact is a conflict, not proof of an uninstalled app.
 Persistent incarnations do not enter this stateless executor. The lifecycle
 service releases its planning lock and delegates SQLite removal to the archive
 engine below. A missing release is not proof of absence. Unsupported or mixed
-engines refuse with `persistent_archive_required`; native apps use
-`brine archive native plan`. No path falls back to deployment after a failed
+engines refuse with `persistent_archive_required`. No path falls back to deployment after a failed
 archive-plan lookup.
 
 Interrupted removal uses a read-only, ownership-bound contiguous-prefix
@@ -2090,7 +1659,6 @@ operation IDs. `--no-wait` returns acceptance only. A terminal receipt binds
 `kind`, `operation_id`, `original_operation_id`, `plan_id`, `archive_id`,
 `maintenance_kind`, `outcome`, `evidence_sha256` and `completed_at`.
 Verification reports `verified`; purge/expiry report `local_deleted`.
-Native retirement keeps its separate `archive native inspect`/`resolve` flow.
 
 Maintenance admits the original prepared root, exact original held fence and current destination/target policy, checks the original replica managers and both source/archive mounts, and ignores a fresh unrelated app-name writer. Initialized verification independently restores the original source into a private isolated workspace. Original exact-version credentials remain usable until renewed; archive renewals select only their exact sealed original scope. Physical/provider acceptance remains required.
 
@@ -2099,574 +1667,6 @@ Retained local deletion never crosses mounts, including same-device bind mounts.
 Reconciliation snapshots the single tree index whose deletion intent was already in flight when it starts. Only that tree may adopt absence as an unknown prior effect. Later trees in the same run require actual deletion; unexplained absence refuses with recovery required, even after this run writes their intents.
 
 Residual same-identity filesystem race: pinned directory handles do not prevent the owner's own same-UID processes from renaming an already opened subdirectory out of the archive on the same filesystem. Purge can continue unlinking that original directory's contents through its pinned handle after the rename. Brine's lifetime locks coordinate managed writers, not arbitrary same-UID filesystem changes; the archive walker is not a sandbox against the enrolled identity. The owner must avoid manual moves or other unmanaged mutations of archived directories during purge. Mount-boundary checks remain enforced, but do not provide continuous pathname containment against this rename race. Additional ancestor observations would themselves race with the next unlink, so this remains an explicit residual rather than a claimed isolation guarantee.
-
-## Managed engine startup primitives
-
-The owned SpacetimeDB store, secret versions, foreground service, launch guard, lifetime lock, and copied-native boot proof are specified in [Managed engine startup](managed-engine-startup.md). These internal primitives do not enable ordinary deployment, first publication, or live restore. Existing SQLite startup and canonical records retain their contract.
-
-Native live restore activation keeps the authenticated download intact. Under
-one retained restore intent, the host verifies the selected immutable point and
-reader disposal. Under the following transition intent, it copies only native
-checkpoint/history members into a separate staged tree and recovers the exact
-historical signing version through the existing immutable material writer. The
-protected target record binds the actual rooted staged inode, original inode,
-allocation, runtime, checkpoint, material readback and owned service readback.
-An existing partial staged tree is preserved and cannot be overwritten.
-
-The restore adapter derives its actual16 journal input from actual20 records;
-requests cannot supply a transition, proof, repository scope or target path.
-Preserve/promote moves use the existing rooted no-replace rename/fsync helpers.
-Recovery adopts a positively observed retained movement rather than repeating
-an unknown movement. Activation atomically settles actual20 progress and the
-new epoch without installing a live-start grant. Completion requires fresh
-original/target layout, owned material/service readback, compatible retained
-code and absence of engines, application writers, ingress and private readers.
-It completes actual16 and actual20 and releases only the original owned fence
-in the same transaction. Existing-transition resolution holds fresh real guards
-and validates the immutable original claim, consumer, fence and current16
-layout; it never reopens an expired stopped-source mutation permit.
-
-The native restore commands below expose these guarded effects through the
-qualified backup runtime and existing operation adapter. Storage/helper tests
-alone are not physical restore acceptance.
-
-
-## Protected workspace consumer observation
-
-Fresh enrollment retains the actual runner UID/GID before installing
-`brine-workspace-observer.service`. The fixed service may establish its private
-listener during enrollment, but every request requires a protected record whose
-phase is exactly `enrolled`, matching kernel peer/message credentials and the
-current protected persistent roots. Listener startup supplies no request grant.
-
-The separate root-owned `/etc/ssh/brine/workspace-observer.toml` accepts only the
-boolean `allow_workspace_observation`, default false. Missing, omitted, false,
-malformed or unprotected permission denies observation. Enrollment installs false
-when absent and preserves a valid existing grant. It changes no deployment
-operator-policy hash. The fixed root:brine service uses the private AF_UNIX
-`unixpacket` socket `/run/brine-workspace-observer/observe.sock`; public dispatch
-cannot start or configure it.
-
-One passed runner-owned `0700` directory descriptor selects only a
-`native-restores/<32 lowercase hex>` workspace, the exact `native-restores`
-parent, or `apps/<32 lowercase hex>/databases/<32 lowercase hex>` under the
-current admitted root. Arbitrary owned subtrees and descendants refuse. The
-normal source caller separately binds its actual protected allocation and
-stopped capability. A fresh nonce and actual device/inode/mount bind the
-`absent`, `busy` or `unknown` result.
-No request selects a path, PID, policy, command or caller-supplied proof. The
-service preserves mount-namespace identity and bounds capabilities to
-`CAP_SYS_PTRACE` and `CAP_DAC_READ_SEARCH` for read-only process metadata.
-The fixed syscall sandbox denies `ptrace`, `process_vm_readv`,
-`process_vm_writev`, `kcmp`, `kill` and `pidfd_send_signal`, plus mount/reboot and
-namespace changes. It has no execution or deletion action.
-Actual installed sandbox and FDSTORE qualification remains pending; source
-review does not establish those physical results.
-
-Backup inspection/resolution cleanup disposes only identified stopped private
-readers, independently proves process-consumer absence, and records an owned
-retirement intent before deleting the held original workspace. Intent binds the
-original operation, canonical descriptor and directory identity. A later missing
-directory can settle an issued retirement; missing without that matching intent
-or a replacement directory remains unknown. The intent itself is not an absence
-proof. Inspection and review join cleanup errors into their returned error, even
-after remote verification. Only actual successful cleanup can support a success
-view or resolver outcome.
-
-## Native backup command execution
-
-The reference-only native backup commands are described in
-[native-backup-commands.md](native-backup-commands.md). Their host controller
-binds the actual requester, current managed binding and protected policy before
-submitting work through the existing detached job engine. Recovery passwords
-are written privately before submission; operation journals contain references
-and hashes only. Native S3 credential delivery uses actual native archive scope
-and does not construct a SQLite replica.
-
-Native backup activation binds the complete current operator-policy hash. A
-policy-only edit of an unchanged managed app can produce a backup revision from
-a fresh connected deployment plan. Activating that revision records the new
-data admission atomically with the backup policy and preserves the runtime,
-allocation, fences, repository and immutable credential provenance. New
-preparations and verified captures use the activated policy hash. Recovery uses
-the selected backup or activation policy, rather than the credential delivery's
-historical hash. Existing prepared points remain bound to their old admission
-and refuse consumption after reactivation. Planning conflicts return typed
-`conflict` errors.
-
-Routine capture holds the binding launch guard while the native writer remains
-running. It copies selected owned history, checks captured prefixes independently,
-and derives the actual sole replica and bounded compressed expansion sizes.
-Current module/control observations and the fixed passive native reader precede
-upload. The selected archive includes exact native-source metadata and encrypted
-signing recovery material. Authenticated remote extraction, complete persisted
-state equality, confirmed lower-bound inclusion and final-pair equality precede
-an immutable historical point. Later loss is unknown.
-
-Backup health uses the newest verified point in the current epoch. Failed or
-recovery-required captures started before that point no longer degrade current
-health. Their original outcomes remain available for inspection. Active captures,
-later failures, a held fence, expired credentials, stale verification and missed
-capture intervals still affect health.
-
-Exact preparation additionally retains its original fence and clean-stop
-observations, withdraws hash-owned ingress under the host lock, and holds the
-native lifetime lock. Its completed source reloads the retained generation and
-exact bundle, not a newly generated checkpoint. The actual initial-owner helper
-supplies unpublished publisher provenance; JWT syntax does not supply it.
-Recorded managed runtimes and plans retain their exact pinned engine identity.
-Decoding validates image, manifest and configuration hash syntax and the closed
-engine version without replacing those pins with the current published profile.
-New allocation and initial material admission require the current selected
-image and platform manifest. Native pulls use the admitted plan image; module
-extraction and staged publication inspect the recorded index, platform manifest
-and configuration ID together. Missing identity proof refuses the operation.
-Existing allocations have no implicit engine update.
-
-Initial unpublished preparation adopts only the exact original allocation fence, proven
-by the successful managed preparation, immutable plan and allocation, and
-completed initial material delivery matching the protected runtime. The new
-preparation operation owns its effects; the original allocation operation still
-owns the fence. Every stopped-source, completed-point, publication and resolver
-read keeps those identities separate. Deriving ownership from protected records
-preserves existing canonical journal bytes. Missing material, foreign or replaced
-fences, and unresolved preparation claims refuse a new action. A terminal failed
-operation without a preparation claim remains failed and supplies no success
-evidence. Initialized preparation still acquires its own new fence.
-
-After terminal source preservation releases a consumed unpublished fence, a
-distinct normal preparation may acquire a new operation-owned fence. Under the
-existing binding guard and one write transaction, admission validates every
-current-epoch consumed publication's preserved cursor/proof, immutable original
-failure and exact succeeded resolver receipt. The current unpublished runtime
-head and stopped desired state must remain bound to that preserved source. The
-released fence stays released. Only the new owning operation may reuse its held
-fence; unfinished or foreign consumers refuse. Initialized preparation is
-unchanged.
-
-Historical restore-test reads the exact retained point and verifies in private
-isolation without starting or replacing live data.
-
-Native backup activation records repository creation before invocation and
-requires opaque authenticated configuration readback. A pending activation
-blocks another creation attempt for the binding. Fixed unit and timer ownership
-and actual loaded timer properties precede active policy. Transport deadlines
-stay within both the caller budget and admitted material expiry. Enrollment
-installs the independently published main native-reader0.0.5 platform pin;
-reader execution pulls its fixed digest only after affirmative local absence.
-A failed initialized preparation with no engine stop intent can be reviewed and
-released after its exact ingress withdrawal and component state are proved.
-Before a frontend stop intent exists, inspection can bind the owned frontend as
-running or stopped. An issued frontend stop still requires its completed proof.
-Inspection binds the current owned engine as running or stopped. Resolution
-releases only the original fence and records the withdrawn route and component
-intent, preserving the failed operation and creating no backup point. Ordinary
-`brine start` resumes the app. An issued unknown stop cannot use this path.
-For a published epoch, capture reads current Wasm from the retained publication
-review; the native bootstrap cache can still contain only the initial module.
-Stopped unpublished preparation can be inspected before any upload exists.
-Its original identity binds the immutable preparation intent, first stop proofs,
-and failed outcome. A `stopped_unpublished` observation requires the exact
-original allocation, config, material, held fence and closed routes/units, plus
-a complete empty staging parent with no process, mount or descriptor consumers.
-Retained initial-stage journals must be disposed. Journal absence alone supplies
-no authority. A fresh stopped observation also binds each previous failed
-resolver's exact immutable operation, failure outcome and claimed review under
-the same producer, requester and app. Active, foreign or unsettled claims refuse.
-Only the currently checked opaque claimant excludes itself, keeping the reviewed
-hash stable after task claim. Previous failures and claims remain historical;
-a new independently reviewed resolver cannot rewrite or replay them.
-Private launch refusal records a closed command outcome as
-`container_start_failed`, `container_start_unknown` or `container_start_output`.
-An uncertain launch stays uncertain. Cleanup preserves the primary failure;
-`helper_disposal` describes cleanup failure only when no earlier failure exists.
-These codes contain no subprocess output and grant no replay or cleanup authority.
-A reviewed resolver continues that original point and preparation
-operation through newly journaled private staging and capture; it never creates
-another preparation, repeats a recorded upload, or rewrites the failed outcome.
-Actual remote verification and original producer completion still precede an
-adopted resolver receipt. Unknown helper or stage ownership refuses continuation.
-
-Unknown effects preserve their intents and partial files. Reference-only
-`native_backup_inspect`, `native_backup_review` and `native_backup_resolve` use
-fixed readback and an independent resolver task. Schema22 retains original upload
-source/workspace descriptors, fresh expiring reviews and resolver completion rows.
-Original outcomes remain immutable. Effective success requires the actual
-successful resolver outcome, exact original scope and real producer completion;
-a completion row or well-formed receipt alone is insufficient. Cleanup follows
-durable producer/resolution proof and precedes the success reply. Planned data
-mutations exclude unfinished uploads without asserting quiescence or stopping
-ordinary writers. Partial or unprovable effects refuse and retain their resources.
-Physical phase acceptance remains pending.
-
-## Native material delivery
-
-`native_material_set` is a synchronous, mutating, private-stdin operation with
-closed app/preparation-plan/idempotency selectors and four fixed roles. It is
-not a detached task and cannot queue plaintext. Schema 23 retains immutable
-metadata-only material reservations and terminal receipts through the existing
-operation/event journal. Host failures retain their candidate files and versions
-for inspection, never overwrite or resume an unknown write. `native_material_status`
-is read-only and bound to the server-established requester.
-
-The first delivery requires the genuine never-started managed allocation under
-its positively existing original fence. It commits only configured-unpublished
-runtime expectations: native database/publisher identities stay empty and names
-remain empty. Signed JWT claims and desired module metadata grant no native
-initialized authority. Later deliveries remain unreferenced by the active head;
-material activation is a separate reviewed operation. See
-[native material commands](native-material-commands.md) for the packet and flow.
-
-### Passive discovery after unknown first publication
-
-The pinned passive reader request has a required closed `identity` operation.
-`known` requires the protected database and publisher identities and keeps the
-existing exact identity/program/history constraints. `discover` requires the
-protected publisher identity and forbids any supplied database identity.
-Discovery reconstructs one selected replica with complete bounded fail-fast
-native replay, reads exactly one persisted `st_module` row, and verifies its
-owner. The observed database identity must also match the actual selected
-snapshot identity when present. The strict full-state observation then verifies
-that actual identity, owner, current program bytes and hash, complete history and
-tables. Neither operation starts a module, reducer, hook or scheduler.
-
-The host must already own and contain a quiescent app-specific private history
-copy. It verifies the exact pinned reader, unchanged copy and reader disposal.
-Discovery does not establish a logical database name or release a publication
-fence. Missing, partial, ambiguous, multi-module or corrupt history leaves the
-original publication unknown. Current request producers change together with
-the reader; there is no old-request fallback.
-### Native live restore execution
-
-`restore native-live plan APP` selects one immutable verified remote point, one
-fresh exact prepared current point and one compatible retained recovery release.
-The default-false live restore policy applies to both plan and execution. Apply
-submits `native_live_restore` through the existing detached task runner. Requests
-contain references only. The host reopens the completed original stop under actual
-launch and lifetime locks, copies and checks its retained checkpoint, records one
-download intent and verifies the authenticated extraction with the pinned passive
-reader. Any uncertain download retains its stage and fence and cannot be retried.
-
-Target preparation preserves the download, exact signing versions and original
-owner. The shared incoming repository lease records one initialization attempt,
-then authenticated config readback. Rooted no-replace moves journal preservation
-and promotion before epoch activation. Fresh loaded-route absence, service jobs,
-container/process absence, owned units, secret files and installed compatible code
-are checked before activation and completion. Completion retains the original
-whole tree, releases its original fence and leaves the new epoch stopped. The
-restore retains an immutable code intent naming both the original current release
-and the reviewed recovery release. With the original fence and both host guards
-held, it verifies the recovery image and retained secret versions, then uses the
-existing Quadlet staging and replacement to install the reviewed frontend while
-preserving its predecessor. Engine-only recovery removes and retains the prior
-frontend. No service starts or route publication occur. Epoch activation selects
-the reviewed release head in the same transaction. An interrupted replacement
-can settle only an observed original or reviewed artifact under that same intent.
-
-`inspect` reads retained progress. `review-resolution` binds a fresh immutable
-review to the original operation, journal head, transition input and actual layout,
-material and code observations. Before a transition input exists, it derives the
-same input from the protected target and requires the original current epoch,
-held fence and untouched original/staged layout. Its fresh resolver authority
-can finish the retained incoming repository and admit that transition without
-reopening the expired stopped-source permit. Repository initialization runs only
-when no creation was admitted; uncertain creation permits config readback only,
-and a completed initialization is reused. `resolve` uses its own task operation and guards,
-keeps the original recovery-required outcome unchanged and completes known moves
-through observed layout and fsync adoption. It never repeats extraction or
-an admitted repository creation. Missing target preparation, uncertain extraction or an
-unexplained layout refuses resolution and retains the fence for manual inspection.
-
-### Native archive retirement
-
-`archive native plan APP` reads an existing exact prepared point protecting the
-current initialized or positively unpublished native engine, every retained backup epoch and every terminal
-engine transition. Nonterminal transitions and unresolved incoming repositories
-refuse planning. A publication resolved with `source_preserved` and no admitted
-transition may retain an incoming reservation without an epoch. Planning joins
-its successful resolution and preservation proof, retains its reserved remote
-prefix and includes any private target tree in the archive. Incoming repository
-authority permits initialization and config readback, never snapshot upload.
-An abandoned publication that never created a target directory needs no move.
-Retirement releases its managed port reservations while retaining the original
-preparation records. A fresh incarnation may reserve those ports again.
-The plan binds complete local transition-tree identities and
-retention evidence. `apply` submits `native_retire` through the existing task
-runner and uses the existing ordered archive service.
-
-Native retirement consumes the original prepared point once and keeps its original
-fence owner. A protected native archive verification row joins the actual stopped
-preparation, current head, authenticated extraction, passive replay, confirmed
-marker, signing/recovery bundle and known reader disposal. Coverage JSON alone
-cannot authorize retirement. The owned engine service is retained locally before
-retirement; recovery secrets and remote repositories are preserved.
-Cleanup intent also covers the hash-owned backup timer and service. Stop the timer
-before the service, remove its enablement and unit files, and sync their parents.
-Runtime retirement requires both units absent with no processes or jobs. Recovery
-inspects partial removal before completing it. Reapplying a retired plan reconciles
-only its binding's backup units and preserves the original retirement receipt.
-
-After the application tree moves, each complete terminal transition directory
-moves into the archive's `native-transitions` directory through a separate durable
-intent, rooted no-replace rename and parent fsync. Retained pending moves can only
-be adopted from positively observed destination identities. A pending source-side
-move is not blindly retried. Final retirement requires every transition move and
-sets the original thirty-day deadline only after all moves complete. SQLite
-archive records retain their original canonical encoding.
-
-`resolve OPERATION_ID` uses a separate `native_retire_resolve` task and preserves
-the original recovery-required outcome. With the original manifest and real host
-guards, it checks current unit ownership, loaded frontend jobs/processes, private
-reader absence and original source bytes. A new authenticated read and passive
-replay verifies the original bundle. Known completed unit/tree moves are synced
-and adopted; uncertain preparation without a manifest remains fenced.
-
-Archived repository reads have a separate capability joining the immutable
-manifest, canonical point dependency, original consumer/fence and exact retained
-bundle. Retired maintenance does not require an active incarnation or reuse an
-expired preparation permission. Eligible archived credentials and the original
-recovery version bound every read. The transport deadline ends before the
-credential authority. Retention receipts come only from authenticated extraction
-and, for initialized data, fixed passive replay with known reader disposal.
-Store receipt writes and reads independently join their protected replay row.
-
-Positively unpublished retirement retains the actual owner/config/metadata and
-signing-recovery source under authenticated extraction. It requires absent
-frontend artifacts, processes and loaded routes. It neither creates a database
-nor substitutes initialized schema, marker or offset evidence.
-
-No physical native retirement, successful R2 restore, post-archive recovery or
-purge acceptance is claimed by command, structural and local filesystem tests.
-
-Early archive purge requires the separate `allow_archive_purge=true` operator
-policy grant. Omission and explicit false preserve the previous canonical policy
-bytes and deny purge. Live restore does not grant purge. Plan and execution both
-recheck the grant; revocation prevents new deletion effects. Expiry remains bound
-to the original thirty-day deadline. Written/native early purge also requires a
-fresh protected retention proof, whose canonical hash is retained in the original
-deletion intent. Recovery preserves that intent and proof and checks the current
-grant, policy and retention before each further destructive step. Neither purpose
-deletes remote objects.
-
-The enrolled Brine runner uses the root-owned canonical
-`/etc/brine/runner-storage.conf`, selecting overlay with the fixed
-`/usr/bin/fuse-overlayfs` mount program. `CONTAINERS_STORAGE_CONF` may name only
-that source constant. Actual NSS runner identity, not a supplied session UID,
-selects the profile. Runtime admission verifies protected canonical bytes,
-helper provenance and device access, the qualified helper version, and actual
-Podman dynamic UID mapping. Native, application and replication service
-launches share this profile without exposing it as application configuration.
-Enrollment previews and journals the required FUSE package and protected file;
-undo preserves its existing unknown-data and ownership refusal rules. A native
-store cannot safely revert after FUSE layers are written. No startup, capture,
-maintenance or general subprocess deadline changes with this dependency.
-
-Owned native process binding uses the fixed no-input contained
-`engine-mount-profile` helper to verify namespace-local mount identities when
-the runner's namespace cannot traverse a FUSE root. This internal helper is not
-a dispatcher operation and accepts no image, path, command, role or input.
-PIDfd lifetime, start ticks, process command and executable, cgroup, exact
-container identity and policy remain mandatory. A bounded strict frame binds
-PID 1 and its namespace identities to fixed member metadata. Held host
-descriptors, authoritative kernel UID and GID maps, and kernel overflow IDs
-establish the exact corresponding namespace view. Regular-file identity and
-size remain stable; directory size and link count can change with live writes.
-The final inspection rechecks process and descriptor lifetime before any
-credential input. A live engine carries the same pinned read-only `/brine`
-helper mount as private verification containers. Unknown or mismatched evidence
-refuses binding without retry, root namespace entry or weakened guards.
-
-A private module-stage refusal frame remains a refusal when `podman attach`
-exits successfully but the contained helper exits unsuccessfully. The controller
-recognizes only the existing strict value-free diagnostic enum before cleanup
-and preserves it as the primary failure. Malformed output grants no observation
-or owner proof and cannot replace the original typed execution error.
-
-The directly spawned native child can still be changing its executable or
-arguments when process creation returns. The guest retains its PIDfd, start
-ticks and cgroup while waiting for the exact pinned command. Binding and
-listener readiness consume one configured startup deadline. The child keeps
-the enclosing lifetime context, so ending readiness does not kill it. Before
-any publisher or module API call, the guest rechecks the original process,
-parent, namespace and data/key identities and final process lifetime. An exited
-child, changed identity or expired deadline cannot supply native evidence.
-The live engine's initial handoff uses the same command wait while retaining
-its first owned container and process identity. It holds the host descriptors
-and namespaces throughout, checks every other binding predicate before the
-wait, and repeats full binding after the command matches. Routine live
-observation and stop still require an immediate exact command match.
-An earlier binding or observation refusal remains the primary phase if stopping
-the child also fails.
-
-An unpublished preparation can retain a verified initial publisher owner before
-its upload intent exists. Inspection verifies that immutable owner against the
-original stopped preparation, current runtime and material, unchanged source
-seal, exact recorded generation and reconstructed sealed source hash. The review
-binds the owner receipt. This phase requires no upload descriptor, upload intent,
-prepared point or capture input, and all earlier stages and consumers must be
-settled. Resolution reuses that owner and generation without another publisher
-helper, owner write or preparation operation. It tracks the new copy workspace
-and preserves it once an upload is issued. Inspection never retires a workspace
-that is the retained original upload; its later authenticated retirement also
-settles the workspace journal.
-
-Absent module payloads and native evidence for an unpublished point are empty
-SQLite blobs, not NULL. Their hashes remain the hashes of empty bytes. Required
-source, manifest and transport records and all initialized validation remain
-unchanged.
-
-Publication review derives completed preparation authority from the validated
-prepared point. A succeeded resolution receipt can prove that point while its
-original producer remains `recovery_required`. Review does not require or
-rewrite that original outcome. The point reader still joins the exact resolver
-receipt, completion journal, point hash, binding and epoch. Missing or changed
-resolution proof refuses review; the existing expiry, fence, requester, app
-and declaration checks still apply.
-
-Reopening a validated prepared point acquires its recorded fence owner. For an
-unpublished allocation, that owner is the original allocation operation and
-can differ from the later preparation producer. The guard verifies the exact
-binding, fence and held owner. It does not substitute the producer or another
-owner when they differ.
-
-State-root source copies and publication reader views create their fixed private
-`staging` parent through the protected directory writer before use. Existing
-owner, mode, symlink and filesystem checks remain required. Each consumer keeps
-the held parent identity. After disposing its own copy or view, it removes a
-parent it created only when that same directory is empty. Pre-existing parents
-and replacement directories are preserved; unknown consumer cleanup cannot
-retire the parent.
-
-When the CLI has validated an accepted asynchronous task and waiting later
-fails, its error envelope keeps `data.status="accepted"` and the original
-`data.operation_id`. `ok` remains false, and the original error code and exit
-status remain unchanged. Human diagnostics also include that operation ID.
-Acceptance is only a locator for status and recovery; the CLI never resubmits
-work, emits remote diagnostics or trusts an operation ID from a crossed poll
-response.
-
-Publication effect `unknown` events may carry `failure` with only a closed
-`action` and fixed `code`. Codes identify contained guest or controller result,
-disposal and source-check boundaries. They carry no subprocess text, credential
-or module content and grant no publication or recovery authority. The primary
-failure remains selected through cleanup. Events without failure metadata keep
-their canonical bytes.
-
-Native recovery inventory excludes only pinned-layout, runner-owned mode-0600,
-single-link `<20-digit-offset>.stdb.ofs` files in the sole replica's `clog`
-directory when the same offset has a supported nonempty `.stdb.log`. A stopped
-full-source seal still includes the offset index. An online copy omits these
-same qualified indexes because the engine updates their fixed-size contents
-in place. The online census still requires exact index metadata, including
-ownership, file identity, mount, mode, link count and size. Captured checkpoint
-and native history prefixes remain hashed through held and fresh descriptors.
-The index is an optional upstream seek optimization, not selected recovery
-data. Orphan, malformed, unknown or unsafe entries retain the existing refusal
-behavior; log-tail and snapshot selection limits are unchanged.
-
-Native evidence binds the exact limits issued to its reader. Live output must
-match that request. Revalidation of opaque evidence keeps those same limits;
-protected retained records declare globally bounded limits and still undergo
-strict schema, usage and canonical identity checks. Global maxima are caps, not
-a substitute request. Parsing retained bytes grants no source, owner, capture,
-publication or recovery authority; the existing protected hashes and scope joins
-remain required.
-
-Initial module publication records `unit_absent` in its protected target proof.
-The source is an unpublished allocation, and ordinary deployment installs the
-managed engine service after publication initializes it. Publication observes
-actual service-file absence and the unchanged canonical future unit hash. It
-refuses any installed file, including a matching file, and unsafe or unknown
-paths. Initialized publication still requires the exact installed service.
-Activation, completion and transition recovery require the same unit observation
-as the retained target proof. Existing process, job, container, reader, ingress,
-fence and tree checks remain required; unit absence grants no start authority.
-
-Control schema 28 admits the two protected final publication proof kinds,
-`transition_target` and `transition_completion`, alongside retained proof kinds.
-The normal store opener upgrades schema 27 atomically, preserving every proof
-key, kind, hash and canonical byte. Read-only openers refuse a schema that needs
-migration. The typed proof-kind catalog supplies the current SQL constraint;
-unknown kinds, foreign claims, duplicate proof keys, invalid hash lengths,
-oversized records, updates and deletes remain refused.
-
-Incoming publication and live-restore transitions compare the initialized
-repository destination through `nativeArchiveLocation`, the same constructor
-used by repository initialization. The archive prefix retains its ownership
-trailing slash; the transport location omits that delimiter before hashing.
-Binding, incoming epoch, exact destination and original creation grant still
-must match. A different prefix, bucket, endpoint, region or path mode refuses
-transition admission.
-
-Current-module extraction for online capture and initialized exact preparation
-binds the current committed engine permit under its held preparation guard.
-It verifies the exact current Wasm and native program identities before staging,
-then inspects the pinned runtime image and checks the extracted current schema.
-The inherited backup policy keeps its original deployment-plan identity and
-cannot select the current extraction epoch. Candidate publication extraction
-continues to require its reviewed deployment plan; current-source extraction
-grants no candidate publication or writer start authority.
-
-Confirmed recovery-pair observation uses one private authenticated v1JSON
-`SubscribeMulti` initial snapshot with `confirmed=true`. The pinned engine
-computes all three independent table queries under one read transaction and
-waits for that transaction offset to become durable before delivery. Separate
-SQL reads cannot supply this snapshot while scheduled writers advance.
-
-The observer requires the exact protocol, identity frame, request/query ID,
-complete named row shape from the admitted registered base/default-column
-layout, table IDs/names, row counts and fixed schema marker. Pinned empty-table
-omission means empty rows; a missing populated side still refuses as an orphan.
-No retry, join, intersection or truncation repairs inconsistent data. New
-observations record `confirmed_subscription_lower_bound`; retained historical
-SQL records keep their original basis and canonical bytes.
-
-Stored native source seals use `brine-engine-transition-tree-v1`. Directory
-sizes are excluded because a same-inode rename can change them. The digest
-retains member names, file contents and sizes, device, inode, mount, ownership,
-mode, and link count. Internal copy verification keeps its strict generic tree
-hash.
-
-Verification of an existing immutable source record accepts its recorded
-generic tree digest or transition digest only when that digest matches the
-observed tree. Publication recovery carries the verified point digest into
-its preservation observation. Resuming an initial owner carries the owner's
-recorded digest through upload and point completion. Neither path rewrites
-the original record.
-
-Native capture failures after upload carry a fixed closed code for remote
-verification, source recheck, live engine recheck, module recheck or verified
-point commit. Post-verification checks run in that order and stop at the first
-refusal. Codes contain no subprocess output, row, credential, path or identifier;
-underlying errors remain wrapped for internal cause/cancellation handling.
-Unknown upload results and retained workspaces keep their existing recovery
-requirements. Original backup resolution uses the same verification and commit
-codes while adopting retained evidence without another upload.
-
-### Abandon an unused native preparation
-
-`brine backup abandon POINT_ID --target NAME` submits a point-scoped
-`native_prepare_abandon` task. The personal requester must own the original
-successful initialized preparation. The command accepts a fresh or expired
-unused point. It never extends its expiry or supplies new mutation coverage.
-
-The task verifies the original preparation journal and receipt, protected
-checkpoint, unchanged owned source, current compatible release, stopped units,
-closed routes, and current policy under the host, binding, and lifetime locks.
-A consumed point, unresolved effect, changed source, foreign owner, or stale
-current scope refuses.
-
-Completion atomically records a stopped desired revision, releases only the
-original fence, and records the immutable task receipt and success state.
-Engine, frontend, and ingress remain stopped. The original point, journal,
-expiry, data, and remote backups remain unchanged. Ordinary lifecycle start
-and a distinct fresh preparation are separate subsequent operations.
-
-After a lost acknowledgement, the runner verifies the stored receipt against
-the retained original point, released fence, release, routes, and stopped
-revision. A later legitimate lifecycle revision does not invalidate that
-historical receipt. Failed or unknown attempts retain their recorded outcome
-and cannot infer success from an unjoined receipt.
 
 ## Read-only target readiness
 
@@ -2733,7 +1733,7 @@ Backup facts use the existing read-only status readers. SQLite facts reuse the
 connected status composition, snapshot reader, service probe, remote listing and
 dry-run watermark probe. Coverage is checked per exact database and replica
 binding against every prepared database, not by app name. If the existing read
-ports cannot enumerate a complete engine set, including native engine ownership,
+ports cannot enumerate the complete SQLite database set,
 the backup set remains unknown rather than asserting complete coverage. Local position and possible loss
 remain unknown; a remote watermark does not prove durability. Active data
 preparation not represented by a committed release remains unknown rather than

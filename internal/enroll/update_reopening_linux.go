@@ -194,7 +194,7 @@ func (h *host) retireUpdateActivation(ctx context.Context, a *updateActivation, 
 	if abort {
 		suffix = "abort"
 	}
-	for label, e := range map[string]*updateEffect{"daemon-reload": &a.Reload, "settle-enable": &a.Enable, "observer": &a.Observer, "observer-remove": &a.ObserverRemoval, "user-reload": &a.UserReload} {
+	for label, e := range map[string]*updateEffect{"daemon-reload": &a.Reload, "settle-enable": &a.Enable, "user-reload": &a.UserReload} {
 		if !e.Intent || !e.Done {
 			continue
 		}

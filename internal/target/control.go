@@ -3,11 +3,10 @@ package target
 // ControlInventory is a coherent read of durable ownership, not a runtime
 // snapshot. An omitted app has no release history, UDP claims or unfinished removal.
 type ControlInventory struct {
-	UDPReservations     []ControlUDPReservation
-	Generation          uint64
-	Target              *Identity
-	Apps                []ControlApp
-	ManagedReservations []ManagedPortReservation
+	UDPReservations []ControlUDPReservation
+	Generation      uint64
+	Target          *Identity
+	Apps            []ControlApp
 }
 
 // Absent requires a retirement receipt when release history exists. Unknown

@@ -38,14 +38,13 @@ type Facts struct {
 	OwnedRunner             bool                                     `json:"owned_runner"`
 }
 type Plan struct {
-	Litestream      ToolAsset       `json:"litestream"`
-	Restic          ResticToolAsset `json:"restic"`
-	Changes         []string        `json:"changes"`
-	MissingPackages []string        `json:"missing_packages"`
+	Litestream      ToolAsset `json:"litestream"`
+	Changes         []string  `json:"changes"`
+	MissingPackages []string  `json:"missing_packages"`
 }
 
 // Debian's 2.6 line remains the SQLite baseline. Installed 2.10.2 is also
-// qualified for enrollment; managed native plans separately require 2.10.2.
+// qualified for enrollment.
 const enrollmentCaddyRuntimePattern = `^v?(?:2\.6(?:\.|$)|2\.10\.2(?:\s|$))`
 
 func MakePlan(f Facts) (Plan, error) {
@@ -124,11 +123,7 @@ func MakePlan(f Facts) (Plan, error) {
 	if err != nil {
 		return fail()
 	}
-	resticAsset, err := ResticAsset(s.Arch)
-	if err != nil {
-		return fail()
-	}
-	p := Plan{Litestream: asset, Restic: resticAsset, Changes: []string{
+	p := Plan{Litestream: asset, Changes: []string{
 		"Install missing Debian podman, passt, caddy, uidmap, fuse-overlayfs, dbus-user-session and polkitd packages and their declared dependencies; never upgrade or remove existing packages during enrollment.",
 		"Polkit's package creates its protected rules directory and provides the system D-Bus activated authorization daemon used for the runner's Caddy reload grant.",
 		"Before any package installation, mask Caddy so its package default site cannot start; its post-install normally enables and starts caddy.service.",
@@ -139,7 +134,6 @@ func MakePlan(f Facts) (Plan, error) {
 		"Keep the home top level free of startup files and writable symlinks; require effective global SSH PermitUserEnvironment=no for loopback and remote connections require locale/display-only AcceptEnv and locale-only SetEnv across every included branch, and refuse per-user PAM environment files. Verify startup-file bypasses after enrollment.",
 		"Install the root-owned canonical /etc/brine/runner-storage.conf selecting overlay with /usr/bin/fuse-overlayfs for the Brine runner only, before rootless runtime queries. Refuse configuration drift; FUSE layers make a later native-overlay rollback unsafe.",
 		"Enable lingering for the Brine runner and install the binary at /usr/local/bin/brine, with root-owned parents and mode 0755.",
-		"Install a private root-owned workspace consumer observer with only read-only process inspection. It accepts one runner-owned 0700 directory descriptor under current allowed persistent roots. The separate root-owned allow_workspace_observation grant defaults false and is required for every request; no command, signal, deletion, root SSH or path/PID request authority.",
 		"Create root-owned /etc/ssh/brine and authorized_keys directories (0755), install the root-owned deploy key at /etc/ssh/brine/authorized_keys/brine (0644), and the inventory identity at /etc/ssh/brine/inventory-key (0644).",
 		"Install and journal /etc/ssh/sshd_config.d/00-brine-brine.conf (root-owned 0644), forcing the dispatcher for every runner login and runner-only key sources and disabling PTY, tunnels and forwarding. Validate the staged complete SSH configuration and reload ssh.service; restore verified original state and reload on known failure, and require explicit undo after an unknown reload outcome.",
 		"Install a root-owned /etc/ssh/brine/operator-policy.toml (0644) with no allowed registries, domains or secrets, 512 MiB and 128 PID ceilings, app ports 20000-20999 and Caddy HTTPS port 443. The operator must explicitly edit this deny-all policy before planning a deployment.",
@@ -153,7 +147,6 @@ func MakePlan(f Facts) (Plan, error) {
 		"Make no firewall, DNS, Tailscale, other-user, app-data or root-helper changes; unwired lifecycle capabilities remain refused.",
 	}}
 	p.Changes = append(p.Changes, fmt.Sprintf("Install root-owned 0755 Litestream %s for linux/%s from %s (SHA-256 %s) at %s. Create protected /opt/brine/litestream version directories, stage and verify version before installation; journal file/directory ownership for undo. No app or replica restart.", asset.Version, asset.Architecture, asset.URL, asset.SHA256, asset.Path))
-	p.Changes = append(p.Changes, fmt.Sprintf("Install root-owned 0755 restic %s for linux/%s from %s. Verify archive SHA-256 %s and executable SHA-256 %s, stage and verify the exact version before installation at %s. Journal dedicated restic directories and files for undo; preserve shared /opt/brine. No repository, app or engine changes.", resticAsset.Archive.Version, resticAsset.Archive.Architecture, resticAsset.Archive.URL, resticAsset.Archive.SHA256, resticAsset.BinarySHA256, resticAsset.Archive.Path))
 	for _, name := range requiredPackages {
 		if f.Packages[name] == "" {
 			p.MissingPackages = append(p.MissingPackages, name)

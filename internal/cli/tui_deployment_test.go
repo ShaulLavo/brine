@@ -157,7 +157,7 @@ func testDeploymentEntryFlags(t *testing.T) {
 }
 
 func testDeploymentPreflight(t *testing.T) {
-	for _, kind := range []string{"database", "managed", "udp", "missing", "malformed", "oversized", "directory"} {
+	for _, kind := range []string{"database", "udp", "missing", "malformed", "oversized", "directory"} {
 		t.Run(kind, func(t *testing.T) { checkDeploymentPreflight(t, kind) })
 	}
 }
@@ -168,14 +168,6 @@ func checkDeploymentPreflight(t *testing.T, kind string) {
 	switch kind {
 	case "database":
 		path = deploymentSource(t, "\n[runtime]\nuid=10001\ngid=10001\n[[databases]]\nname=\"main\"\npersistent_root=\"/srv/brine-data\"\nmount_path=\"/data\"\nfilename=\"app.db\"\nbackup_destination=\"primary\"\nschema=\"missing.sql\"\n")
-	case "managed":
-		raw, err := os.ReadFile("../spec/testdata/managed.toml")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, raw, 0600); err != nil { // #nosec G703 -- Synthetic fixture bytes in a test-owned local file.
-			t.Fatal(err)
-		}
 	case "udp":
 		path = deploymentSource(t, "\n[udp]\ncontainer_port=3001\nexposure=\"public\"\n")
 	case "missing":
@@ -208,7 +200,7 @@ func checkDeploymentPreflight(t *testing.T, kind string) {
 	if err := Execute(deps, []string{"tui", "--spec", path, "--target", "fixture"}); err != nil {
 		t.Fatal(err)
 	}
-	if kind == "database" || kind == "managed" || kind == "udp" {
+	if kind == "database" || kind == "udp" {
 		_, err := readTUIDeploymentInput(t.Context(), path)
 		if result.Classify(err).Code() != result.InvalidUsage || errors.Unwrap(err) != nil {
 			t.Fatalf("scope refusal came from artifact access instead of the syntactic boundary: %v", err)

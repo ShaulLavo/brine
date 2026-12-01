@@ -80,3 +80,15 @@ func retainedUDPInventory(ctx context.Context, tx *sql.Tx, app *target.ControlAp
 	app.RetiredUDP = &observation
 	return nil
 }
+
+func validAppName(app string) bool {
+	if len(app) == 0 || len(app) > 63 || app[0] < 'a' || app[0] > 'z' {
+		return false
+	}
+	for _, character := range app {
+		if character != '-' && (character < 'a' || character > 'z') && (character < '0' || character > '9') {
+			return false
+		}
+	}
+	return app[len(app)-1] != '-'
+}

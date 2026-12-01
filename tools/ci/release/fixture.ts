@@ -24,7 +24,7 @@ export function releaseFixture() {
   for (const name of ["build-release.ts", "release.ts"]) cpSync(join(repo, "scripts", name), join(checkout, "scripts", name));
   cpSync(join(repo, "tools/ci/release/api.fixture.ts"), join(checkout, "scripts/api-fixture.ts"));
   writeFileSync(join(checkout, "internal/cli/root.go"), 'const Version = "0.1.74"\n');
-  writeFileSync(join(checkout, "mise.toml"), '[tools]\ngo = "1.27.3"\n');
+  writeFileSync(join(checkout, "mise.toml"), '[tools]\ngo = "1.27.4"\n');
   git(checkout, "init", "-q");
   git(checkout, "add", ".");
   git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture");

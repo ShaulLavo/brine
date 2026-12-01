@@ -10,7 +10,7 @@ runs:
     - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
         # Keep this in sync with mise.toml; go.mod declares the minimum supported Go.
-        go-version: "1.27.3"
+        go-version: "1.27.4"
         cache: false
     - id: paths
       shell: bash
@@ -28,7 +28,7 @@ runs:
           ${{ steps.paths.outputs.tools }}
           ${{ steps.paths.outputs.analyzers }}
         # Each role saves its own work, not the first job to finish's partial cache.
-        key: go-ci-v1-${{ runner.os }}-${{ runner.arch }}-1.27.3-${{ inputs.role }}-${{ hashFiles('**/go.mod', '**/go.sum', 'scripts/check.sh', '.golangci*.yml', '.github/actions/go-ci/action.yml') }}-${{ github.sha }}
+        key: go-ci-v1-${{ runner.os }}-${{ runner.arch }}-1.27.4-${{ inputs.role }}-${{ hashFiles('**/go.mod', '**/go.sum', 'scripts/check.sh', '.golangci*.yml', '.github/actions/go-ci/action.yml') }}-${{ github.sha }}
         restore-keys: |
-          go-ci-v1-${{ runner.os }}-${{ runner.arch }}-1.27.3-${{ inputs.role }}-${{ hashFiles('**/go.mod', '**/go.sum', 'scripts/check.sh', '.golangci*.yml', '.github/actions/go-ci/action.yml') }}-
-          go-ci-v1-${{ runner.os }}-${{ runner.arch }}-1.27.3-${{ inputs.role }}-
+          go-ci-v1-${{ runner.os }}-${{ runner.arch }}-1.27.4-${{ inputs.role }}-${{ hashFiles('**/go.mod', '**/go.sum', 'scripts/check.sh', '.golangci*.yml', '.github/actions/go-ci/action.yml') }}-
+          go-ci-v1-${{ runner.os }}-${{ runner.arch }}-1.27.4-${{ inputs.role }}-

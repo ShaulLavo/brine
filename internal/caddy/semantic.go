@@ -30,9 +30,6 @@ func boundSites(state State, files map[string][]byte) (map[string]Site, error) {
 }
 
 func expectedRoute(site Site) map[string]any {
-	if site.managed != nil {
-		return expectedManagedRoute(site)
-	}
 	return expectedPlainRoute(site)
 }
 
@@ -78,9 +75,6 @@ type adaptedRoute struct {
 // This checks the pinned adapter's complete host routes, including handlers and
 // upstreams, rather than merely finding host names somewhere in a JSON tree.
 func checkAdapted(data []byte, next, previous map[string]Site) error {
-	if err := verifyManagedSitesLogging(data, next); err != nil {
-		return err
-	}
 	refused := errors.New("caddy: adapted routes differ from expected Brine sites")
 	if len(data) == 0 || len(data) > maxSetBytes || (len(bytes.TrimSpace(data)) == 0 || bytes.TrimSpace(data)[0] != '{') {
 		return refused
@@ -217,4 +211,35 @@ func checkAdapted(data []byte, next, previous map[string]Site) error {
 		return refused
 	}
 	return nil
+}
+
+func canonicalRouteGroups(route map[string]any) {
+	groups := map[string]string{}
+	canonicalGroupValue(route, groups)
+}
+
+func canonicalGroupValue(value any, groups map[string]string) {
+	switch node := value.(type) {
+	case map[string]any:
+		if name, ok := node["group"].(string); ok {
+			node["group"] = canonicalGroupName(name, groups)
+		}
+		// Route children are arrays. Visit known children in execution order.
+		for _, key := range []string{"handle", "routes"} {
+			canonicalGroupValue(node[key], groups)
+		}
+	case []any:
+		for _, child := range node {
+			canonicalGroupValue(child, groups)
+		}
+	}
+}
+
+func canonicalGroupName(name string, groups map[string]string) string {
+	if canonical, ok := groups[name]; ok {
+		return canonical
+	}
+	canonical := fmt.Sprintf("group%d", len(groups)+1)
+	groups[name] = canonical
+	return canonical
 }

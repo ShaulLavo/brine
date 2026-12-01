@@ -39,8 +39,6 @@ func ObserveEngine(ctx context.Context, target ObservationTarget, budget time.Du
 		defer cancel()
 		observed := observeSQLiteSchemaWithAllocation(ctx, target.sqlite, target.definitions, target.allocation)
 		return SQLiteObservation(observed), nil
-	case EngineSpacetimeDB:
-		return EngineObservation{}, ErrUnsupportedEngine
 	default:
 		return EngineObservation{}, ErrInvalid
 	}

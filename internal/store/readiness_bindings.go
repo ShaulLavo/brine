@@ -10,10 +10,9 @@ import (
 // ReadinessBinding describes ownership only, not runtime or backup health.
 // Exactly one concrete binding is populated, selected by Engine.
 type ReadinessBinding struct {
-	App         string
-	Engine      data.EngineKind
-	SQLite      data.SQLiteDatabaseBinding
-	SpacetimeDB data.SpacetimeDBBinding
+	App    string
+	Engine data.EngineKind
+	SQLite data.SQLiteDatabaseBinding
 }
 
 // ReadReadinessBindings includes reservations without a runtime or release.
@@ -48,7 +47,7 @@ func (s *Store) ReadReadinessBindings(ctx context.Context, limit int) ([]Readine
 type readinessBindingIndex struct {
 	app, owner string
 	engine     data.EngineKind
-	database   data.SpacetimeDBBinding
+	database   readinessBindingIdentity
 }
 
 func readReadinessBindingIndexes(ctx context.Context, tx *sql.Tx, limit int) ([]readinessBindingIndex, error) {
@@ -95,22 +94,30 @@ func (s *Store) readReadinessBinding(ctx context.Context, tx *sql.Tx, index read
 			return out, err
 		}
 		d := permit.Database
-		identity := data.SpacetimeDBBinding{DatabaseID: d.DatabaseID, Name: d.Name, IncarnationID: d.IncarnationID, Root: d.Root, RelativeDirectory: d.RelativeDirectory, BindingID: d.ReplicaBindingID}
+		identity := readinessBindingIdentity{DatabaseID: d.DatabaseID, Name: d.Name, IncarnationID: d.IncarnationID, Root: d.Root, RelativeDirectory: d.RelativeDirectory, BindingID: d.ReplicaBindingID}
 		if identity != index.database {
 			return out, &IntegrityError{}
 		}
 		out.SQLite = d
-	case data.EngineSpacetimeDB:
-		reserved, err := readReservedEngine(ctx, tx, index.database.BindingID)
-		if err != nil {
-			return out, err
-		}
-		if reserved.Database != index.database {
-			return out, &IntegrityError{}
-		}
-		out.SpacetimeDB = reserved.Database
 	default:
 		return out, &IntegrityError{}
 	}
 	return out, nil
+}
+
+type readinessBindingIdentity struct {
+	DatabaseID        data.DatabaseID
+	Name              data.DatabaseName
+	IncarnationID     data.AppIncarnationID
+	Root              data.PersistentRoot
+	RelativeDirectory string
+	BindingID         data.ReplicaBindingID
+}
+
+func (b readinessBindingIdentity) Validate() error {
+	relative, err := data.RelativeDirectory(b.IncarnationID, b.DatabaseID)
+	if err != nil || b.RelativeDirectory != relative || !data.ValidID(string(b.BindingID)) || b.Name == "" || !data.ValidRoot(string(b.Root)) {
+		return ErrInvalid
+	}
+	return nil
 }

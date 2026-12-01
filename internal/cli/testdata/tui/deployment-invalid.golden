@@ -2,8 +2,8 @@
 brine · fixture › hello › review                                          create│
 ────────────────────────────────────────────────────────────────────────────────│
 Could not plan the local spec. Refresh to plan again.                           │
-TUI release review supports stateless HTTP specs only. Use brine deploy for     │
-databases, managed engines or UDP.                                              │
+TUI release review supports stateless HTTP specs. Use brine deploy for SQLite or│
+UDP apps.                                                                       │
                                                                                 │
                                                                                 │
                                                                                 │
@@ -27,8 +27,8 @@ Error: invalid_usage. Invalid command or arguments. Use --help for usage.       
 "\x1b[1;94mbrine · fixture › hello › review\x1b[m                                          \x1b[90mcreate\x1b[m"
 "\x1b[90m────────────────────────────────────────────────────────────────────────────────\x1b[m"
 "Could not plan the local spec. Refresh to plan again."
-"TUI release review supports stateless HTTP specs only. Use brine deploy for"
-"databases, managed engines or UDP."
+"TUI release review supports stateless HTTP specs. Use brine deploy for SQLite or"
+"UDP apps."
 ""
 ""
 ""
@@ -53,9 +53,9 @@ brine · fixture › hello › review            create│
 ──────────────────────────────────────────────────│
 Could not plan the local spec. Refresh to plan    │
 again.                                            │
-TUI release review supports stateless HTTP specs  │
-only. Use brine deploy for databases, managed     │
-engines or UDP.                                   │
+TUI release review supports stateless HTTP specs. │
+Use brine deploy for SQLite or UDP apps.          │
+                                                  │
                                                   │
                                                   │
                                                   │
@@ -70,9 +70,9 @@ arguments. Use --help for usage.                  │
 "\x1b[90m──────────────────────────────────────────────────\x1b[m"
 "Could not plan the local spec. Refresh to plan"
 "again."
-"TUI release review supports stateless HTTP specs"
-"only. Use brine deploy for databases, managed"
-"engines or UDP."
+"TUI release review supports stateless HTTP specs."
+"Use brine deploy for SQLite or UDP apps."
+""
 ""
 ""
 ""

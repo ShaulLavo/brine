@@ -63,26 +63,15 @@ func (p MaintenancePlan) Valid() bool {
 }
 
 type RetentionProof struct {
-	PolicyHash     string                   `json:"policy_hash"`
-	TargetHash     string                   `json:"target_hash"`
-	ArchiveID      data.ArchiveID           `json:"archive_id"`
-	VerifiedAt     time.Time                `json:"verified_at"`
-	ValidUntil     time.Time                `json:"valid_until"`
-	RetainUntil    time.Time                `json:"retain_until"`
-	Receipts       []restore.SQLiteReceipt  `json:"receipts,omitempty"`
-	NativeReceipts []NativeRetentionReceipt `json:"native_receipts,omitempty"`
+	PolicyHash  string                  `json:"policy_hash"`
+	TargetHash  string                  `json:"target_hash"`
+	ArchiveID   data.ArchiveID          `json:"archive_id"`
+	VerifiedAt  time.Time               `json:"verified_at"`
+	ValidUntil  time.Time               `json:"valid_until"`
+	RetainUntil time.Time               `json:"retain_until"`
+	Receipts    []restore.SQLiteReceipt `json:"receipts,omitempty"`
 }
 
-type NativeRetentionReceipt struct {
-	ID          string                `json:"id"`
-	SHA256      string                `json:"sha256"`
-	ArchiveID   data.ArchiveID        `json:"archive_id"`
-	BindingID   data.ReplicaBindingID `json:"binding_id"`
-	EpochID     data.ReplicaEpochID   `json:"epoch_id"`
-	PointID     string                `json:"point_id"`
-	PointSHA256 string                `json:"point_sha256"`
-	VerifiedAt  time.Time             `json:"verified_at"`
-}
 type DeletionStage string
 
 const (
@@ -213,12 +202,6 @@ func verifyDeletionLocations(p Plan, reviewed MaintenancePlan, d Deletion, adopt
 }
 func verifyArchiveAllocations(p Plan) error {
 	for _, d := range p.Candidate.Databases {
-		if native, ok := d.Native(); ok {
-			if native.Allocation == nil || data.VerifyNativeArchivedAllocation(native.Binding, *native.Allocation, p.ArchiveID) != nil {
-				return ErrRefused
-			}
-			continue
-		}
 		sqlDatabase, sqlite := d.SQLite()
 		if !sqlite || sqlDatabase.Allocation == nil || data.VerifyArchivedAllocation(sqlDatabase.Binding, *sqlDatabase.Allocation, p.ArchiveID) != nil {
 			return ErrRefused
@@ -327,20 +310,8 @@ func RetentionProofMatches(proof RetentionProof, p Plan, d Disposition, m Manife
 	if !digest.MatchString(proof.PolicyHash) || proof.TargetHash != p.TargetHash || !p.Valid() || !m.Valid() || m.Plan.ID != p.ID || d.Stage != Retired || d.ArchiveID != p.ArchiveID || proof.VerifiedAt.IsZero() || proof.ArchiveID != p.ArchiveID || !proof.RetainUntil.Equal(d.RetainUntil) || now.Before(proof.VerifiedAt) || now.Sub(proof.VerifiedAt) > MaxEvidenceAge || !now.Before(proof.ValidUntil) || proof.ValidUntil.After(proof.VerifiedAt.Add(MaxEvidenceAge)) || proof.ValidUntil.After(d.RetainUntil) {
 		return false
 	}
-	index, nativeIndex := 0, 0
+	index := 0
 	for i, database := range p.Candidate.Databases {
-		if native, ok := database.Native(); ok {
-			covered, ok := m.Coverage[i].Native()
-			if !ok || nativeIndex >= len(proof.NativeReceipts) {
-				return false
-			}
-			receipt := proof.NativeReceipts[nativeIndex]
-			nativeIndex++
-			if !data.ValidID(receipt.ID) || !data.ValidCatalogHash(receipt.SHA256) || receipt.ArchiveID != p.ArchiveID || receipt.BindingID != native.Binding.BindingID || receipt.EpochID != covered.Point.EpochID || receipt.PointID != covered.Point.ID || receipt.PointSHA256 != covered.Point.SHA256 || receipt.VerifiedAt.IsZero() || now.Before(receipt.VerifiedAt) || now.Sub(receipt.VerifiedAt) > MaxEvidenceAge {
-				return false
-			}
-			continue
-		}
 		if !database.Written() {
 			continue
 		}
@@ -357,7 +328,7 @@ func RetentionProofMatches(proof RetentionProof, p Plan, d Disposition, m Manife
 			return false
 		}
 	}
-	return index == len(proof.Receipts) && nativeIndex == len(proof.NativeReceipts)
+	return index == len(proof.Receipts)
 }
 func (s MaintenanceService) Delete(ctx context.Context, id string) (out Deletion, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
@@ -491,7 +462,7 @@ func (s MaintenanceService) deleteRunLocked(ctx context.Context, p Plan, d Dispo
 
 func PurgeProofRequired(p Plan) bool {
 	for _, database := range p.Candidate.Databases {
-		if database.Engine() == data.EngineSpacetimeDB || database.Written() {
+		if database.Written() {
 			return true
 		}
 	}

@@ -13,7 +13,7 @@ import (
 )
 
 func TestReadReadinessBindingsEngines(t *testing.T) {
-	for _, kind := range []string{"empty", "sqlite", "native", "mixed"} {
+	for _, kind := range []string{"empty", "sqlite"} {
 		t.Run(kind, func(t *testing.T) { testReadinessBindingsEngines(t, kind) })
 	}
 }
@@ -22,16 +22,7 @@ func testReadinessBindingsEngines(t *testing.T, kind string) {
 	t.Helper()
 	s := openTest(t)
 	want := []ReadinessBinding{}
-	if kind == "native" || kind == "mixed" {
-		request := engineReservation(t)
-		request.App = "example"
-		reserved, err := s.ReserveEngine(t.Context(), request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want = append(want, ReadinessBinding{App: request.App, Engine: data.EngineSpacetimeDB, SpacetimeDB: reserved.Database})
-	}
-	if kind == "sqlite" || kind == "mixed" {
+	if kind == "sqlite" {
 		reserved, err := s.ReserveDatabase(t.Context(), dataRequest())
 		if err != nil {
 			t.Fatal(err)
@@ -174,7 +165,7 @@ func TestReadReadinessBindingsItemLimit(t *testing.T) {
 
 func TestReadReadinessBindingsUsesExistingSnapshot(t *testing.T) {
 	s := openTest(t)
-	reserved, err := s.ReserveEngine(t.Context(), engineReservation(t))
+	reserved, err := s.ReserveDatabase(t.Context(), dataRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,12 +174,14 @@ func TestReadReadinessBindingsUsesExistingSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = snapshot.Close() })
-	if _, err := s.ReserveDatabase(t.Context(), dataRequest()); err != nil {
+	second := dataRequest()
+	second.App = "second"
+	if _, err := s.ReserveDatabase(t.Context(), second); err != nil {
 		t.Fatal(err)
 	}
 	before := quickCheckFiles(t, s.dir)
 	got, err := snapshot.ReadReadinessBindings(t.Context(), 16)
-	want := []ReadinessBinding{{App: "managed", Engine: data.EngineSpacetimeDB, SpacetimeDB: reserved.Database}}
+	want := []ReadinessBinding{{App: "example", Engine: data.EngineSQLite, SQLite: reserved.Database}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatal("read projection reopened the live store", got, err)
 	}
@@ -202,38 +195,11 @@ func TestReadReadinessBindingsUsesExistingSnapshot(t *testing.T) {
 
 func TestReadReadinessBindingsRetiredIncarnationIsNotActive(t *testing.T) {
 	s := openTest(t)
-	if _, err := s.ReserveEngine(t.Context(), engineReservation(t)); err != nil {
+	if _, err := s.ReserveDatabase(t.Context(), dataRequest()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.ExecContext(t.Context(), "DELETE FROM data_active_incarnations"); err != nil {
 		t.Fatal(err)
 	}
 	assertReadinessProjection(t, s, []ReadinessBinding{})
-}
-
-func TestReadReadinessBindingsRejectsCrossedNativeIndex(t *testing.T) {
-	s := openTest(t)
-	if _, err := s.ReserveEngine(t.Context(), engineReservation(t)); err != nil {
-		t.Fatal(err)
-	}
-	for _, query := range []string{"DROP TRIGGER data_replica_bindings_no_update", "UPDATE data_replica_bindings SET id='ffffffffffffffffffffffffffffffff'"} {
-		if _, err := s.db.ExecContext(t.Context(), query); err != nil {
-			t.Fatal(err)
-		}
-	}
-	before := quickCheckFiles(t, s.dir)
-	snapshot, err := OpenSnapshotReadOnly(t.Context(), s.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = snapshot.Close() })
-	if got, err := snapshot.ReadReadinessBindings(t.Context(), 16); got != nil || err == nil {
-		t.Fatal("crossed native index supplied coverage", got, err)
-	}
-	if err := snapshot.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(before, quickCheckFiles(t, s.dir)) {
-		t.Fatal("crossed native read changed live state")
-	}
 }

@@ -61,13 +61,13 @@ func TestRemovalPlanStructuralRules(t *testing.T) {
 	}
 }
 
-func TestRemovalPlanNeverWrittenAndNative(t *testing.T) {
+func TestRemovalPlanNeverWrittenAndInvalid(t *testing.T) {
 	p, _, _, _ := removalFixture(t)
 	p.Candidate.Databases[0].sqlite.Written = false
 	requireRemovalValidity(t, p, true)
 	p.Removal.Points = nil
 	requireRemovalValidity(t, p, true)
-	p.Candidate.Databases[0] = NativeDatabaseVariant(NativeDatabase{})
+	p.Candidate.Databases[0] = Database{}
 	requireRemovalValidity(t, p, false)
 }
 

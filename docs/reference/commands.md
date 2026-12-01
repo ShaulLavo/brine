@@ -25,7 +25,6 @@ Usage:
 Available Commands:
   credentials Renew only one retained archive binding and epoch without activating a replica
   maintain    Review retained-data verification or local deletion and inspect interrupted deletion
-  native      Archive an exactly prepared SpacetimeDB app and preserve its recovery history
   sqlite      Inspect and resolve prepared SQLite removal without deleting data
   status      Read archived credential health, retained verification and local deletion state
 
@@ -154,87 +153,6 @@ Flags:
       --target string            Pinned target name
 ```
 
-### `brine archive native`
-
-```text
-Archive an exactly prepared SpacetimeDB app and preserve its recovery history
-
-Usage:
-  brine archive native [command]
-
-Available Commands:
-  apply       Retire owned runtime and retain the full data archive for thirty days
-  inspect     Inspect retained archive effects before recovery
-  plan        Review the current exact point, all epochs and terminal recovery trees
-  resolve     Reconcile retained archive effects after fresh remote verification
-
-Flags:
-  -h, --help   help for native
-
-Use "brine archive native [command] --help" for more information about a command.
-```
-
-### `brine archive native apply`
-
-```text
-Retire owned runtime and retain the full data archive for thirty days
-
-Usage:
-  brine archive native apply APP --plan ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for apply
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --plan string              Reviewed immutable archive plan
-      --target string            Pinned target name
-```
-
-### `brine archive native inspect`
-
-```text
-Inspect retained archive effects before recovery
-
-Usage:
-  brine archive native inspect ARCHIVE_ID --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-  -h, --help                help for inspect
-      --target string       Pinned target name
-```
-
-### `brine archive native plan`
-
-```text
-Review the current exact point, all epochs and terminal recovery trees
-
-Usage:
-  brine archive native plan APP --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-  -h, --help                help for plan
-      --target string       Pinned target name
-```
-
-### `brine archive native resolve`
-
-```text
-Reconcile retained archive effects after fresh remote verification
-
-Usage:
-  brine archive native resolve OPERATION_ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for resolve
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --target string            Pinned target name
-```
-
 ### `brine archive sqlite`
 
 ```text
@@ -302,57 +220,18 @@ Flags:
 ### `brine backup`
 
 ```text
-Capture native backups and manage private backup credentials
+Manage private SQLite backup credentials
 
 Usage:
   brine backup [command]
 
 Available Commands:
-  abandon     Abandon an unused exact native preparation and leave its components stopped
-  capture     Capture and verify a SpacetimeDB backup without stopping writers
   credentials Plan and deliver externally issued S3 credentials
-  policy      Review and activate native backup cadence and recovery material
-  prepare     Verify a fresh exact SpacetimeDB point and retain its data fence
-  recovery    Deliver independent recovery passwords for encrypted native backups
-  status      Inspect protected native backup health without probing the provider
 
 Flags:
   -h, --help   help for backup
 
 Use "brine backup [command] --help" for more information about a command.
-```
-
-### `brine backup abandon`
-
-```text
-Abandon an unused exact native preparation and leave its components stopped
-
-Usage:
-  brine backup abandon POINT_ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for abandon
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --target string            Pinned target name
-```
-
-### `brine backup capture`
-
-```text
-Capture and verify a SpacetimeDB backup without stopping writers
-
-Usage:
-  brine backup capture APP --database NAME --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-      --database string          Managed database name (required)
-  -h, --help                     help for capture
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --target string            Pinned target name
 ```
 
 ### `brine backup credentials`
@@ -406,256 +285,6 @@ Flags:
       --target string       Pinned target name
 ```
 
-### `brine backup policy`
-
-```text
-Review and activate native backup cadence and recovery material
-
-Usage:
-  brine backup policy [command]
-
-Available Commands:
-  activate    Authenticate the owned repository and install fixed backup units
-  plan        Save a native backup revision from a reviewed deployment plan
-
-Flags:
-  -h, --help   help for policy
-
-Use "brine backup policy [command] --help" for more information about a command.
-```
-
-### `brine backup policy activate`
-
-```text
-Authenticate the owned repository and install fixed backup units
-
-Usage:
-  brine backup policy activate PLAN_ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for activate
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --target string            Pinned target name
-```
-
-### `brine backup policy plan`
-
-```text
-Save a native backup revision from a reviewed deployment plan
-
-Usage:
-  brine backup policy plan --deployment-plan ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-      --deployment-plan string   Saved managed deployment plan selecting backup policy and destination
-  -h, --help                     help for plan
-      --target string            Pinned target name
-```
-
-### `brine backup prepare`
-
-```text
-Verify a fresh exact SpacetimeDB point and retain its data fence
-
-Usage:
-  brine backup prepare APP --database NAME --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-      --database string          Managed database name (required)
-  -h, --help                     help for prepare
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --target string            Pinned target name
-```
-
-### `brine backup recovery`
-
-```text
-Deliver independent recovery passwords for encrypted native backups
-
-Usage:
-  brine backup recovery [command]
-
-Available Commands:
-  inspect
-  resolve     Resolve inspected backup work through a reviewed operation
-  review
-  set         Deliver a private password JSON packet on stdin
-
-Flags:
-  -h, --help   help for recovery
-
-Use "brine backup recovery [command] --help" for more information about a command.
-```
-
-### `brine backup recovery inspect`
-
-```text
-Usage:
-  brine backup recovery inspect OPERATION_ID --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-  -h, --help                help for inspect
-      --target string       Pinned target name
-```
-
-### `brine backup recovery resolve`
-
-```text
-Resolve inspected backup work through a reviewed operation
-
-Usage:
-  brine backup recovery resolve REVIEW_ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for resolve
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --target string            Pinned target name
-```
-
-### `brine backup recovery review`
-
-```text
-Usage:
-  brine backup recovery review OPERATION_ID --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-  -h, --help                help for review
-      --target string       Pinned target name
-```
-
-### `brine backup recovery set`
-
-```text
-Deliver a private password JSON packet on stdin
-
-Usage:
-  brine backup recovery set --deployment-plan ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-      --deployment-plan string   Saved managed deployment plan selecting the recovery reference
-  -h, --help                     help for set
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --target string            Pinned target name
-```
-
-### `brine backup status`
-
-```text
-Inspect protected native backup health without probing the provider
-
-Usage:
-  brine backup status APP --database NAME --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-      --database string     Managed database name (required)
-  -h, --help                help for status
-      --target string       Pinned target name
-```
-
-### `brine cdn`
-
-```text
-Manage host-journaled immutable-origin CDN attachments
-
-Usage:
-  brine cdn [command]
-
-Available Commands:
-  apply       Admit one host operation and run its one-shot native effects
-  plan        Review a connected CDN enable, switch, direct-origin or retained revision plan
-  resume      Inspect issued effects and continue unissued CDN work
-  status      Inspect host history; refresh reads providers and the public path
-
-Flags:
-  -h, --help   help for cdn
-
-Use "brine cdn [command] --help" for more information about a command.
-```
-
-### `brine cdn apply`
-
-```text
-Admit one host operation and run its one-shot native effects
-
-Usage:
-  brine cdn apply --plan-id ID --idempotency-key KEY --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for apply
-      --idempotency-key string   Reuse this key after a lost admission reply
-      --plan-id string           Reviewed host CDN plan
-      --profiles string          Private operator CDN profile registry
-      --target string            Pinned target name
-```
-
-### `brine cdn plan`
-
-```text
-Review a connected CDN enable, switch, direct-origin or retained revision plan
-
-Usage:
-  brine cdn plan APP --binding NAME --profile NAME --sample PATH --target NAME [flags]
-
-Flags:
-      --binding string             Protected host binding
-      --config-dir string          Private client target directory
-  -h, --help                       help for plan
-      --mode string                Desired mode: enabled or direct (default "enabled")
-      --profile string             Policy-approved private edge profile
-      --profiles string            Private operator CDN profile registry
-      --recover-operation string   Fully settled failed operation whose reservation this recovery plan replaces
-      --revision string            Retained CDN revision to restore through a new plan
-      --sample string              Small existing hash-named immutable object path for full-body qualification
-      --target string              Pinned target name
-```
-
-### `brine cdn resume`
-
-```text
-Inspect issued effects and continue unissued CDN work
-
-Usage:
-  brine cdn resume --operation ID --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-  -h, --help                help for resume
-      --operation string    Host CDN operation
-      --profiles string     Private operator CDN profile registry
-      --target string       Pinned target name
-```
-
-### `brine cdn status`
-
-```text
-Inspect host history; refresh reads providers and the public path
-
-Usage:
-  brine cdn status --app APP [--operation ID] --target NAME [flags]
-
-Flags:
-      --app string          Enrolled app
-      --config-dir string   Private client target directory
-  -h, --help                help for status
-      --operation string    Inspect a particular host CDN operation
-      --profiles string     Private operator CDN profile registry
-      --refresh             Perform fresh provider reads and full public GETs
-      --target string       Pinned target name
-```
-
 ### `brine config`
 
 ```text
@@ -698,8 +327,6 @@ Usage:
 
 Available Commands:
   init        Review and initialize never-started empty data with a verified backup
-  material    Deliver immutable native publisher, signing and authentication material
-  module      Review and publish a SpacetimeDB module against an exact prepared point
   prepare     Plan approved allocation before credentials, schema initialization and deploy
   schema      Write the derived initializer JSON for review
 
@@ -726,173 +353,6 @@ Flags:
       --plan                        Review SQL and catalog without changing schema
       --plan-id string              Apply this initialization plan; never replay an attempted mutation
       --target string               Pinned target name
-```
-
-### `brine data material`
-
-```text
-Deliver immutable native publisher, signing and authentication material
-
-Usage:
-  brine data material [command]
-
-Available Commands:
-  activate    Apply a reviewed material selection while all components remain stopped
-  plan        Review stored material activation after a planned stop; restart with the new signing versions
-  set         Deliver a private four-role JSON packet on stdin; leave native and frontend services stopped
-  status      Inspect retained delivery metadata without changing files or runtime
-
-Flags:
-  -h, --help   help for material
-
-Use "brine data material [command] --help" for more information about a command.
-```
-
-### `brine data material activate`
-
-```text
-Apply a reviewed material selection while all components remain stopped
-
-Usage:
-  brine data material activate PLAN_ID --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-  -h, --help                help for activate
-      --target string       Pinned target name
-```
-
-### `brine data material plan`
-
-```text
-Review stored material activation after a planned stop; restart with the new signing versions
-
-Usage:
-  brine data material plan APP --delivery OPERATION_ID --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-      --delivery string     Successful stored_unreferenced delivery operation (required)
-  -h, --help                help for plan
-      --target string       Pinned target name
-```
-
-### `brine data material set`
-
-```text
-Deliver a private four-role JSON packet on stdin; leave native and frontend services stopped
-
-Usage:
-  brine data material set APP --preparation-plan ID --target NAME [flags]
-
-Flags:
-      --config-dir string         Private client target directory
-  -h, --help                      help for set
-      --idempotency-key string    Reuse this key to inspect the same immutable delivery after a lost response
-      --preparation-plan string   Saved managed preparation plan (required)
-      --target string             Pinned target name
-```
-
-### `brine data material status`
-
-```text
-Inspect retained delivery metadata without changing files or runtime
-
-Usage:
-  brine data material status [OPERATION_ID] --target NAME [flags]
-
-Flags:
-      --app string                App for a key-based inspection
-      --config-dir string         Private client target directory
-  -h, --help                      help for status
-      --idempotency-key string    Inspect a lost response using the reported delivery key
-      --preparation-plan string   Preparation plan for a key-based inspection
-      --target string             Pinned target name
-```
-
-### `brine data module`
-
-```text
-Review and publish a SpacetimeDB module against an exact prepared point
-
-Usage:
-  brine data module [command]
-
-Available Commands:
-  apply       Publish and activate the reviewed module without starting the app
-  inspect     Inspect the retained publication attempt without changing its state
-  plan        Review the owned module bytes, actual native schema and compatible recovery releases
-  resolve     Inspect and resolve the original publication without repeating native effects
-
-Flags:
-  -h, --help   help for module
-
-Use "brine data module [command] --help" for more information about a command.
-```
-
-### `brine data module apply`
-
-```text
-Publish and activate the reviewed module without starting the app
-
-Usage:
-  brine data module apply APP PLAN_ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for apply
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --target string            Pinned target name
-```
-
-### `brine data module inspect`
-
-```text
-Inspect the retained publication attempt without changing its state
-
-Usage:
-  brine data module inspect PLAN_ID --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-  -h, --help                help for inspect
-      --target string       Pinned target name
-```
-
-### `brine data module plan`
-
-```text
-Review the owned module bytes, actual native schema and compatible recovery releases
-
-Usage:
-  brine data module plan APP --point POINT_ID --deployment-plan PLAN_ID --wasm FILE --target NAME [flags]
-
-Flags:
-      --config-dir string          Private client target directory
-      --deployment-plan string     Immutable target deployment declaration reference
-  -h, --help                       help for plan
-      --point string               Exact prepared point reference
-      --recovery-release strings   Compatible retained release IDs; omit only when this incarnation has no release history
-      --target string              Pinned target name
-      --wasm string                Local owned Wasm artifact
-```
-
-### `brine data module resolve`
-
-```text
-Inspect and resolve the original publication without repeating native effects
-
-Usage:
-  brine data module resolve APP PLAN_ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for resolve
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --operation string         Original publication apply operation reference
-      --target string            Pinned target name
 ```
 
 ### `brine data prepare`
@@ -1029,7 +489,7 @@ Flags:
 ### `brine permissions`
 
 ```text
-Manage registry, domain, CDN, UDP and secret-reference permissions through operator admin SSH
+Manage registry, domain, UDP and secret-reference permissions through operator admin SSH
 
 Usage:
   brine permissions [command]
@@ -1073,19 +533,17 @@ Usage:
   brine permissions plan [flags]
 
 Flags:
-      --allow-cdn-binding stringArray    Allow the exact typed CDN binding from a JSON file (repeatable)
-      --allow-domain stringArray         Allow an exact domain (repeatable)
-      --allow-registry stringArray       Allow an exact REGISTRY/REPOSITORY prefix (repeatable)
-      --allow-secret-ref stringArray     Allow an exact logical secret reference for --secret-app (repeatable; never a value)
-      --allow-udp-grant stringArray      Allow an exact UDP grant from a JSON file (repeatable)
-      --app string                       Optional app label for the audit record; does not grant app-specific authority
-  -h, --help                             help for plan
-      --revoke-cdn-binding stringArray   Revoke the matching exact typed CDN binding from a JSON file (repeatable)
-      --revoke-domain stringArray        Revoke an exact domain (repeatable)
-      --revoke-registry stringArray      Revoke an exact REGISTRY/REPOSITORY prefix (repeatable)
-      --revoke-secret-ref stringArray    Revoke an exact logical secret reference for --secret-app (repeatable)
-      --revoke-udp-grant stringArray     Revoke the UDP grant for an app without live reservations (repeatable)
-      --secret-app stringArray           Exact app for secret-reference changes; supply once with secret-ref flags
+      --allow-domain stringArray        Allow an exact domain (repeatable)
+      --allow-registry stringArray      Allow an exact REGISTRY/REPOSITORY prefix (repeatable)
+      --allow-secret-ref stringArray    Allow an exact logical secret reference for --secret-app (repeatable; never a value)
+      --allow-udp-grant stringArray     Allow an exact UDP grant from a JSON file (repeatable)
+      --app string                      Optional app label for the audit record; does not grant app-specific authority
+  -h, --help                            help for plan
+      --revoke-domain stringArray       Revoke an exact domain (repeatable)
+      --revoke-registry stringArray     Revoke an exact REGISTRY/REPOSITORY prefix (repeatable)
+      --revoke-secret-ref stringArray   Revoke an exact logical secret reference for --secret-app (repeatable)
+      --revoke-udp-grant stringArray    Revoke the UDP grant for an app without live reservations (repeatable)
+      --secret-app stringArray          Exact app for secret-reference changes; supply once with secret-ref flags
 
 Global Flags:
       --admin string        Operator admin SSH destination; never the restricted deploy credential
@@ -1204,16 +662,13 @@ Flags:
 ### `brine restore`
 
 ```text
-Verify remote backups in isolation without changing live application data. Only prepare, abandon and native-live change the host: SQLite prepare stops the app's writers and its replica and holds a data fence, and abandon releases that fence without starting anything.
+Verify remote backups in isolation without changing live application data. SQLite prepare stops the app writer and may stop the replica. It holds a data fence. Abandon releases that fence and starts no service.
 
 Usage:
   brine restore [command]
 
 Available Commands:
   abandon     Release an unused SQLite preparation's fence without starting anything
-  native-live Review and restore an exact SpacetimeDB point into a new stopped epoch
-  native-test Verify an exact SpacetimeDB backup in private isolation without changing live data
-  point       Inspect a retained native point reference
   prepare     Stop writers and verify an exact fenced SQLite recovery point
   status      Observe SQLite backup health with bounded read-only remote probes
   test        Restore into an isolated private workspace and check declared data invariants
@@ -1238,138 +693,6 @@ Flags:
       --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
       --no-wait                  Return the accepted operation ID without waiting for verification
       --target string            Pinned target name
-```
-
-### `brine restore native-live`
-
-```text
-Review and restore an exact SpacetimeDB point into a new stopped epoch
-
-Usage:
-  brine restore native-live [command]
-
-Available Commands:
-  apply             Apply a reviewed restore and leave its new epoch stopped
-  inspect           Read the retained restore stage without retrying effects
-  plan              Review selected data, current exact coverage and compatible application code
-  resolve           Complete a reviewed known restore effect without repeating extraction or initialization
-  review-resolution Review the actual retained layout of an interrupted restore
-
-Flags:
-  -h, --help   help for native-live
-
-Use "brine restore native-live [command] --help" for more information about a command.
-```
-
-### `brine restore native-live apply`
-
-```text
-Apply a reviewed restore and leave its new epoch stopped
-
-Usage:
-  brine restore native-live apply APP --plan ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for apply
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --plan string              Reviewed restore plan ID
-      --target string            Pinned target name
-```
-
-### `brine restore native-live inspect`
-
-```text
-Read the retained restore stage without retrying effects
-
-Usage:
-  brine restore native-live inspect OPERATION_ID --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-  -h, --help                help for inspect
-      --target string       Pinned target name
-```
-
-### `brine restore native-live plan`
-
-```text
-Review selected data, current exact coverage and compatible application code
-
-Usage:
-  brine restore native-live plan APP --database NAME --point ID --prepared-point ID --recovery-release ID --target NAME [flags]
-
-Flags:
-      --config-dir string         Private client target directory
-      --database string           Managed database name
-  -h, --help                      help for plan
-      --point string              Exact verified point to restore
-      --prepared-point string     Fresh exact point protecting the current source
-      --recovery-release string   Compatible release whose installed code is independently checked
-      --target string             Pinned target name
-```
-
-### `brine restore native-live resolve`
-
-```text
-Complete a reviewed known restore effect without repeating extraction or initialization
-
-Usage:
-  brine restore native-live resolve OPERATION_ID --review ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for resolve
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --review string            Fresh retained resolution review ID
-      --target string            Pinned target name
-```
-
-### `brine restore native-live review-resolution`
-
-```text
-Review the actual retained layout of an interrupted restore
-
-Usage:
-  brine restore native-live review-resolution OPERATION_ID --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-  -h, --help                help for review-resolution
-      --target string       Pinned target name
-```
-
-### `brine restore native-test`
-
-```text
-Verify an exact SpacetimeDB backup in private isolation without changing live data
-
-Usage:
-  brine restore native-test POINT_ID --target NAME [flags]
-
-Flags:
-      --config-dir string        Private client target directory
-  -h, --help                     help for native-test
-      --idempotency-key string   Reuse the reported key to recover the same operation after a lost response
-      --no-wait                  Return the accepted operation ID without waiting for verification
-      --target string            Pinned target name
-```
-
-### `brine restore point`
-
-```text
-Inspect a retained native point reference
-
-Usage:
-  brine restore point POINT_ID --target NAME [flags]
-
-Flags:
-      --config-dir string   Private client target directory
-  -h, --help                help for point
-      --kind string         Point reference kind: verified or prepared (default "verified")
-      --target string       Pinned target name
 ```
 
 ### `brine restore prepare`
@@ -1517,7 +840,6 @@ Usage:
 
 Flags:
       --config-dir string   Private client target directory
-      --engine              Include the managed engine in the reviewed stop for material reload
   -h, --help                help for stop
       --target string       Pinned target name
 ```
@@ -1525,7 +847,7 @@ Flags:
 ### `brine tui`
 
 ```text
-Browse enrolled targets, app status, operation timelines and bounded, redacted log tails. Use --spec FILE to plan a stateless HTTP release, or --operation ID to resume observation without a committed app. Database, managed-engine and UDP specs use deploy instead. Review release, restart, stop, start or previous known-good rollback plans, then confirm with a and y to apply. Uncertain acceptance retains the same plan and key for explicit recovery. Use d on apps, app details or a validated operation to read diagnosis. In diagnosis, r refreshes the captured scope, esc or q goes back, and x exits locally with a six-finding-code summary and the original diagnose command after terminal cleanup. Suggestions are never executed. Quitting never cancels a host job. Without --target it starts on the target picker.
+Browse enrolled targets, app status, operation timelines and bounded, redacted log tails. Use --spec FILE to plan a stateless HTTP release, or --operation ID to resume observation without a committed app. Use deploy for SQLite or UDP apps. Review release, restart, stop, start or previous known-good rollback plans, then confirm with a and y to apply. Uncertain acceptance retains the same plan and key for explicit recovery. Use d on apps, app details or a validated operation to read diagnosis. In diagnosis, r refreshes the captured scope, esc or q goes back, and x exits locally with a six-finding-code summary and the original diagnose command after terminal cleanup. Suggestions are never executed. Quitting never cancels a host job. Without --target it starts on the target picker.
 
 Usage:
   brine tui [flags]

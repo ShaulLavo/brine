@@ -27,7 +27,7 @@ CREATE UNIQUE INDEX unresolved_source ON operations(recovery_of) WHERE kind='res
 	if _, err := tx.ExecContext(ctx, migration); err != nil {
 		return err
 	}
-	for _, kind := range []ops.Kind{ops.ModulePublishApply, ops.ModulePublishResolve} {
+	for _, kind := range []ops.Kind{"module_publish_apply", "module_publish_resolve"} {
 		if err := insertNativeTaskTransitions(ctx, tx, kind); err != nil {
 			return err
 		}

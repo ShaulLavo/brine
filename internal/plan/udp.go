@@ -88,7 +88,7 @@ func ValidateUDPExecution(p Plan, d policy.Desired) error {
 		return nil
 	}
 	u := p.UDP
-	if u == nil || !validHash(p.Hash) || !validHash(p.ResolvedIncarnation()) || p.Managed != nil || d.SpacetimeDB != nil || u.Keep != "" && (u.Next == nil || u.Retire != nil) {
+	if u == nil || !validHash(p.Hash) || !validHash(p.ResolvedIncarnation()) || u.Keep != "" && (u.Next == nil || u.Retire != nil) {
 		return ErrInvalidUDPExecution
 	}
 	if p.Lifecycle != RemoveApp && (u.Next != nil) != (d.UDP != nil) {

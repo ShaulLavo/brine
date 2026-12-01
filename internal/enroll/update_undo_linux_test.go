@@ -128,7 +128,6 @@ func TestUpdateUndoRetiresCommittedAndAbortedStaging(t *testing.T) {
 	if err := f.h.planUpdateArtifacts(&plan, ""); err != nil {
 		t.Fatal(err)
 	}
-	plan.ObserverRestart = false
 	plan.Digest = updateDigest(plan)
 	f.pending(t, plan)
 	f.h.r.Update.PreviousUpdate = committed

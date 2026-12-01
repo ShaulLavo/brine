@@ -184,7 +184,7 @@ func checkDestinationOwner(ctx context.Context, q dataQuerier, endpoint, bucket,
 	if err = rows.Close(); err != nil {
 		return err
 	}
-	return checkNativeDestinationOwner(ctx, q, endpoint, bucket, prefix, owner)
+	return nil
 }
 func (s *Store) CheckReplicaDestinationOwner(ctx context.Context, endpoint, bucket, prefix string, owner data.ReplicaBindingID) error {
 	if !data.ValidID(string(owner)) || prefix == "" {
@@ -323,11 +323,6 @@ func (s *Store) HoldDataFence(ctx context.Context, id data.DatabaseID, operation
 	if operation == "" || len(operation) > 128 {
 		return data.QuiescenceFence{}, ErrInvalid
 	}
-	guard, err := s.guardEngineDatabase(ctx, id)
-	if err != nil {
-		return data.QuiescenceFence{}, err
-	}
-	defer func() { _ = guard.Release() }()
 	tx, cancel, err := s.beginWrite(ctx)
 	defer cancel()
 	if err != nil {
@@ -342,16 +337,8 @@ func (s *Store) HoldDataFence(ctx context.Context, id data.DatabaseID, operation
 }
 
 func (s *Store) holdDataFenceTx(ctx context.Context, tx *sql.Tx, id data.DatabaseID, operation string) (data.QuiescenceFence, error) {
-	var nativeBinding data.ReplicaBindingID
-	nativeErr := tx.QueryRowContext(ctx, "SELECT b.id FROM data_replica_bindings b JOIN data_engine_kinds k ON k.database_id=b.database_id WHERE b.database_id=? AND k.engine='spacetimedb'", id).Scan(&nativeBinding)
-	if nativeErr == nil {
-		if err := refusePendingNativeCaptureMutation(ctx, tx, nativeBinding, operation); err != nil {
-			return data.QuiescenceFence{}, err
-		}
-	} else if !errors.Is(nativeErr, sql.ErrNoRows) {
-		return data.QuiescenceFence{}, nativeErr
-	}
-	incarnation, err := readFenceIdentity(ctx, tx, id)
+	permit, err := readReplicaPermit(ctx, tx, id)
+	incarnation := permit.Database.IncarnationID
 	if err != nil {
 		return data.QuiescenceFence{}, err
 	}
@@ -380,23 +367,12 @@ func (s *Store) holdDataFenceTx(ctx context.Context, tx *sql.Tx, id data.Databas
 // ReleaseDataFence must follow fresh schema/quiescence checks by the operation
 // owner. Reconciliation must not call it merely because an upload exists.
 func (s *Store) ReleaseDataFence(ctx context.Context, id data.FenceID, operation string) error {
-	guard, err := s.guardEngineFence(ctx, id)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = guard.Release() }()
 	tx, cancel, err := s.beginWrite(ctx)
 	defer cancel()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err = refuseNonterminalEngineFence(ctx, tx, id); err != nil {
-		return err
-	}
-	if err = refuseConsumedNativeFence(ctx, tx, id); err != nil {
-		return err
-	}
 	// Unconsumed SQLite preparations and active consumers protect their fence;
 	// only an exact consumer completion releases it, never this generic path.
 	var prepared int

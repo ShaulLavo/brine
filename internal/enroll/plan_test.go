@@ -48,6 +48,11 @@ func TestPlanFixedChanges(t *testing.T) {
 			t.Errorf("missing %s", want)
 		}
 	}
+	for _, retired := range []string{"allow_workspace_observation", "restic", "native-reader"} {
+		if strings.Contains(text, retired) {
+			t.Errorf("enrollment plan still describes %s", retired)
+		}
+	}
 }
 
 func TestEnrollmentKeepsSQLiteBaselineAndAdmitsQualifiedInstalledNativeCaddy(t *testing.T) {
@@ -55,7 +60,7 @@ func TestEnrollmentKeepsSQLiteBaselineAndAdmitsQualifiedInstalledNativeCaddy(t *
 		f := supported()
 		f.Snapshot.Versions.Caddy = target.Known(version)
 		p, err := MakePlan(f)
-		if err != nil || len(p.MissingPackages) != 0 || p.Restic.BinarySHA256 == "" {
+		if err != nil || len(p.MissingPackages) != 0 {
 			t.Fatalf("installed qualified Caddy %q cannot enroll backup tools: %v", version, err)
 		}
 	}

@@ -35,7 +35,7 @@ func (g *sqliteHostGuard) verifyWriterArtifacts(ctx context.Context) error {
 	if _, err := os.Lstat(native); !errors.Is(err, os.ErrNotExist) {
 		return errSQLitePrepareHost
 	}
-	if quadlet.VerifyCurrent(ctx, g.host.home, g.writer.Name, g.writer.Hash) != nil || verifyManagedFrontendLoaded(ctx, g.host.session, g.host.home, g.scope.App) != nil {
+	if quadlet.VerifyCurrent(ctx, g.host.home, g.writer.Name, g.writer.Hash) != nil || verifySQLiteWriterUnitLoaded(ctx, g.host.session, g.host.home, g.scope.App) != nil {
 		return errSQLitePrepareHost
 	}
 	return nil

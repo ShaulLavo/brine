@@ -34,7 +34,7 @@ One file describes one app. `schema_version` is the only supported version, `1`.
 | `container_port` | integer | Required. 1024 to 65535. |
 | `exposure` | string | Required. Exactly `public` or `tailnet`. |
 
-One table is accepted for stateless and SQLite apps, never managed SpacetimeDB.
+One table is accepted for stateless and SQLite apps.
 HTTP configuration remains required. The operator must grant the exact app and
 exposure. Every UDP plan currently conflicts with `udp_execution_unavailable`;
 no publication, lifecycle or remote reachability is enabled.
@@ -93,7 +93,6 @@ SQLite database declarations, at most 16. Each entry maps to storage the operato
 | `schema` | string | no | Schema file path, relative to `brine.toml`. |
 | `marker` | string | no | Schema marker, only with `schema`. Default is derived as `sha256:` plus 12 hex digits. |
 
-A managed SpacetimeDB database uses `engine = "spacetimedb"` with a nested `[databases.spacetimedb]` table. Its keys are `image`, `version`, `database`, `module`, `runtime`, `resources`, `publisher`, `signing_private`, `signing_public` and `auth`, plus `recovery_password_ref` on the database entry. It must be the only database. The full contract is in [CONTRACTS](../CONTRACTS.md#command-surface) and the [SpacetimeDB runbook](../runbooks/spacetimedb.md).
 
 ### `[[schema_compatibility]]`
 
@@ -142,7 +141,7 @@ APP_ENV = "production"
 
 ## Operator policy
 
-The operator owns this file. On an enrolled server it is `/etc/ssh/brine/operator-policy.toml`, root-owned. Enrollment installs a default only when none exists. The default allows no registries, domains or secrets, and sets app ports 20000 to 20999, a 512 MiB memory ceiling, a 128 PID ceiling, a 1 GiB disk reserve and `caddy_port = 443`. `brine permissions` edits registries, domains, CDN bindings, UDP grants and exact per-app secret-reference grants. Every other key needs a manual edit as root.
+The operator owns this file. On an enrolled server it is `/etc/ssh/brine/operator-policy.toml`, root-owned. Enrollment installs a default only when none exists. The default allows no registries, domains or secrets, and sets app ports 20000 to 20999, a 512 MiB memory ceiling, a 128 PID ceiling, a 1 GiB disk reserve and `caddy_port = 443`. `brine permissions` edits registries, domains, UDP grants and exact per-app secret-reference grants. Every other key needs a manual edit as root.
 
 ### Top-level keys
 
@@ -156,7 +155,6 @@ The operator owns this file. On an enrolled server it is `/etc/ssh/brine/operato
 | `minimum_free_disk_bytes` | integer | `1073741824` | Positive. Planning requires at least this much free disk. |
 | `caddy_port` | integer | unset | Deployment currently requires `443`. |
 | `persistent_roots` | array of strings | none | Clean absolute non-root paths that do not overlap. |
-| `allow_live_restore` | boolean | `false` | Permits planned live restore. |
 | `allow_archive_purge` | boolean | `false` | Permits reviewed archive purge. |
 
 ### Allow lists
@@ -178,8 +176,6 @@ An empty or missing allow list denies everything.
 | `backup_retention` | array of `{destination, endpoint, bucket, base_prefix, verification_id, verified_at, freshness_seconds, no_object_expiration}` | Evidence that a destination keeps objects. Must match a declared destination. |
 | `backup` | `{min_sync_interval, max_sync_interval, snapshot_interval, min_snapshot_interval, max_snapshot_interval}` | Go durations. Defaults `10s`, `1h`, `6h`, `1h`, `24h`. Min sync at least `10s`, max sync at most `1h`, snapshots between `1h` and `24h`. |
 | `data_initialization` | `{max_backup_age_seconds, max_restore_test_age_seconds, recovery_window_seconds}` | Bounds for first initialization: at most 86400, 300 and 2592000. All positive when present. |
-| `spacetimedb` | `{license_use, license_authority, capture_interval_seconds, verification_interval_seconds, max_remote_loss_seconds, max_maintenance_seconds}` | Required facts for managed SpacetimeDB. See [CONTRACTS](../CONTRACTS.md#command-surface). |
-| `cdn_bindings` | array of typed bindings | Exact CDN attachments. See [CONTRACTS](../CONTRACTS.md#cdn-attachments-d14). |
 
 ### Example
 
@@ -223,4 +219,4 @@ Pass `--config-dir DIR` to use another directory. Keep the same `--target` and `
 | `NO_COLOR` (non-empty) | Removes styling from human output. |
 | `SSH_AUTH_SOCK` | When set, the SSH agent socket is passed through to OpenSSH for every command that opens an SSH connection. |
 
-The envelope fields, error codes and exit codes are in [CONTRACTS](../CONTRACTS.md#machine-modes). CDN provider profiles read a token from an environment variable the profile names.
+The envelope fields, error codes and exit codes are in [CONTRACTS](../CONTRACTS.md#machine-modes).

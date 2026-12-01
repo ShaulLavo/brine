@@ -382,9 +382,6 @@ func (h *host) updateAddedIntent(path string, enabled bool) {
 	if path == settleUnitPath {
 		step = "admission-settle"
 	}
-	if path == "/etc/systemd/system/brine-workspace-observer.service" {
-		step = "workspace-observer"
-	}
 	if h.r.Journal.Intents == nil {
 		h.r.Journal.Intents = map[string]bool{}
 	}
@@ -486,9 +483,6 @@ func (h *host) abortUpdate(ctx context.Context, d updateDrain) (any, error) {
 		}
 	}
 	if err := h.disableAddedSettle(ctx); err != nil {
-		return nil, err
-	}
-	if err := h.removeAddedUpdateObserver(ctx); err != nil {
 		return nil, err
 	}
 	if err := h.replaceUpdateArtifacts(ctx, d, true); err != nil {

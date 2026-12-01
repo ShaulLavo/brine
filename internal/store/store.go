@@ -501,7 +501,7 @@ func insertLegacyTransitions(ctx context.Context, tx *sql.Tx, from ops.State, to
 	return nil
 }
 func migrateOperationTransitions(ctx context.Context, tx *sql.Tx) error {
-	for _, kind := range []ops.Kind{ops.CDN, ops.Deploy, ops.SecretSet, ops.NativeMaterialSet, ops.ArchiveMaintenanceApply, ops.ArchiveMaintenanceResolve, ops.Reconcile, ops.Resolve, ops.RestoreTest, ops.CredentialActivation, ops.DataInitApply, ops.NativeCapture, ops.NativeRestoreTest, ops.NativePrepare, ops.NativePrepareAbandon, ops.NativeRecoverySet, ops.NativeBackupActivate, ops.NativeBackupResolve, ops.ModulePublishApply, ops.ModulePublishResolve, ops.NativeLiveRestore, ops.NativeLiveRestoreResolve, ops.NativeRetire, ops.NativeRetireResolve, ops.SQLitePrepare, ops.SQLitePrepareAbandon, ops.SQLiteRetire, ops.SQLiteRetireResolve} {
+	for _, kind := range []ops.Kind{ops.Deploy, ops.SecretSet, ops.ArchiveMaintenanceApply, ops.ArchiveMaintenanceResolve, ops.Reconcile, ops.Resolve, ops.RestoreTest, ops.CredentialActivation, ops.DataInitApply, ops.SQLitePrepare, ops.SQLitePrepareAbandon, ops.SQLiteRetire, ops.SQLiteRetireResolve} {
 		if err := migrateKindTransitions(ctx, tx, kind); err != nil {
 			return err
 		}

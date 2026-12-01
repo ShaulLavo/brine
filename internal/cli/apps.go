@@ -68,9 +68,6 @@ func readAppReport(ctx context.Context, deps Dependencies, flags operationFlags,
 
 func appStatusLines(a apps.Status) []string {
 	lines := make([]string, 0, 8)
-	if a.Managed != nil {
-		lines = append(lines, fmt.Sprintf("%s: managed engine %s; prepared=%t, fenced=%t; engine logs unavailable", a.App, a.Managed.State, a.Managed.Prepared, a.Managed.Fenced))
-	}
 	active := "not checked"
 	if a.Health.UnitActive.Value != nil {
 		active = "inactive"

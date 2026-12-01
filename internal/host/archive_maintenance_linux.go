@@ -26,12 +26,6 @@ import (
 // archived mount paths, never the app-name service a fresh incarnation may own.
 func (h archiveHost) maintenanceQuiescent(ctx context.Context, p archive.Plan) error {
 	for _, variant := range p.Candidate.Databases {
-		if native, ok := variant.Native(); ok {
-			if err := h.nativeArchiveMaintenanceQuiescent(ctx, p, native); err != nil {
-				return err
-			}
-			continue
-		}
 		database, sqlite := variant.SQLite()
 		if !sqlite {
 			return archive.ErrRefused
@@ -220,27 +214,6 @@ func (h archiveHost) VerifyArchiveRetention(ctx context.Context, p archive.Plan,
 	}
 	validUntil := d.RetainUntil
 	for i, variant := range p.Candidate.Databases {
-		if native, ok := variant.Native(); ok {
-			if native.Allocation == nil || data.VerifyNativeArchivedAllocation(native.Binding, *native.Allocation, p.ArchiveID) != nil {
-				return out, archive.ErrRefused
-			}
-			if err = h.verifyNativeArchiveDataSeal(ctx, p, native); err != nil {
-				return out, err
-			}
-			receipt, expires, err := h.replayNativeArchivedSource(ctx, p, native)
-			if err != nil {
-				return out, err
-			}
-			out.NativeReceipts = append(out.NativeReceipts, receipt)
-			validUntil, err = nativeArchiveRetentionDeadline(pol, native, validUntil)
-			if err != nil {
-				return out, err
-			}
-			if expires.Before(validUntil) {
-				validUntil = expires
-			}
-			continue
-		}
 		database, sqlite := variant.SQLite()
 		if !sqlite {
 			return out, archive.ErrRefused

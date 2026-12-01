@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -243,7 +244,7 @@ func TestReviewU4LostReplicaStopReplyCanAbandon(t *testing.T) {
 		}
 		return result, err
 	})
-	session, err := localexec.NewSession(executor, nativeBackupFixtureUID(t), "/", time.Minute)
+	session, err := localexec.NewSession(executor, sqlitePrepFixtureUID(t), "/", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +389,7 @@ func testSQLiteWriterOwnership(t *testing.T, changed string) {
 		}
 		return r.exec.Execute(ctx, c)
 	})
-	session, err := localexec.NewSession(executor, nativeBackupFixtureUID(t), "/", time.Minute)
+	session, err := localexec.NewSession(executor, sqlitePrepFixtureUID(t), "/", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +431,7 @@ func TestSQLitePreparationRechecksWriterAfterClaim(t *testing.T) {
 		}
 		return r.exec.Execute(ctx, c)
 	})
-	session, err := localexec.NewSession(executor, nativeBackupFixtureUID(t), "/", time.Minute)
+	session, err := localexec.NewSession(executor, sqlitePrepFixtureUID(t), "/", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,4 +441,14 @@ func TestSQLitePreparationRechecksWriterAfterClaim(t *testing.T) {
 		t.Fatalf("writer changed after claim was stopped: changed=%t state=%s", changed, op.State)
 	}
 	r.exec.assertNothingStarted(t)
+}
+
+func sqlitePrepFixtureUID(t *testing.T) uint32 {
+	t.Helper()
+	uid := int64(os.Geteuid())
+	if uid < 0 || uid >= math.MaxUint32 {
+		t.Fatal("fixture UID outside bounded range")
+		return 0
+	}
+	return uint32(uid)
 }

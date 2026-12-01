@@ -89,20 +89,13 @@ func finalOutputArguments(t *testing.T, deps *Dependencies, kind string) []strin
 	case "failure jsonl":
 		return []string{"not-a-command", "--jsonl"}
 	case "empty success":
-		deps.HostEngineExec = func(context.Context, string) error { return nil }
-		return []string{"host", "engine-exec", strings.Repeat("a", 32), "--json"}
+		deps.HostWriterAttempt = func(context.Context, string) error { return nil }
+		return []string{"host", "writer-attempt", strings.Repeat("a", 32), "--json"}
+	case "buffered human":
+		return []string{"host", "reconcile", "--help"}
 	default:
-		deps.HostEngineCopyObserve = func(_ context.Context, _ io.Reader, output io.Writer) error { return finalOutputRuntime(output, kind) }
-		return []string{"host", "engine-copy-observe"}
+		return []string{"version", "--json"}
 	}
-}
-
-func finalOutputRuntime(output io.Writer, kind string) error {
-	if kind == "implicit machine" {
-		return json.NewEncoder(output).Encode(result.Success("brine host engine-copy-observe", map[string]string{"status": "fixture"}))
-	}
-	_, err := io.WriteString(output, "fixture runtime output\n")
-	return err
 }
 
 func checkCompleteFinalOutput(t *testing.T, kind string, data []byte, err error) {

@@ -1,6 +1,6 @@
 # Phase 10: Easy app data
 
-**Status: Approved** (owner, 2026-10-10). Execute P10-01 to P10-03 before P09-04, so SpacetimeDB uses the same contract from the start. No task is complete because this plan exists.
+**Status: Approved** (owner, 2026-10-10). No task is complete because this plan exists.
 
 ## Why
 
@@ -30,7 +30,7 @@ Brine needs only:
 
 ## Tasks
 
-- [x] **P10-01 Environment contract.** Brine sets, per declared database, read-only variables in the app container: `BRINE_DB_<NAME>_ENGINE` (`sqlite`), `BRINE_DB_<NAME>_PATH` (container path, e.g. `/data/app.db`) and `BRINE_DB_<NAME>_ACCEPTS` (comma-separated accepted markers). `<NAME>` is the database name upper-cased with `-` mapped to `_`. Values derive from the normalized spec, are part of the desired hash, and appear in plans. A user `[environment]` key starting with `BRINE_` is refused at validation. SpacetimeDB adds `_URL` and `_NAME` in P09-04 using the same rule. **Acceptance:** golden env rendering for one and several databases; name mapping collisions refused; `BRINE_` user keys refused; changing a mount path changes the plan. **Evidence:** spec/plan/quadlet unit tests; Pi fixture reads `BRINE_DB_MAIN_PATH` instead of `SQLITE_PATH` (update `fixtures/sqlite-app`).
+- [x] **P10-01 Environment contract.** Brine sets, per declared database, read-only variables in the app container: `BRINE_DB_<NAME>_ENGINE` (`sqlite`), `BRINE_DB_<NAME>_PATH` (container path, e.g. `/data/app.db`) and `BRINE_DB_<NAME>_ACCEPTS` (comma-separated accepted markers). `<NAME>` is the database name upper-cased with `-` mapped to `_`. Values derive from the normalized spec, are part of the desired hash, and appear in plans. A user `[environment]` key starting with `BRINE_` is refused at validation. **Acceptance:** golden env rendering for one and several databases; name mapping collisions refused; `BRINE_` user keys refused; changing a mount path changes the plan. **Evidence:** spec/plan/quadlet unit tests; Pi fixture reads `BRINE_DB_MAIN_PATH` instead of `SQLITE_PATH` (update `fixtures/sqlite-app`).
 
   Acceptance evidence is in `internal/spec/database_environment_test.go`,
   `internal/policy/database_environment_test.go`, `internal/plan/database_environment_test.go`,
@@ -126,4 +126,4 @@ Brine needs only:
 
 ## Order
 
-P10-01 can start now. P10-02 then P10-03. P10-04 after both. P10-05 alongside P10-04. P10-06 last. P09-04 (SpacetimeDB planning/ingress) waits for P10-01 so both engines share the environment contract.
+P10-01 can start now. P10-02 then P10-03. P10-04 after both. P10-05 alongside P10-04. P10-06 last.

@@ -5,18 +5,10 @@ import (
 	"encoding/json"
 
 	"github.com/ShaulLavo/brine/internal/apps"
-	"github.com/ShaulLavo/brine/internal/archive"
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
-	"github.com/ShaulLavo/brine/internal/cdn"
-	"github.com/ShaulLavo/brine/internal/cdnoperator"
-	enginedata "github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/datainit"
-	"github.com/ShaulLavo/brine/internal/datapublish"
 	"github.com/ShaulLavo/brine/internal/diagnose"
-	"github.com/ShaulLavo/brine/internal/liverestore"
 	"github.com/ShaulLavo/brine/internal/logs"
-	"github.com/ShaulLavo/brine/internal/nativecapture"
-	"github.com/ShaulLavo/brine/internal/nativematerial"
 	"github.com/ShaulLavo/brine/internal/reconcile"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/sqlitestatus"
@@ -99,30 +91,6 @@ func decodeSuccessResponse(command, op string, fields map[string]json.RawMessage
 			return invalid()
 		}
 		value = status
-	case "cdn_context":
-		planning, err := decodeCDNPlanning(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = planning
-	case "cdn_plan":
-		var p cdn.Plan
-		if cdnoperator.DecodeExact(fields["data"], &p) != nil || p.Validate() != nil {
-			return invalid()
-		}
-		value = p
-	case "cdn_apply", "cdn_next", "cdn_seal", "cdn_result", "cdn_inspect", "cdn_proof":
-		var progress cdnoperator.Progress
-		if json.Unmarshal(fields["data"], &progress) != nil {
-			return invalid()
-		}
-		value = progress
-	case "cdn_status":
-		status, err := decodeCDNStatusResponse(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = status
 	case "archive_maintenance_plan":
 		p, err := decodeArchiveMaintenancePlanResponse(fields["data"])
 		if err != nil {
@@ -154,78 +122,12 @@ func decodeSuccessResponse(command, op string, fields map[string]json.RawMessage
 		}
 		value = accepted
 
-	case "module_publish_plan":
-		view, err := datapublish.DecodeReviewView(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = view
-	case "module_publish_inspect":
-		view, err := datapublish.DecodeInspection(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = view
-	case "native_material_plan":
-		p, err := nativematerial.DecodeActivationPlan(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = p
-	case "native_material_activate":
-		r, err := nativematerial.DecodeActivationReceipt(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = r
-	case "native_material_set", "native_material_status":
-		receipt, err := nativematerial.DecodeReceipt(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = receipt
-	case "native_retire_plan":
-		var p archive.Plan
-		if json.Unmarshal(fields["data"], &p) != nil || !p.Valid() {
-			return invalid()
-		}
-		value = p
 	case "sqlite_retire_inspect":
 		i, err := decodeSQLiteRetireInspection(fields["data"])
 		if err != nil {
 			return invalid()
 		}
 		value = i
-	case "native_retire_inspect":
-		var i archive.Inspection
-		if json.Unmarshal(fields["data"], &i) != nil || !enginedata.ValidID(string(i.Disposition.ArchiveID)) || i.Disposition.Sequence == 0 {
-			return invalid()
-		}
-		value = i
-	case "native_live_restore_review_resolution":
-		r, err := liverestore.DecodeResolution(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = r
-	case "native_live_restore_plan":
-		p, err := liverestore.DecodePlan(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = p
-	case "native_live_restore_inspect":
-		p, err := liverestore.DecodeProgress(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = p
-	case "native_point":
-		point, err := nativecapture.DecodePointInspection(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = point
 	case "deploy_checkpoint":
 		checked, err := decodeDeploymentCheckpoint(fields["data"])
 		if err != nil {
@@ -252,43 +154,19 @@ func decodeSuccessResponse(command, op string, fields map[string]json.RawMessage
 			return invalid()
 		}
 		value = p
-	case "data_init_apply", "restore_test", "backup_credentials_set", "native_recovery_set", "native_backup_activate", "native_capture", "native_prepare", "native_prepare_abandon", "sqlite_prepare", "sqlite_prepare_abandon", "native_restore_test", "module_publish_apply", "module_publish_resolve", "native_retire", "native_retire_resolve", "sqlite_retire_resolve", "native_live_restore_resolve", "native_live_restore", "native_backup_resolve":
+	case "data_init_apply", "restore_test", "backup_credentials_set", "sqlite_prepare", "sqlite_prepare_abandon", "sqlite_retire_resolve":
 		accepted, err := decodeAccepted(fields["data"])
 		if err != nil {
 			return invalid()
 		}
 		value = accepted
-	case "native_backup_inspect":
-		view, err := DecodeNativeBackupInspectionView(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = view
-	case "native_backup_review":
-		review, err := nativecapture.DecodeBackupResolutionReview(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = review
-	case "native_backup_status":
-		status, err := nativecapture.DecodeBackupStatus(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = status
-	case "native_backup_policy_plan":
-		view, err := DecodeNativeBackupPolicyPlanView(fields["data"])
-		if err != nil {
-			return invalid()
-		}
-		value = view
 	case "backup_credentials_plan":
 		p, err := backupcredentials.DecodePlan(fields["data"])
 		if err != nil {
 			return invalid()
 		}
 		value = p
-	case "config_set", "lifecycle", "engine_stop":
+	case "config_set", "lifecycle":
 		p, err := apps.DecodeConfigPlan(fields["data"])
 		if err != nil {
 			return invalid()

@@ -45,9 +45,7 @@ func (e *Executor) InspectResolution(ctx context.Context, successor, source Oper
 		if (refusedEffect || p.UDP != nil) && slices.Contains([]string{"rollback_quiesce", "rollback_unit", "rollback_reload", "rollback_start", "rollback_check", "check_compatibility", "rollback_route", "revert_udp", "rollback_udp_check", "rollback_udp"}, step.Step) {
 			continue
 		}
-		if p.Managed != nil {
-			projected.State = managedRecoveryState(step.Step)
-		} else if p.Lifecycle == plan.RemoveApp {
+		if p.Lifecycle == plan.RemoveApp {
 			projected.State = map[string]State{"prepare_udp": Preparing, "check_udp_retired": Checking, "preflight": Preflight, "withdraw_route": Preparing, "stop_unit": Quiescing, "remove_unit": Starting, "reload_units": Checking, "retire_app": Committing}[step.Step]
 		} else {
 			projected.State = map[string]State{"stop_unit": Quiescing, "prepare_udp": Preparing, "check_udp": Checking, "check_udp_retired": Checking, "preflight": Preflight, "pull_image": Preparing, "verify_image": Preparing, "ensure_secrets": Preparing, "prepare_data": Preparing, "stage_unit": Preparing, "quiesce_old": Quiescing, "install_unit": Starting, "reload_units": Starting, "start_unit": Starting, "check_direct": Checking, "publish_route": Checking, "check_routed": Checking, "commit": Committing}[step.Step]
@@ -60,15 +58,10 @@ func (e *Executor) InspectResolution(ctx context.Context, successor, source Oper
 	if err != nil || r.Action == RequireRecovery {
 		return r, err
 	}
-	if r.execution.managedRouteOwner != "" && r.Step == "managed_commit" && source.Kind == ops.Deploy {
-		return refused, nil
-	}
 	r.operation = successor
 	r.execution.id = successor.ID
 	r.execution.state = successor.State
-	if r.execution.managedRouteOwner == "" {
-		r.resolutionState = projected.State
-	}
+	r.resolutionState = projected.State
 	return r, nil
 }
 

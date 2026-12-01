@@ -38,7 +38,6 @@ type archiveHost struct {
 	restoreTesting   *archiveRestoreTesting
 	removalVerified  map[string]restore.SQLiteReceipt
 	recoveryVerified map[string]time.Time
-	nativeLifetimes  map[data.ReplicaBindingID]*data.EngineLock
 }
 
 func (h archiveHost) serviceStopped(ctx context.Context, name string, allowAbsent bool) (bool, error) {
@@ -113,35 +112,9 @@ func (h archiveHost) StopWriters(ctx context.Context, p archive.Plan) error {
 	if p.Removal != nil {
 		return removalWriterObservation(ctx, h, p)
 	}
-	if nativeArchiveCandidate(p.Candidate) {
-		return h.stopNativeArchiveWriters(ctx, p)
-	}
 	return h.stopService(ctx, p.Candidate.App+".service", p.Candidate.ReleaseID == "")
 }
-func (h archiveHost) stopNativeArchiveWriters(ctx context.Context, p archive.Plan) error {
-	facts, err := h.nativeArchiveOwnedUnits(ctx, p.Candidate)
-	if err != nil {
-		return archive.ErrRefused
-	}
-	if facts.frontend != nil {
-		return h.stopService(ctx, p.Candidate.App+".service", p.Candidate.ReleaseID == "")
-	}
-	stopped, err := h.nativeArchiveStopped(ctx, p)
-	if err != nil || !stopped {
-		return archive.ErrRefused
-	}
-	return nil
-}
 func (h archiveHost) WritersStopped(ctx context.Context, p archive.Plan) (bool, error) {
-	if nativeArchiveCandidate(p.Candidate) {
-		facts, err := h.nativeArchiveOwnedUnits(ctx, p.Candidate)
-		if err != nil {
-			return false, archive.ErrRefused
-		}
-		if facts.frontend == nil {
-			return h.nativeArchiveStopped(ctx, p)
-		}
-	}
 	stopped, err := h.serviceStopped(ctx, p.Candidate.App+".service", p.Candidate.ReleaseID == "")
 	if err != nil || !stopped {
 		return false, archive.ErrRefused
@@ -230,12 +203,6 @@ func (h archiveHost) StopReplicas(ctx context.Context, p archive.Plan) error {
 	if p.Removal != nil {
 		return removalReplicaObservation(ctx, h, p)
 	}
-	if nativeArchiveCandidate(p.Candidate) {
-		if stopped, err := h.nativeArchiveStopped(ctx, p); err != nil || !stopped {
-			return archive.ErrRefused
-		}
-		return nil
-	}
 	for _, variant := range p.Candidate.Databases {
 		if err := h.stopSQLiteArchiveReplicas(ctx, variant); err != nil {
 			return err
@@ -244,9 +211,6 @@ func (h archiveHost) StopReplicas(ctx context.Context, p archive.Plan) error {
 	return nil
 }
 func (h archiveHost) ReplicasStopped(ctx context.Context, p archive.Plan) (bool, error) {
-	if nativeArchiveCandidate(p.Candidate) {
-		return h.nativeArchiveStopped(ctx, p)
-	}
 	for _, variant := range p.Candidate.Databases {
 		database, sqlite := variant.SQLite()
 		if !sqlite {
@@ -266,9 +230,6 @@ func (h archiveHost) ReplicasStopped(ctx context.Context, p archive.Plan) (bool,
 	return true, nil
 }
 func (h archiveHost) AcquireLifetimeLocks(ctx context.Context, p archive.Plan) (func() error, error) {
-	if nativeArchiveCandidate(p.Candidate) {
-		return h.nativeArchiveLifetimeLocks(ctx, p)
-	}
 	releases := []func() error{}
 	release := func() error {
 		var errs []error

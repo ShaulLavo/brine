@@ -18,8 +18,6 @@ Brine is pre-1.0 and experimental. It has one maintainer, no release and no tag.
 | Config and secret changes, start, stop, restart, rollback | Implemented. |
 | App removal | Stateless removal and prepared SQLite archive removal are implemented. SQLite removal retains data for thirty days, starts no service, and refuses unsupported engines or missing preparation. Physical archive-removal acceptance remains open. |
 | SQLite databases, Litestream backups, isolated restore tests, reviewed first initialization | Implemented. Backup status and fenced preparation support committed replicas and qualified allocated or initialized sources before their first release. Prospective declaration-plan refresh and physical acceptance remain open. |
-| Managed SpacetimeDB commands | Implemented. Module-update, live-restore, archive and fault drills are still open. |
-| CDN attachments (Cloudflare first) | Implemented behind its own commands. Physical provider acceptance is still open. |
 | Migrations for an existing database schema | Not implemented. |
 | Local init | Implemented. Explicit flags preview or create only `brine.toml`; no image, policy or host verification. |
 | Full Charm terminal UI | Partial. `brine tui` browses targets, app status, bounded logs and operation timelines, reviews lifecycle plans and stateless HTTP releases with `--spec`, resumes operations with `--operation` even without a committed app, and supports confirmed apply with explicit same-key acceptance recovery. Read-only diagnosis supports captured host/app/operation scope, stale reports and explicit local exit guidance. Local success, failure, disconnect and resume tests use the same Store, jobs, dispatcher and release executor as machine commands, with synthetic external adapters. Physical deployment parity and full Phase 05 acceptance remain open. |
@@ -33,7 +31,7 @@ Brine is pre-1.0 and experimental. It has one maintainer, no release and no tag.
 | Server | Debian 13 on amd64 or arm64 | Systemd 257, cgroup v2, Podman 5.4, `passt`, `uidmap` and Caddy 2.6 from the distribution. Other distributions return `unsupported` from inventory. |
 | Client | macOS arm64, Linux | CI runs the tests on Linux and vets the macOS arm64 build. Windows is untested. |
 | Container images | Linux amd64 and arm64 | Pinned by digest, from a registry that allows anonymous pulls. Private registries that need credentials are not wired. |
-| Build | Go 1.26 or newer | `mise.toml` pins Go 1.27.3 for CI. |
+| Build | Go 1.26 or newer | `mise.toml` pins Go 1.27.4 for CI. |
 
 ## Limits by design
 
@@ -48,7 +46,7 @@ Brine is pre-1.0 and experimental. It has one maintainer, no release and no tag.
 
 ## What has been tested on real hardware
 
-Deploy, rollback, killed-client, interrupted-operation recovery, reboot and removal drills have run on one Raspberry Pi (arm64, Debian 13). The same host ran SQLite initialization, a persistent-app release and an isolated restore from S3-compatible storage. Managed SpacetimeDB first publication and online capture with replay to R2 ran on both arm64 and amd64.
+Deploy, rollback, killed-client, interrupted-operation recovery, reboot and removal drills have run on one Raspberry Pi (arm64, Debian 13). The same host ran SQLite initialization, a persistent-app release and an isolated restore from S3-compatible storage.
 
 Those drills do not amount to a production-readiness claim. Local unit and integration tests use fakes, and CI does not touch a server.
 

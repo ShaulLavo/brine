@@ -32,11 +32,6 @@ func validateArchiveCredentialScope(ctx context.Context, q dataQuerier, scope ba
 				return ErrConflict
 			}
 			owner := manifest.OperationID
-			if _, native := database.Native(); native {
-				if err = q.QueryRowContext(ctx, "SELECT original_fence_owner FROM data_native_archive_claims WHERE archive_id=? AND binding_id=? AND archive_operation_id=?", p.ArchiveID, epoch.BindingID, manifest.OperationID).Scan(&owner); err != nil {
-					return err
-				}
-			}
 			var held int
 			if err = q.QueryRowContext(ctx, "SELECT count(*) FROM data_archive_fences af JOIN data_fences f ON af.fence_id=f.id WHERE af.operation_id=? AND af.database_id=? AND f.state='held' AND f.operation_id=?", manifest.OperationID, database.Reference().DatabaseID, owner).Scan(&held); err != nil {
 				return err

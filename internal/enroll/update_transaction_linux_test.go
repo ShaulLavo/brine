@@ -44,7 +44,6 @@ func fixtureUpdatePlan(t *testing.T, f *updateFixture) UpdatePlan {
 		t.Fatal(err)
 	}
 	// Observer activation has its separate native readback controls below.
-	plan.ObserverRestart = false
 	plan.Digest = updateDigest(plan)
 	return plan
 }
@@ -151,7 +150,7 @@ func updateBoundaryControl(t *testing.T, kind string) {
 	case "authority":
 		f.h.identityKey = []byte("different authority")
 	case "tool":
-		delete(f.h.r.Files, NativeReaderPinPath)
+		delete(f.h.r.Files, LitestreamPath)
 	default:
 		observed := f.write(t, binaryPath, []byte("unrecorded"), 0755)
 		override = observed.SHA256
@@ -170,15 +169,15 @@ func TestUpdateActivationLostReplyDoesNotRestart(t *testing.T) {
 	plan := fixtureUpdatePlan(t, f)
 	f.pending(t, plan)
 	f.effectError = true
-	e := &f.h.r.Update.Activation.Observer
-	if err := f.h.issueUpdateEffect(context.Background(), e, "observer", "/usr/bin/systemctl", "restart", "brine-workspace-observer.service"); err != nil {
+	e := &f.h.r.Update.Activation.Reload
+	if err := f.h.issueUpdateEffect(context.Background(), e, "daemon-reload", "/usr/bin/systemctl", "daemon-reload"); err != nil {
 		t.Fatal("native success was not recovered", err)
 	}
 	e.Done = false
-	if err := f.h.issueUpdateEffect(context.Background(), e, "observer", "/usr/bin/systemctl", "restart", "brine-workspace-observer.service"); err != nil {
+	if err := f.h.issueUpdateEffect(context.Background(), e, "daemon-reload", "/usr/bin/systemctl", "daemon-reload"); err != nil {
 		t.Fatal(err)
 	}
-	if f.launches[f.h.effectName("observer")] != 1 {
+	if f.launches[f.h.effectName("daemon-reload")] != 1 {
 		t.Fatal("lost reply reissued restart")
 	}
 }
@@ -186,9 +185,9 @@ func TestUpdateActivationIntentWithoutDeliveryStaysPending(t *testing.T) {
 	f := newUpdateFixture(t)
 	plan := fixtureUpdatePlan(t, f)
 	f.pending(t, plan)
-	e := &f.h.r.Update.Activation.Observer
+	e := &f.h.r.Update.Activation.Reload
 	e.Intent = true
-	if err := f.h.issueUpdateEffect(context.Background(), e, "observer", "/usr/bin/systemctl", "restart", "brine-workspace-observer.service"); err == nil {
+	if err := f.h.issueUpdateEffect(context.Background(), e, "daemon-reload", "/usr/bin/systemctl", "daemon-reload"); err == nil {
 		t.Fatal("unknown delivery treated as successful")
 	}
 	if len(f.launches) != 0 {
@@ -264,7 +263,6 @@ func TestUpdateUnrecordedAbortRefusalPreservesForwardResume(t *testing.T) {
 	if err := f.h.planUpdateArtifacts(&plan, observed.SHA256); err != nil {
 		t.Fatal(err)
 	}
-	plan.ObserverRestart = false
 	plan.Digest = updateDigest(plan)
 	f.pending(t, plan)
 	if err := f.h.stageUpdateArtifacts(); err != nil {
@@ -297,7 +295,6 @@ func TestUpdateRetainsOnlyLatestStaging(t *testing.T) {
 	if err := f.h.planUpdateArtifacts(&plan, ""); err != nil {
 		t.Fatal(err)
 	}
-	plan.ObserverRestart = false
 	plan.Digest = updateDigest(plan)
 	second, err := f.h.applyUpdate(context.Background(), plan)
 	if err != nil {
@@ -327,7 +324,7 @@ func TestUpdateAbortWaitsForUnknownActivationDelivery(t *testing.T) {
 	if err := f.h.stageUpdateArtifacts(); err != nil {
 		t.Fatal(err)
 	}
-	f.h.r.Update.Activation.Observer.Intent = true
+	f.h.r.Update.Activation.Reload.Intent = true
 	request := HostRequest{Action: "update-abort", HostKey: plan.HostKey, Confirmed: plan.Digest}
 	if _, err := f.h.continueUpdate(context.Background(), request); err == nil {
 		t.Fatal("abort raced an unknown activation issuer")
@@ -388,7 +385,6 @@ func TestUpdateAbortRetainsCommittedPointWithoutOrphaningItsStaging(t *testing.T
 	if err := f.h.planUpdateArtifacts(&plan, ""); err != nil {
 		t.Fatal(err)
 	}
-	plan.ObserverRestart = false
 	plan.Digest = updateDigest(plan)
 	f.pending(t, plan)
 	u := f.h.r.Update
@@ -418,7 +414,6 @@ func TestUpdateAbortRetainsCommittedPointWithoutOrphaningItsStaging(t *testing.T
 	if err := f.h.planUpdateArtifacts(&plan, ""); err != nil {
 		t.Fatal(err)
 	}
-	plan.ObserverRestart = false
 	plan.Digest = updateDigest(plan)
 	if _, err := f.h.applyUpdate(context.Background(), plan); err != nil {
 		t.Fatal(err)
@@ -463,7 +458,6 @@ func TestUpdateMissingUninstalledParentDoesNotStrandAbort(t *testing.T) {
 	if err := f.h.planUpdateArtifacts(&plan, ""); err != nil {
 		t.Fatal(err)
 	}
-	plan.ObserverRestart = false
 	plan.Digest = updateDigest(plan)
 	f.pending(t, plan)
 	f.h.r.Update.Aborting = true

@@ -20,7 +20,6 @@ type UpdatePlan struct {
 	Migration            bool                 `json:"migration"`
 	DaemonReload         bool                 `json:"daemon_reload"`
 	SettleEnable         bool                 `json:"settle_enable"`
-	ObserverRestart      bool                 `json:"observer_restart"`
 	UserDaemonReload     bool                 `json:"user_daemon_reload"`
 	StaleProcesses       []string             `json:"stale_processes"`
 	DrainBlockers        []string             `json:"drain_blockers"`

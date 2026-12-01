@@ -177,7 +177,7 @@ func (s Service) Reconcile(ctx context.Context, id data.ArchiveID) (out Disposit
 		if !valid {
 			return out, ErrRecovery
 		}
-		err = reconcileLegacyStep(ctx, s.Host, p, id, out, trees, advance)
+		err = reconcileLegacyStep(p, id, out, trees, advance)
 		if err != nil {
 			return out, ErrRecovery
 		}
@@ -185,7 +185,7 @@ func (s Service) Reconcile(ctx context.Context, id data.ArchiveID) (out Disposit
 	return out, nil
 }
 
-func reconcileLegacyStep(ctx context.Context, host Host, p Plan, id data.ArchiveID, out Disposition, trees []TreeInspection, advance func(DispositionStage, int) error) error {
+func reconcileLegacyStep(p Plan, id data.ArchiveID, out Disposition, trees []TreeInspection, advance func(DispositionStage, int) error) error {
 	switch out.Stage {
 	case CleanupIntent:
 		return advance(RuntimeRetired, 0)
@@ -207,20 +207,8 @@ func reconcileLegacyStep(ctx context.Context, host Host, p Plan, id data.Archive
 		if out.TreeIndex+1 < len(p.Trees) {
 			return advance(RenameIntent, out.TreeIndex+1)
 		}
-		if err := moveNativeArchiveTrees(ctx, host, p); err != nil {
-			return err
-		}
 		return advance(Retired, out.TreeIndex)
 	default:
 		return ErrRecovery
 	}
-}
-func moveNativeArchiveTrees(ctx context.Context, host Host, p Plan) error {
-	mover, ok := host.(interface {
-		ArchiveNativeTrees(context.Context, Plan) error
-	})
-	if !ok {
-		return nil
-	}
-	return mover.ArchiveNativeTrees(ctx, p)
 }

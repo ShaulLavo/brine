@@ -357,7 +357,7 @@ func appDetailLines(status apps.Status, width int) []string {
 	var lines []string
 	for _, line := range strings.Split(strings.Join(appStatusLines(status), "\n"), "\n") {
 		if line != status.App {
-			lines = append(lines, detailLines(status.App, line, width)...)
+			lines = append(lines, detailLines(line, width)...)
 		}
 	}
 	return lines
@@ -365,13 +365,10 @@ func appDetailLines(status apps.Status, width int) []string {
 
 const detailLabelWidth = 21
 
-func detailLines(app, line string, width int) []string {
+func detailLines(line string, width int) []string {
 	label, value, ok := strings.Cut(strings.TrimSpace(line), ": ")
 	if !ok {
 		return []string{line}
-	}
-	if label == app {
-		label = "Managed"
 	}
 	if unit, health, found := strings.Cut(value, "; direct health: "); label == "Unit" && found {
 		lines := layoutDetail(label, unit, width)

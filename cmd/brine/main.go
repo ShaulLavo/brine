@@ -63,24 +63,7 @@ func runWithRuntime(deps cli.Dependencies, args []string, authenticated string) 
 			return cli.RuntimeServices{}, err
 		}
 		return cli.RuntimeServices{WriterAttempt: runtime.WriterAttempt, Close: runtime.Close}, nil
-	}, OpenEngineStartup: func(ctx context.Context) (cli.RuntimeServices, error) {
-		runtime, err := host.OpenEngineStartup(ctx)
-		if err != nil {
-			return cli.RuntimeServices{}, err
-		}
-		return cli.RuntimeServices{EngineExec: runtime.EngineExec, EngineStop: runtime.EngineStop, Close: runtime.Close}, nil
-	}, OpenManagedFrontendPermit: func(ctx context.Context) (cli.RuntimeServices, error) {
-		runtime, err := host.OpenManagedFrontendPermit(ctx)
-		if err != nil {
-			return cli.RuntimeServices{}, err
-		}
-		return cli.RuntimeServices{ManagedFrontendPermit: runtime.Permit, Close: runtime.Close}, nil
 	}}
-	deps.HostEngineCopyObserve = host.RunEngineCopyObserver
-	deps.HostModuleDescribe = host.RunModuleDescriptor
-	deps.HostModuleDescribeProfile = host.RunModuleDescriptorProfile
-	deps.HostModuleStage = host.RunModuleStage
-	deps.HostEngineMountProfile = host.RunEngineMountProfile
 	if cli.HostServeRequested(args) {
 		factory := host.NewServerFactory(deps.Version, authenticated)
 		deps.HostServerFactory = factory.Build
@@ -110,7 +93,7 @@ func captureHostEnvironment(args []string, getenv func(string) string, clearenv 
 }
 
 func runtimeRequesterChannel(ctx context.Context, args []string, authenticated string) string {
-	if cli.HostArchiveRequested(ctx, args) || cli.HostNativeCaptureRequested(ctx, args) {
+	if cli.HostArchiveRequested(ctx, args) {
 		return "deploy"
 	}
 	return authenticated
@@ -128,6 +111,6 @@ func hostRuntimeOpener(args []string, authenticated string) func(context.Context
 		if err != nil {
 			return cli.RuntimeServices{}, err
 		}
-		return cli.RuntimeServices{NativeCapture: runtime.NativeCapture, Archives: runtime.Archives, ArchiveMaintenance: runtime.ArchiveMaintenance, ArchiveCredentials: runtime.ArchiveCredentials, Runner: runtime.Runner, Reconciler: runtime.Reconciler, Close: runtime.Close}, nil
+		return cli.RuntimeServices{Archives: runtime.Archives, ArchiveMaintenance: runtime.ArchiveMaintenance, ArchiveCredentials: runtime.ArchiveCredentials, Runner: runtime.Runner, Reconciler: runtime.Reconciler, Close: runtime.Close}, nil
 	}
 }
