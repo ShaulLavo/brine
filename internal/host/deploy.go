@@ -79,12 +79,9 @@ func (s Service) observeCoherentReview(ctx context.Context, pol policy.Policy, d
 		return plan.Input{}, err
 	}
 	if len(desired.Databases) > 0 {
-		observation := target.Observation[[]target.PersistentDatabase]{Status: target.Unknown}
-		if s.Data != nil {
-			observation, err = s.Data.Collect(ctx, desired)
-			if err != nil {
-				return plan.Input{}, err
-			}
+		observation, err := s.observeDeploymentData(ctx, desired)
+		if err != nil {
+			return plan.Input{}, err
 		}
 		snap.PersistentData = &observation
 	}
@@ -98,23 +95,33 @@ func (s Service) observeCoherentReview(ctx context.Context, pol policy.Policy, d
 	return plan.Input{Desired: desired, Snapshot: snap, State: state, Image: image}, nil
 }
 
+func (s Service) observeDeploymentData(ctx context.Context, desired policy.Desired) (target.Observation[[]target.PersistentDatabase], error) {
+	if s.Data == nil {
+		return target.Observation[[]target.PersistentDatabase]{Status: target.Unknown}, nil
+	}
+	return s.Data.Collect(ctx, desired)
+}
+
 func deploymentReservations(desired policy.Desired) []store.DataReservation {
 	reservations := make([]store.DataReservation, 0, len(desired.Databases))
 	for _, declaration := range desired.Databases {
-		var destination data.Destination
-		for _, candidate := range desired.BackupDestinations {
-			if candidate.Reference == declaration.BackupDestination {
-				destination = candidate
-			}
-		}
 		reservations = append(reservations, store.DataReservation{
 			App:         string(desired.Name),
 			PolicyHash:  desired.PolicyHash,
 			Database:    declaration,
-			Destination: destination,
+			Destination: findBackupDestination(desired.BackupDestinations, declaration.BackupDestination),
 		})
 	}
 	return reservations
+}
+
+func findBackupDestination(destinations []data.Destination, reference data.BackupDestinationRef) data.Destination {
+	for _, candidate := range destinations {
+		if candidate.Reference == reference {
+			return candidate
+		}
+	}
+	return data.Destination{}
 }
 
 func projectDeploymentDatabase(name string, review store.DeploymentDatabaseReview, observed *target.Observation[[]target.PersistentDatabase]) (dispatch.DeploymentDatabase, error) {

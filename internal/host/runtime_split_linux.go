@@ -28,6 +28,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/systemd"
+	"github.com/ShaulLavo/brine/internal/target"
 )
 
 type hostExecRunner interface {
@@ -335,15 +336,24 @@ func buildPassiveInventory(ctx context.Context, deps readOnlyDeps, passive passi
 		}
 		return deps.inventory(ctx, st)
 	}
-	key, err := deps.loadKey(ctx)
+	return newReadOnlyInventoryCollector(ctx, deps.loadKey, deps.execRunner, passive.InventoryState)
+}
+
+func newReadOnlyInventoryCollector(
+	ctx context.Context,
+	loadKey func(context.Context) ([]byte, error),
+	execRunner hostExecRunner,
+	stateInventory func(context.Context) (target.ControlInventory, error),
+) (dispatch.Inventory, error) {
+	key, err := loadKey(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return &inventory.Collector{
 		FS:             inventory.HostFS{},
-		Runner:         deps.execRunner,
+		Runner:         execRunner,
 		IdentityKey:    key,
-		StateInventory: passive.InventoryState,
+		StateInventory: stateInventory,
 	}, nil
 }
 
@@ -694,16 +704,7 @@ func buildSubmitInventory(ctx context.Context, deps metadataSubmitDeps, state *s
 	if deps.inventory != nil {
 		return deps.inventory(ctx, state)
 	}
-	key, err := deps.loadKey(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &inventory.Collector{
-		FS:             inventory.HostFS{},
-		Runner:         deps.execRunner,
-		IdentityKey:    key,
-		StateInventory: state.InventoryState,
-	}, nil
+	return newReadOnlyInventoryCollector(ctx, deps.loadKey, deps.execRunner, state.InventoryState)
 }
 
 func metadataAuthorizer(requester string, state *store.Store) dispatch.Authorization {

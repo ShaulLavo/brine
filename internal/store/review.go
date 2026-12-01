@@ -12,6 +12,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
+	"github.com/ShaulLavo/brine/internal/sqliteprep"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -178,14 +179,10 @@ func readReviewCursor(ctx context.Context, q catalogQuery) (ReviewCursor, error)
 	return cursor, err
 }
 
+const recoveryCandidatePageSize = 64
+
 type recoveryCandidate struct {
-	id          string
-	kind        ops.Kind
-	state       ops.State
-	app         string
-	planID      string
-	secretRef   string
-	recoveryOf  string
+	op          Operation
 	effectState string
 }
 
@@ -208,12 +205,34 @@ func checkReviewScopeQuiet(ctx context.Context, tx *sql.Tx, app string) error {
 	if blocked {
 		return ErrConflict
 	}
-	candidates, err := readRecoveryCandidates(ctx, tx, app)
-	if err != nil {
-		return err
+	return checkRecoveryQuiet(ctx, tx, app)
+}
+
+func checkRecoveryQuiet(ctx context.Context, tx *sql.Tx, app string) error {
+	settledRoots := map[string]bool{}
+	settledPreps := map[string]bool{}
+	afterID := ""
+	for {
+		page, err := readRecoveryCandidatePage(ctx, tx, app, afterID, recoveryCandidatePageSize)
+		if err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		if err := checkRecoveryCandidatePage(ctx, tx, page, settledRoots, settledPreps); err != nil {
+			return err
+		}
+		if len(page) < recoveryCandidatePageSize {
+			return nil
+		}
+		afterID = page[len(page)-1].op.ID
 	}
-	for _, candidate := range candidates {
-		resolved, err := recoveryCandidateResolved(ctx, tx, candidate)
+}
+
+func checkRecoveryCandidatePage(ctx context.Context, tx *sql.Tx, page []recoveryCandidate, settledRoots, settledPreps map[string]bool) error {
+	for _, candidate := range page {
+		resolved, err := recoveryCandidateResolved(ctx, tx, candidate, settledRoots, settledPreps)
 		if err != nil {
 			return err
 		}
@@ -224,22 +243,26 @@ func checkReviewScopeQuiet(ctx context.Context, tx *sql.Tx, app string) error {
 	return nil
 }
 
-func readRecoveryCandidates(ctx context.Context, tx *sql.Tx, app string) ([]recoveryCandidate, error) {
+func readRecoveryCandidatePage(ctx context.Context, tx *sql.Tx, app, afterID string, limit int) ([]recoveryCandidate, error) {
 	// Active global reconcile is fenced above. Once a global reconcile reaches a
 	// terminal receipt, unresolved effects are represented by the affected app
 	// operations themselves rather than the historical reconcile receipt.
-	rows, err := tx.QueryContext(ctx, `SELECT id,kind,state,app,COALESCE(plan_id,''),secret_ref,COALESCE(recovery_of,''),COALESCE(effect_state,'')
+	rows, err := tx.QueryContext(ctx, `SELECT id,COALESCE(plan_id,''),requester,idempotency_key,state,kind,app,secret_ref,COALESCE(recovery_of,''),COALESCE(effect_state,'')
 		FROM operations
-		WHERE (app=? OR app='') AND kind<>'reconcile' AND state='recovery_required'
-		ORDER BY id LIMIT 65`, app)
+		WHERE (app=? OR app='') AND kind<>'reconcile' AND state='recovery_required' AND id>?
+		ORDER BY id LIMIT ?`, app, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	candidates := []recoveryCandidate{}
+	candidates := make([]recoveryCandidate, 0, limit)
 	for rows.Next() {
 		var item recoveryCandidate
-		if err := rows.Scan(&item.id, &item.kind, &item.state, &item.app, &item.planID, &item.secretRef, &item.recoveryOf, &item.effectState); err != nil {
+		if err := rows.Scan(
+			&item.op.ID, &item.op.PlanID, &item.op.Requester, &item.op.IdempotencyKey,
+			&item.op.State, &item.op.Kind, &item.op.App, &item.op.SecretRef, &item.op.RecoveryOf,
+			&item.effectState,
+		); err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, item)
@@ -247,119 +270,158 @@ func readRecoveryCandidates(ctx context.Context, tx *sql.Tx, app string) ([]reco
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	if len(candidates) > 64 {
-		return nil, ErrConflict
-	}
 	return candidates, nil
 }
 
-func recoveryCandidateResolved(ctx context.Context, tx *sql.Tx, item recoveryCandidate) (bool, error) {
-	switch item.kind {
+func recoveryCandidateResolved(ctx context.Context, tx *sql.Tx, item recoveryCandidate, settledRoots, settledPreps map[string]bool) (bool, error) {
+	switch item.op.Kind {
 	case ops.DataInitApply:
 		if item.effectState != "succeeded" && item.effectState != "not_initialized" {
 			return false, nil
 		}
-		var fenced bool
-		err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM databases WHERE fence_owner=?)", item.id).Scan(&fenced)
-		return !fenced, err
-	case ops.Deploy, ops.Resolve, ops.SecretSet, ops.SQLiteRetire, ops.SQLiteRetireResolve:
-		root, ok, err := recoveryFamilyRoot(ctx, tx, item)
-		if err != nil || !ok {
-			return false, err
-		}
-		return recoveryFamilySettled(ctx, tx, root)
+		return checkFenceOwnerCleared(ctx, tx, item.op.ID)
+	case ops.SQLitePrepare, ops.SQLitePrepareAbandon:
+		return sqlitePreparationResolved(ctx, tx, item.op, settledPreps)
+	case ops.Deploy, ops.Resolve, ops.SecretSet:
+		return resolveOperationFamilySettled(ctx, tx, item.op, settledRoots)
+	case ops.SQLiteRetire, ops.SQLiteRetireResolve:
+		return sqliteRetireFamilySettled(ctx, tx, item.op, settledRoots)
 	default:
 		return false, nil
 	}
 }
 
-func recoveryFamilyRoot(ctx context.Context, tx *sql.Tx, item recoveryCandidate) (recoveryCandidate, bool, error) {
-	current := item
-	seen := map[string]bool{}
-	for range 64 {
-		if seen[current.id] {
-			return recoveryCandidate{}, false, nil
-		}
-		seen[current.id] = true
-		if isRecoveryFamilyRoot(current) {
-			return current, true, nil
-		}
-		if !isRecoveryFamilyResolver(current) || current.recoveryOf == "" {
-			return recoveryCandidate{}, false, nil
-		}
-		parent, err := readRecoveryNode(ctx, tx, current.recoveryOf)
-		if errors.Is(err, sql.ErrNoRows) {
-			return recoveryCandidate{}, false, nil
-		}
-		if err != nil {
-			return recoveryCandidate{}, false, err
-		}
-		if !sameRecoveryFamily(current, parent) {
-			return recoveryCandidate{}, false, nil
-		}
-		current = parent
+func resolveOperationFamilySettled(ctx context.Context, tx *sql.Tx, op Operation, settledRoots map[string]bool) (bool, error) {
+	root, err := resolveFamilyRoot(ctx, tx, op)
+	if errors.Is(err, ErrConflict) {
+		return false, nil
 	}
-	return recoveryCandidate{}, false, nil
-}
-
-func readRecoveryNode(ctx context.Context, tx *sql.Tx, id string) (recoveryCandidate, error) {
-	var node recoveryCandidate
-	err := tx.QueryRowContext(ctx, `SELECT id,kind,state,app,COALESCE(plan_id,''),secret_ref,COALESCE(recovery_of,''),COALESCE(effect_state,'')
-		FROM operations WHERE id=?`, id).
-		Scan(&node.id, &node.kind, &node.state, &node.app, &node.planID, &node.secretRef, &node.recoveryOf, &node.effectState)
-	return node, err
-}
-
-func isRecoveryFamilyRoot(node recoveryCandidate) bool {
-	if node.recoveryOf != "" {
-		return false
+	if err != nil {
+		return false, err
 	}
-	switch node.kind {
-	case ops.Deploy, ops.SecretSet, ops.SQLiteRetire:
-		return true
-	default:
-		return false
+	if settledRoots[root.ID] {
+		return true, nil
 	}
-}
-
-func isRecoveryFamilyResolver(node recoveryCandidate) bool {
-	return node.kind == ops.Resolve || node.kind == ops.SQLiteRetireResolve
-}
-
-func sameRecoveryFamily(child, parent recoveryCandidate) bool {
-	if parent.app != child.app || parent.state != ops.RecoveryRequired {
-		return false
-	}
-	if child.kind == ops.SQLiteRetireResolve {
-		return parent.kind == ops.SQLiteRetire && parent.planID == "" && child.planID == ""
-	}
-	if child.kind != ops.Resolve {
-		return false
-	}
-	if parent.kind != ops.Deploy && parent.kind != ops.SecretSet && parent.kind != ops.Resolve {
-		return false
-	}
-	return parent.planID == child.planID && parent.secretRef == child.secretRef
-}
-
-func recoveryFamilySettled(ctx context.Context, tx *sql.Tx, root recoveryCandidate) (bool, error) {
 	var settled bool
-	if root.kind == ops.SQLiteRetire {
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM operations
-			WHERE recovery_of=? AND kind='sqlite_retire_resolve' AND app=?
-			  AND state IN ('succeeded','rolled_back')
-		)`, root.id, root.app).Scan(&settled)
-		return settled, err
-	}
-	err := tx.QueryRowContext(ctx, `WITH RECURSIVE family(id,state,depth) AS (
+	err = tx.QueryRowContext(ctx, `WITH RECURSIVE family(id,state,depth) AS (
 		SELECT id,state,0 FROM operations
 		WHERE recovery_of=? AND kind='resolve' AND app=? AND COALESCE(plan_id,'')=? AND secret_ref=?
 		UNION ALL
 		SELECT o.id,o.state,f.depth+1 FROM operations o JOIN family f ON o.recovery_of=f.id
 		WHERE f.depth<64 AND o.kind='resolve' AND o.app=? AND COALESCE(o.plan_id,'')=? AND o.secret_ref=?
 	) SELECT EXISTS (SELECT 1 FROM family WHERE state IN ('succeeded','rolled_back'))`,
-		root.id, root.app, root.planID, root.secretRef,
-		root.app, root.planID, root.secretRef).Scan(&settled)
-	return settled, err
+		root.ID, root.App, root.PlanID, root.SecretRef,
+		root.App, root.PlanID, root.SecretRef).Scan(&settled)
+	if err != nil || !settled {
+		return false, err
+	}
+	settledRoots[root.ID] = true
+	return true, nil
+}
+
+func sqliteRetireFamilySettled(ctx context.Context, tx *sql.Tx, op Operation, settledRoots map[string]bool) (bool, error) {
+	rootID, ok, err := sqliteRetireRootID(ctx, tx, op)
+	if err != nil || !ok {
+		return false, err
+	}
+	if settledRoots[rootID] {
+		return true, nil
+	}
+	var settled bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM operations
+		WHERE recovery_of=? AND kind='sqlite_retire_resolve' AND app=?
+		  AND state IN ('succeeded','rolled_back')
+	)`, rootID, op.App).Scan(&settled)
+	if err != nil || !settled {
+		return false, err
+	}
+	settledRoots[rootID] = true
+	return true, nil
+}
+
+func sqliteRetireRootID(ctx context.Context, tx *sql.Tx, op Operation) (string, bool, error) {
+	if op.Kind == ops.SQLiteRetire {
+		return op.ID, op.RecoveryOf == "", nil
+	}
+	if op.RecoveryOf == "" || op.PlanID != "" {
+		return "", false, nil
+	}
+	parent, err := scanOperation(tx.QueryRowContext(ctx,
+		"SELECT id,COALESCE(plan_id,''),requester,idempotency_key,state,created_at,updated_at,kind,app,secret_ref,recovery_of FROM operations WHERE id=?",
+		op.RecoveryOf))
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	valid := parent.Kind == ops.SQLiteRetire && parent.RecoveryOf == "" && parent.App == op.App && parent.State == ops.RecoveryRequired && parent.PlanID == ""
+	return parent.ID, valid, nil
+}
+
+func sqlitePreparationResolved(ctx context.Context, tx *sql.Tx, op Operation, settledPreps map[string]bool) (bool, error) {
+	_, in, err := readSQLiteTask(ctx, tx, op)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if settledPreps[in.PreparationID] {
+		return checkFenceOwnerCleared(ctx, tx, op.ID)
+	}
+	settled, err := sqlitePreparationChainSettled(ctx, tx, in.PreparationID, op.ID)
+	if err != nil || !settled {
+		return false, err
+	}
+	settledPreps[in.PreparationID] = true
+	return true, nil
+}
+
+func sqlitePreparationChainSettled(ctx context.Context, tx *sql.Tx, startPrepID, opID string) (bool, error) {
+	prepID := startPrepID
+	seen := map[string]bool{}
+	for range 64 {
+		if seen[prepID] {
+			return false, nil
+		}
+		seen[prepID] = true
+		prep, err := readSQLitePreparation(ctx, tx, prepID)
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if prep.consumer == nil {
+			if prep.state != ops.Succeeded {
+				return false, nil
+			}
+			return checkFenceOwnerCleared(ctx, tx, opID)
+		}
+		switch prep.consumer.Kind {
+		case sqliteprep.SupersedeConsumer:
+			prepID = prep.consumer.SuccessorID
+		case sqliteprep.AbandonConsumer:
+			return checkSQLiteFenceReleased(ctx, tx, prep.intent.Scope.DatabaseID, prep.intent.Fence.ID, opID)
+		case sqliteprep.ReviewedConsumer:
+			return checkFenceOwnerCleared(ctx, tx, opID)
+		default:
+			return false, nil
+		}
+	}
+	return false, nil
+}
+
+func checkFenceOwnerCleared(ctx context.Context, tx *sql.Tx, opID string) (bool, error) {
+	var fenced bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM databases WHERE fence_owner=?)", opID).Scan(&fenced)
+	return !fenced, err
+}
+
+func checkSQLiteFenceReleased(ctx context.Context, tx *sql.Tx, dbID data.DatabaseID, fenceID data.FenceID, opID string) (bool, error) {
+	var fenced bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM databases WHERE (id=? AND fence_id=?) OR fence_owner=?)", dbID, fenceID, opID).Scan(&fenced)
+	return !fenced, err
 }

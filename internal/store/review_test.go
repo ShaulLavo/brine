@@ -5,6 +5,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -198,6 +199,87 @@ func TestCoherentReviewAllowsHistoricalReconcileAndSettledResolverSiblings(t *te
 	}
 }
 
+func TestCoherentReviewAllowsMoreThan64SettledRecoveryReceipts(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	in := fixture(t)
+	p, err := plan.Build(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePlan(ctx, p, in.Desired); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenReadOnly(ctx, s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ro.Close() }()
+
+	// Create 33 settled recovery families, each leaving 2 recovery_required rows (66 total > 64).
+	for i := range 33 {
+		settleDeployRecoveryFamily(t, s, p.Hash, i)
+	}
+	review, err := ro.BeginDeploymentStateReview(ctx, "hello", nil)
+	if err != nil {
+		t.Fatalf("66 settled recovery_required receipts blocked state review: %v", err)
+	}
+	if _, err := ro.FinishDeploymentReview(ctx, "hello", review.Cursor, p.Target); err != nil {
+		t.Fatalf("66 settled receipts blocked finish review: %v", err)
+	}
+	cpReview, err := ro.BeginDeploymentCheckpointReview(ctx, DeploymentCheckpointQuery{App: "hello", Step: "release", PlanID: p.Hash})
+	if err != nil {
+		t.Fatalf("66 settled recovery_required receipts blocked checkpoint review: %v", err)
+	}
+	if _, err := ro.FinishDeploymentReview(ctx, "hello", cpReview.Cursor, p.Target); err != nil {
+		t.Fatalf("66 settled receipts blocked checkpoint finish: %v", err)
+	}
+
+	// One unsettled recovery receipt after the 66 settled ones must still return ErrConflict.
+	unsettled, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: p.Hash}, "requester", "unsettled-after-66")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, unsettled.ID, ops.RecoveryRequired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ro.BeginDeploymentStateReview(ctx, "hello", nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for unsettled receipt after 66 settled ones, got %v", err)
+	}
+	if _, err := ro.BeginDeploymentCheckpointReview(ctx, DeploymentCheckpointQuery{App: "hello", Step: "release", PlanID: p.Hash}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for checkpoint after 66 settled ones, got %v", err)
+	}
+}
+
+func settleDeployRecoveryFamily(t *testing.T, s *Store, planHash string, idx int) {
+	t.Helper()
+	ctx := t.Context()
+	root, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: planHash}, "requester", fmt.Sprintf("root-%d", idx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, root.ID, ops.RecoveryRequired); err != nil {
+		t.Fatal(err)
+	}
+	sibling, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.Resolve, PlanID: planHash, RecoveryOf: root.ID}, "requester", fmt.Sprintf("sib-%d", idx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, sibling.ID, ops.RecoveryRequired); err != nil {
+		t.Fatal(err)
+	}
+	winner, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.Resolve, PlanID: planHash, RecoveryOf: root.ID}, "requester", fmt.Sprintf("win-%d", idx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, winner.ID, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, winner.ID, ops.Succeeded); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOpenReadOnlyRefusesMissingEmptyCorruptPartialAndOldStores(t *testing.T) {
 	ctx := t.Context()
 	// Missing dir
@@ -239,13 +321,17 @@ func TestOpenReadOnlyRefusesMissingEmptyCorruptPartialAndOldStores(t *testing.T)
 	if _, err := OpenReadOnly(ctx, oldDir); !errors.As(err, &schemaErr) {
 		t.Fatalf("expected SchemaError for v37 db, got %v", err)
 	}
-	// Partial current-version (v38) catalog missing backup_points table or target row.
+	// Partial or malformed current-version (v38) catalog checks across all openers.
 	for _, tc := range []struct {
 		name string
 		sql  string
 	}{
 		{"missing_backup_points_table", "DROP TABLE backup_points"},
 		{"missing_target_singleton", "DELETE FROM target"},
+		{"trigger_replacing_backup_points", "DROP TABLE backup_points; CREATE TRIGGER backup_points AFTER INSERT ON target BEGIN SELECT 1; END"},
+		{"extra_sqlite_prefixed_table", "CREATE TABLE sqliteXunexpected(id INTEGER PRIMARY KEY) STRICT"},
+		{"extra_sqlite_prefixed_trigger", "CREATE TRIGGER sqliteXunexpected AFTER INSERT ON target BEGIN SELECT 1; END"},
+		{"extra_normal_trigger", "CREATE TRIGGER extra_unexpected AFTER INSERT ON target BEGIN SELECT 1; END"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertPartialV38Refused(t, tc.name, tc.sql)
@@ -280,5 +366,11 @@ func assertPartialV38Refused(t *testing.T, name, stmt string) {
 	}
 	if err := CheckInitialized(ctx, partialDir); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("CheckInitialized on %s = %v, want ErrInvalid", name, err)
+	}
+	if err := inspectImmutableSchema(ctx, partialDir); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("inspectImmutableSchema on %s = %v, want ErrInvalid", name, err)
+	}
+	if err := inspectSnapshotSchema(ctx, partialDir); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("inspectSnapshotSchema on %s = %v, want ErrInvalid", name, err)
 	}
 }

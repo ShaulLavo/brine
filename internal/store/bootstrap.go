@@ -532,18 +532,20 @@ func verifyV38Catalog(ctx context.Context, db *sql.DB) error {
 }
 
 func verifyV38Tables(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, "SELECT name FROM sqlite_schema WHERE type IN ('table','trigger') AND name NOT LIKE 'sqlite_%' ORDER BY name")
+	rows, err := db.QueryContext(ctx, `SELECT type, name FROM sqlite_schema
+		WHERE type='trigger' OR (type='table' AND substr(name, 1, 7) <> 'sqlite_')
+		ORDER BY type, name`)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
 	index := 0
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var kind, name string
+		if err := rows.Scan(&kind, &name); err != nil {
 			return err
 		}
-		if index >= len(expectedV38Tables) || name != expectedV38Tables[index] {
+		if kind != "table" || index >= len(expectedV38Tables) || name != expectedV38Tables[index] {
 			return ErrInvalid
 		}
 		index++
