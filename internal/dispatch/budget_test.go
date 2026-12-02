@@ -42,7 +42,7 @@ func TestOperationBudgetsKeepStandardCallsShort(t *testing.T) {
 			t.Fatal("unrelated operation gained a review budget", operation)
 		}
 	}
-	for _, operation := range []string{"plan", "lifecycle", "rollback"} {
+	for _, operation := range []string{"plan", "lifecycle", "rollback", "deploy_state", "deploy_checkpoint", "data_prepare_plan"} {
 		if OperationTimeout(operation) != PlanWorkTimeout || CallTimeout(operation) != RequestTimeout+PlanWorkTimeout+ReviewCleanupTimeout+SSHConnectTimeout {
 			t.Fatal("planning budget does not cover inventory and image resolution", operation)
 		}
