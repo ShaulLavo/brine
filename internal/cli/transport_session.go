@@ -26,7 +26,7 @@ func bindTransportSession(deps Dependencies, flags operationFlags) (func() error
 		LookPath:      deps.TransportLookPath,
 	})
 	deps.OperationClient = session
-	return session.Close, deps, nil
+	return closeOnHangup(session.Close), deps, nil
 }
 
 func bindMultiRPCSession(deps Dependencies, flags operationFlags, multiRPC bool) (func() error, Dependencies, error) {
