@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/charmbracelet/x/vt"
 )
 
 // These tests run the real RunTUI: Bubble Tea, its input reader and renderer,
@@ -44,7 +46,7 @@ func await(t *testing.T, done <-chan runOutcome) runOutcome {
 			t.Fatalf("runner returned %T, not the final TUI model", outcome.final)
 		}
 		return outcome
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("RunTUI did not end")
 	}
 	return runOutcome{}
@@ -63,20 +65,87 @@ func pipe(t *testing.T) (*os.File, *os.File) {
 	return r, w
 }
 
-// lockedBuffer collects renderer output written from Bubble Tea's goroutines.
+// lockedBuffer collects terminal output written from Bubble Tea's goroutines
+// or read from a PTY master.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
+	// A buffer from newScreenBuffer also renders the output through a terminal
+	// emulator and keeps each distinct screen. The renderer redraws only changed
+	// cells, with cursor moves, inserts and repeats, so text on screen need not
+	// appear contiguously in the raw bytes.
+	term    *vt.Emulator
+	onlcr   bool
+	screens []string
+}
+
+// Bubble Tea's window when it writes straight to a buffer (see tuiTerminal.run).
+const testTermWidth, testTermHeight = 80, 24
+
+// newTUIOutput captures a TUI that writes straight to the buffer. No line
+// discipline sits in between, so the buffer applies a tty's LF to CRLF output
+// translation, which the renderer relies on.
+func newTUIOutput(t *testing.T) *lockedBuffer {
+	return newScreenBuffer(t, testTermWidth, testTermHeight, true)
+}
+
+func newScreenBuffer(t *testing.T, width, height int, onlcr bool) *lockedBuffer {
+	t.Helper()
+	b := &lockedBuffer{term: vt.NewEmulator(width, height), onlcr: onlcr}
+	// The emulator answers terminal queries on its input pipe; drain it so the
+	// answers never block Write. Closing the emulator ends the drain.
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		_, _ = io.Copy(io.Discard, b.term)
+	}()
+	t.Cleanup(func() {
+		b.mu.Lock()
+		_ = b.term.Close()
+		b.mu.Unlock()
+		<-drained
+	})
+	return b
 }
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.render(p)
 	return b.buf.Write(p)
+}
+
+// render feeds the emulator and records the screen; b.mu is held.
+func (b *lockedBuffer) render(p []byte) {
+	if b.term == nil {
+		return
+	}
+	if b.onlcr {
+		p = bytes.ReplaceAll(p, []byte("\n"), []byte("\r\n"))
+	}
+	_, _ = b.term.Write(p)
+	screen := b.term.String()
+	if n := len(b.screens); n == 0 || b.screens[n-1] != screen {
+		b.screens = append(b.screens, screen)
+	}
+}
+
+// shown reports whether text appeared on one of the screens drawn so far.
+func (b *lockedBuffer) shown(t *testing.T, text string) bool {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.term == nil {
+		t.Fatal("screen text needs a buffer from newScreenBuffer")
+	}
+	return slices.ContainsFunc(b.screens, func(screen string) bool { return strings.Contains(screen, text) })
 }
 
 func requireIOFailure(t *testing.T, err, cause error) {
 	t.Helper()
+	if err == nil {
+		t.Fatalf("command succeeded; want internal_error caused by %v", cause)
+	}
 	if result.Classify(err).Code() != result.InternalError || result.ExitCode(err) != 1 || !errors.Is(err, cause) {
 		t.Fatalf("error = %v (%s); want internal_error caused by %v", err, result.Classify(err).Code(), cause)
 	}
@@ -256,7 +325,7 @@ func TestRunTUIRejectsUninterruptibleBorrowedInput(t *testing.T) {
 		_ = writer.Close()
 		select {
 		case <-tracked.ended:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testHangCap):
 			t.Fatal("borrowed pipe read did not drain after test cleanup")
 		}
 		t.Fatalf("unsupported borrowed input was read and outlived admission: %v", outcome.err)
@@ -264,7 +333,7 @@ func TestRunTUIRejectsUninterruptibleBorrowedInput(t *testing.T) {
 		if result.Classify(outcome.err).Code() != result.TUITerminalRequired {
 			t.Fatalf("unsupported input returned %v", outcome.err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("unsupported input was neither refused nor read")
 	}
 	if err := writer.Close(); err != nil {
@@ -282,14 +351,16 @@ func writeKeys(t *testing.T, output io.Writer, keys string) {
 	}
 }
 
+// testHangCap is how long a test waits for an outcome before it fails. It only
+// turns a hang into a failure and is not a speed budget: it must hold on a
+// loaded machine and under -race. Speed belongs in benchmarks.
+const testHangCap = 2 * time.Minute
+
 func waitForOutput(t *testing.T, out *lockedBuffer, text string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testHangCap)
 	for time.Now().Before(deadline) {
-		out.mu.Lock()
-		found := strings.Contains(out.buf.String(), text)
-		out.mu.Unlock()
-		if found {
+		if out.shown(t, text) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)

@@ -18,7 +18,7 @@ import (
 )
 
 type applyOutput struct {
-	output lockedBuffer
+	output *lockedBuffer
 	fail   atomic.Bool
 	short  bool
 }
@@ -56,9 +56,9 @@ func testPendingApplyRunner(t *testing.T, ending string) {
 	t.Helper()
 	input, keys := pipe(t)
 	guardedInput := &applyInput{File: input}
-	output := &applyOutput{short: ending == "short write"}
+	output := &applyOutput{output: newTUIOutput(t), short: ending == "short write"}
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started, canceled := make(chan string, 1), make(chan string, 1)
 	host := &lifecycleWireHost{t: t, action: actionRestart, final: "succeeded"}
@@ -83,16 +83,16 @@ func testPendingApplyRunner(t *testing.T, ending string) {
 	go func() {
 		done <- Execute(deps, []string{"tui", "--target", "fixture", "--config-dir", lifecycleSelection.configDir})
 	}()
-	waitForOutput(t, &output.output, "fixture-api")
+	waitForOutput(t, output.output, "fixture-api")
 	writeKeys(t, keys, "\rp\r")
-	waitForOutput(t, &output.output, "a apply")
+	waitForOutput(t, output.output, "a apply")
 	writeKeys(t, keys, "ay")
 	receive(t, started, "apply")
 	endPendingRunner(t, ending, keys, guardedInput, output, cancel)
 	var err error
 	select {
 	case err = <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("pending acceptance blocked terminal cleanup")
 	}
 	receive(t, canceled, "apply")

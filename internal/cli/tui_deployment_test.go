@@ -311,9 +311,9 @@ func testDeploymentEntryRunner(t *testing.T) {
 func runDeploymentEntry(t *testing.T, failure string) {
 	t.Helper()
 	input, keys := pipe(t)
-	output := &lockedBuffer{}
+	output := newTUIOutput(t)
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started, canceled := make(chan string, 1), make(chan string, 1)
 	h := &deploymentWireHost{t: t, kind: plan.Create, failure: failure}

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
 	"github.com/ShaulLavo/brine/internal/data"
@@ -656,7 +655,7 @@ func TestDeploymentApprovalStopsAtNewlineAndCancelsBorrowedInput(t *testing.T) {
 	if _, err = output.Write([]byte("yes\n")); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
 	defer cancel()
 	if err = readDeploymentApproval(ctx, input); err != nil {
 		t.Fatal("waited for EOF", err)

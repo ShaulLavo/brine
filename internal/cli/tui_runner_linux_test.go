@@ -8,16 +8,21 @@ import (
 	"os"
 	"syscall"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"golang.org/x/sys/unix"
 )
 
 // openTestPTY returns a pseudo-terminal pair sized 80x24. The test process
-// does not take it as its controlling terminal.
+// does not take it as its controlling terminal. The master is opened
+// non-blocking so os.NewFile registers it with the runtime poller: Close then
+// wakes a collector parked in Read and releases the descriptor at once, which
+// hangs up the slave. A blocking master would leave that Read parked, and its
+// close postponed, until the slave wrote again or closed.
 func openTestPTY(t *testing.T) (*os.File, *os.File) {
 	t.Helper()
-	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		t.Skip("PTY unavailable", err)
 	}
@@ -41,9 +46,29 @@ func openTestPTY(t *testing.T) (*os.File, *os.File) {
 	return master, slave
 }
 
+// newPTYScreen renders a PTY master's output at the PTY's own size. The bytes
+// already passed the slave's line discipline, so they go through unchanged.
+func newPTYScreen(t *testing.T, master *os.File) *lockedBuffer {
+	t.Helper()
+	raw, err := master.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var size *unix.Winsize
+	// Control, unlike Fd, leaves the master in the runtime poller.
+	if ctlErr := raw.Control(func(fd uintptr) { size, err = unix.IoctlGetWinsize(int(fd), unix.TIOCGWINSZ) }); ctlErr != nil {
+		t.Fatal(ctlErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newScreenBuffer(t, int(size.Col), int(size.Row), false)
+}
+
 // collect copies terminal output until the master is closed or hung up.
-func collect(master *os.File) *lockedBuffer {
-	out := &lockedBuffer{}
+func collect(t *testing.T, master *os.File) *lockedBuffer {
+	t.Helper()
+	out := newPTYScreen(t, master)
 	go func() {
 		buf := make([]byte, 4096)
 		for {
@@ -55,6 +80,30 @@ func collect(master *os.File) *lockedBuffer {
 		}
 	}()
 	return out
+}
+
+// The collector drains every byte and parks in Read while the slave stays
+// open; closing the master must still end it.
+func TestOpenTestPTYMasterCloseStopsParkedCollector(t *testing.T) {
+	master, slave := openTestPTY(t)
+	// Only a descriptor registered with the runtime poller accepts deadlines,
+	// and only such a descriptor lets Close wake a parked Read.
+	if err := master.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatal("PTY master is outside the runtime poller:", err)
+	}
+	collected, joined := collectDiagnosisPTY(t, master)
+	if _, err := slave.WriteString("drained\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitForOutput(t, collected, "drained")
+	if err := master.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-joined:
+	case <-time.After(testHangCap):
+		t.Fatal("closing the master left the collector blocked in Read")
+	}
 }
 
 func noFallback(t *testing.T) func() (*os.File, error) {
@@ -72,7 +121,7 @@ func TestRunTUITerminalStdinKeepsRawModeAndDescriptor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := collect(master)
+	out := collect(t, master)
 	terminal := tuiTerminal{stdin: slave, openTTY: noFallback(t)}
 	done := runSession(context.Background(), fixtureHost(), func(ctx context.Context, m tea.Model) (tea.Model, error) {
 		return terminal.run(ctx, m, nil, slave)
@@ -98,7 +147,7 @@ func TestRunTUITerminalStdinKeepsRawModeAndDescriptor(t *testing.T) {
 
 func TestRunTUITerminalHangupEndsSession(t *testing.T) {
 	master, slave := openTestPTY(t)
-	collect(master)
+	collect(t, master)
 	host := newBlockingHost()
 	terminal := tuiTerminal{stdin: slave, openTTY: noFallback(t)}
 	done := runSession(context.Background(), host, func(ctx context.Context, m tea.Model) (tea.Model, error) {
@@ -126,7 +175,7 @@ func TestRunTUIWrappedInputKeepsRawMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := collect(master)
+	out := collect(t, master)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := runSession(ctx, fixtureHost(), func(ctx context.Context, m tea.Model) (tea.Model, error) {
@@ -168,7 +217,7 @@ func TestRunTUIWrappedOutputKeepsWindowSize(t *testing.T) {
 	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 30, Col: 100}); err != nil {
 		t.Fatal(err)
 	}
-	out := collect(master)
+	out := collect(t, master)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := runSession(ctx, fixtureHost(), func(ctx context.Context, m tea.Model) (tea.Model, error) {

@@ -66,12 +66,12 @@ type deploymentEngineFixture struct {
 
 func newDeploymentEngineFixture(t *testing.T, pullFail, holdPull bool) *deploymentEngineFixture {
 	t.Helper()
-	root := t.TempDir()
+	root := memoryTempDir(t)
 	stateDir := filepath.Join(root, "state")
 	if err := os.Mkdir(stateDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*testHangCap)
 	f := &deploymentEngineFixture{t: t, ctx: ctx, cancel: cancel, pullFail: pullFail, gate: make(chan struct{}), pullGate: make(chan struct{}), pulling: make(chan struct{}), done: make(chan struct{})}
 	t.Cleanup(f.cleanup)
 	var err error
@@ -97,7 +97,7 @@ func newDeploymentEngineFixture(t *testing.T, pullFail, holdPull bool) *deployme
 	service := host.Service{Store: f.state, Inventory: f, Policy: f, Images: f, Requester: "a3-fixture"}
 	runtime := &podman.Fake{PullFunc: f.pull, InspectFunc: f.inspect, ContainerStateFunc: f.containerState}
 	manager := &systemd.Fake{DaemonReloadFunc: f.reload, StartFunc: f.start, IsActiveFunc: f.isActive, ShowFunc: f.show, JobPendingFunc: f.jobPending}
-	engine := apply.Executor{Journal: f.state, Releases: deploymentEngineReleases{f.state}, Plans: f.state, Podman: runtime, Systemd: manager, Units: f, Routes: f, Health: f, EffectTimeout: 5 * time.Second}
+	engine := apply.Executor{Journal: f.state, Releases: deploymentEngineReleases{f.state}, Plans: f.state, Podman: runtime, Systemd: manager, Units: f, Routes: f, Health: f}
 	f.runner = jobs.Runner{Store: f.state, Executor: host.Executor{Service: service, Engine: engine}}
 	f.server = dispatch.NewServer("a3-fixture", f).WithJobs(jobs.Service{Store: f.state, Launcher: f, Requester: service.Requester}, service.Authorize)
 	f.server.Planner, f.server.Apps = service, apps.Service{Store: f.state, Inventory: f}
@@ -107,6 +107,24 @@ func newDeploymentEngineFixture(t *testing.T, pullFail, holdPull bool) *deployme
 		close(f.pullGate)
 	}
 	return f
+}
+
+// memoryTempDir returns a test directory on tmpfs when /dev/shm is usable,
+// else an ordinary one. The store syncs every commit, so on a disk shared with
+// other jobs one slow sync can outlast the host's journal and request budgets.
+// This fixture tests the release engine and its clients, not storage latency.
+func memoryTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/dev/shm", "brine-cli-test-")
+	if err != nil {
+		return t.TempDir()
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	return dir
 }
 
 func deploymentEngineBytes(t *testing.T, path string) []byte {
@@ -145,7 +163,7 @@ func deploymentEngineWait(t *testing.T, done <-chan struct{}, label string) {
 	t.Helper()
 	select {
 	case <-done:
-	case <-time.After(20 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatalf("%s did not finish", label)
 	}
 }
@@ -449,7 +467,7 @@ func (r deploymentEngineDiagnosis) Read(ctx context.Context, request diagnose.Re
 	if !errors.Is(err, store.ErrNotFound) {
 		return diagnose.Report{}, r.fixture.unexpected("diagnosis of committed app would allow a loopback probe")
 	}
-	return (diagnose.Reader{Store: r.fixture.state, Inventory: r.fixture, Timeout: 5 * time.Second}).Read(ctx, request)
+	return (diagnose.Reader{Store: r.fixture.state, Inventory: r.fixture}).Read(ctx, request)
 }
 
 func deploymentEngineSpec(t *testing.T, dir string, content []byte) string {

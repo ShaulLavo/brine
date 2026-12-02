@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ShaulLavo/brine/internal/apps"
@@ -29,7 +28,7 @@ func TestRunTUIOperationDetachCancelsOnlyClientRead(t *testing.T) {
 func testOperationDetach(t *testing.T, ending string) {
 	t.Helper()
 	input, writer := pipe(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started, canceled := make(chan string, 1), make(chan string, 1)
 	host := fixtureHost()

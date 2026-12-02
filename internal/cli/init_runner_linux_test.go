@@ -29,15 +29,14 @@ func checkInitRunner(t *testing.T, ending string) {
 	dir := t.TempDir()
 	input, keys := pipe(t)
 	guardedInput := &applyInput{File: input}
-	output := &applyOutput{short: ending == "short write"}
+	output := &applyOutput{output: newTUIOutput(t), short: ending == "short write"}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Log(outputText(output))
 		}
 	})
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	t.Cleanup(cancel)
+	ctx, cancel := context.WithCancel(t.Context())
 	deps := initNoHostDependencies(t, output, &diagnostics)
 	deps.Context, deps.Stdin = ctx, input
 	withTestTerminal(t, &deps)
@@ -51,10 +50,14 @@ func checkInitRunner(t *testing.T, ending string) {
 		if tiny, ok := final.(initTinyModel); ok {
 			final = tiny.initModel
 		}
-		if ending == "approved runner failure" {
-			return final, errors.Join(err, io.ErrClosedPipe)
+		if ending != "approved runner failure" {
+			return final, err
 		}
-		return final, err
+		if m, ok := final.(initModel); err != nil || !ok || m.phase != initApproved {
+			t.Errorf("runner ended unapproved before the injected failure: %T, %v", final, err)
+			return final, err
+		}
+		return final, errInjectedInitRunner
 	}
 	done := make(chan error, 1)
 	finished := false
@@ -63,7 +66,7 @@ func checkInitRunner(t *testing.T, ending string) {
 	if ending == "tiny" {
 		endInitTiny(t, keys)
 	} else {
-		waitForOutput(t, &output.output, "a create")
+		waitForOutput(t, output.output, "a create")
 		endInitRunner(t, ending, keys, guardedInput, output, cancel)
 	}
 	err := awaitInitCommand(t, done)
@@ -107,7 +110,7 @@ func endInitRunner(t *testing.T, ending string, keys *os.File, input *applyInput
 	switch ending {
 	case "approve", "approved runner failure":
 		writeKeys(t, keys, "a")
-		waitForOutput(t, &output.output, "Confirm: create")
+		waitForOutput(t, output.output, "Confirm: create")
 		writeKeys(t, keys, "y")
 	case "cancel":
 		writeKeys(t, keys, "q")
@@ -135,7 +138,7 @@ func awaitInitCommand(t *testing.T, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(6 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("init runner did not end")
 	}
 	return nil
@@ -159,11 +162,21 @@ func checkInitRunnerResult(t *testing.T, dir, ending string, err error) {
 			t.Fatalf("interrupt = %v", err)
 		}
 	default:
-		if err == nil || result.ExitCode(err) != 1 {
-			t.Fatalf("I/O failure = %v", err)
-		}
+		requireIOFailure(t, err, initIOCause[ending])
 	}
 	assertInitFiles(t, dir, nil)
+}
+
+var errInjectedInitRunner = errors.New("injected runner failure after approval")
+
+// initIOCause is the error each I/O ending must surface, so an ending that
+// leaves the runner waiting cannot pass as a generic exit code 1.
+var initIOCause = map[string]error{
+	"eof":                     io.EOF,
+	"read error":              io.ErrUnexpectedEOF,
+	"write error":             io.ErrClosedPipe,
+	"short write":             io.ErrShortWrite,
+	"approved runner failure": errInjectedInitRunner,
 }
 
 func checkInitPTYApproval(t *testing.T) {
@@ -173,8 +186,7 @@ func checkInitPTYApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	t.Cleanup(cancel)
+	ctx, cancel := context.WithCancel(t.Context())
 	output := collectInitPTY(t, master, slave)
 	var diagnostics bytes.Buffer
 	deps := initNoHostDependencies(t, slave, &diagnostics)
@@ -205,14 +217,14 @@ func checkInitPTYApproval(t *testing.T) {
 
 func collectInitPTY(t *testing.T, master, slave *os.File) *lockedBuffer {
 	t.Helper()
-	out := &lockedBuffer{}
+	out := newPTYScreen(t, master)
 	done := make(chan struct{})
 	go func() { _, _ = io.Copy(out, master); close(done) }()
 	t.Cleanup(func() {
 		_ = slave.Close()
 		select {
 		case <-done:
-		case <-time.After(time.Second):
+		case <-time.After(testHangCap):
 			t.Error("PTY reader did not stop")
 		}
 		_ = master.Close()
@@ -231,7 +243,7 @@ func cleanupInitRunner(t *testing.T, cancel context.CancelFunc, keys *os.File, d
 	}
 	select {
 	case <-done:
-	case <-time.After(6 * time.Second):
+	case <-time.After(testHangCap):
 		t.Error("init command outlived cleanup")
 	}
 }

@@ -18,7 +18,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/transport"
-	"github.com/charmbracelet/x/ansi"
 )
 
 type deploymentEngineSession struct {
@@ -35,8 +34,8 @@ type deploymentEngineSession struct {
 func startDeploymentEngineSession(t *testing.T, f *deploymentEngineFixture, entry tuiEntry, client OperationClient) *deploymentEngineSession {
 	t.Helper()
 	input, keys := pipe(t)
-	s := &deploymentEngineSession{input: &applyInput{File: input}, keys: keys, output: &applyOutput{}, final: make(chan tuiModel, 1), changes: make(chan struct{}, 1)}
-	ctx, cancel := context.WithTimeout(f.ctx, 45*time.Second)
+	s := &deploymentEngineSession{input: &applyInput{File: input}, keys: keys, output: &applyOutput{output: newTUIOutput(t)}, final: make(chan tuiModel, 1), changes: make(chan struct{}, 1)}
+	ctx, cancel := context.WithCancel(f.ctx)
 	s.cancel = cancel
 	deps := f.dependencies()
 	deps.Context, deps.Stdin, deps.Stdout, deps.Stderr = ctx, input, deploymentEngineOutput{s}, &s.diagnostics
@@ -273,7 +272,7 @@ func deploymentEngineReceive[T any](t *testing.T, values <-chan T) T {
 	select {
 	case value := <-values:
 		return value
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("request was not observed")
 	}
 	var zero T
@@ -293,13 +292,10 @@ func (w deploymentEngineOutput) Write(p []byte) (int, error) {
 
 func (s *deploymentEngineSession) wait(t *testing.T, text string) {
 	t.Helper()
-	timer := time.NewTimer(5 * time.Second)
+	timer := time.NewTimer(testHangCap)
 	defer timer.Stop()
 	for {
-		s.output.output.mu.Lock()
-		found := strings.Contains(ansi.Strip(s.output.output.buf.String()), text)
-		s.output.output.mu.Unlock()
-		if found {
+		if s.output.output.shown(t, text) {
 			return
 		}
 		select {
@@ -315,7 +311,7 @@ func deploymentEngineFinal(t *testing.T, models <-chan tuiModel) tuiModel {
 	select {
 	case model := <-models:
 		return model
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("runner did not return its final model")
 	}
 	return tuiModel{}

@@ -127,9 +127,9 @@ func checkBlockedDiagnosisRunner(t *testing.T, ending string) {
 	t.Helper()
 	input, keys := pipe(t)
 	guardedInput := &applyInput{File: input}
-	output := &applyOutput{short: ending == "short write"}
+	output := &applyOutput{output: newTUIOutput(t), short: ending == "short write"}
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	h := newDiagnosisRunnerWire(t)
 	h.block, h.undrained = true, true
@@ -184,9 +184,9 @@ func checkDiagnosisRunnerError(t *testing.T, ending string, err error) {
 func checkReadyDiagnosisRunner(t *testing.T, history string) {
 	t.Helper()
 	input, keys := pipe(t)
-	output := &lockedBuffer{}
+	output := newTUIOutput(t)
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	h := newDiagnosisRunnerWire(t)
 	h.undrained, h.failTail = history != "drained", history == "failed"
@@ -248,7 +248,7 @@ func testDiagnosisPTYExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	h := newDiagnosisRunnerWire(t)
 	collected, joined := collectDiagnosisPTY(t, master)
@@ -275,19 +275,19 @@ func testDiagnosisPTYExit(t *testing.T) {
 	}
 	select {
 	case <-joined:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("PTY collector did not stop")
 	}
 }
 
 func collectDiagnosisPTY(t *testing.T, master *os.File) (*lockedBuffer, <-chan struct{}) {
 	t.Helper()
-	output, joined := &lockedBuffer{}, make(chan struct{})
+	output, joined := newPTYScreen(t, master), make(chan struct{})
 	t.Cleanup(func() {
 		_ = master.Close()
 		select {
 		case <-joined:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testHangCap):
 			t.Error("PTY collector cleanup did not join")
 		}
 	})
@@ -300,9 +300,9 @@ func collectDiagnosisPTY(t *testing.T, master *os.File) (*lockedBuffer, <-chan s
 
 func testDiagnosisRunnerLastReport(t *testing.T) {
 	input, keys := pipe(t)
-	output := &lockedBuffer{}
+	output := newTUIOutput(t)
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	h := newDiagnosisRunnerWire(t)
 	deps := diagnosisRunnerDeps(t, ctx, diagnosisRefreshFailure(h), input, input, output, &diagnostics)

@@ -255,7 +255,7 @@ func TestTUILifecycleApplyIsNotCanceledByReadNavigation(t *testing.T) {
 	var msg tea.Msg
 	select {
 	case msg = <-response:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("apply did not return")
 	}
 	m, cmd = updateTUI(m, msg)
