@@ -51,8 +51,13 @@ func closeOnHangup(closeFn func() error) (closeNow func() error) {
 	}
 }
 
+// endByHangup never returns: the runtime delivers the re-raised SIGHUP on
+// another thread, and returning would let the caller exit successfully first.
+// The os/signal receiver started by Notify keeps the runtime from reporting
+// this block as a deadlock.
 func endByHangup(closeOnce func() error) {
 	_ = closeOnce()
 	signal.Reset(syscall.SIGHUP)
 	_ = syscall.Kill(os.Getpid(), syscall.SIGHUP)
+	select {}
 }
