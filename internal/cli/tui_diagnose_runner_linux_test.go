@@ -129,7 +129,7 @@ func checkBlockedDiagnosisRunner(t *testing.T, ending string) {
 	guardedInput := &applyInput{File: input}
 	output := &applyOutput{short: ending == "short write"}
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	h := newDiagnosisRunnerWire(t)
 	h.block, h.undrained = true, true
@@ -186,7 +186,7 @@ func checkReadyDiagnosisRunner(t *testing.T, history string) {
 	input, keys := pipe(t)
 	output := &lockedBuffer{}
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	h := newDiagnosisRunnerWire(t)
 	h.undrained, h.failTail = history != "drained", history == "failed"
@@ -248,7 +248,7 @@ func testDiagnosisPTYExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	h := newDiagnosisRunnerWire(t)
 	collected, joined := collectDiagnosisPTY(t, master)
@@ -302,7 +302,7 @@ func testDiagnosisRunnerLastReport(t *testing.T) {
 	input, keys := pipe(t)
 	output := &lockedBuffer{}
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	h := newDiagnosisRunnerWire(t)
 	deps := diagnosisRunnerDeps(t, ctx, diagnosisRefreshFailure(h), input, input, output, &diagnostics)

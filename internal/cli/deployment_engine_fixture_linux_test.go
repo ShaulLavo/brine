@@ -109,15 +109,15 @@ func newDeploymentEngineFixture(t *testing.T, pullFail, holdPull bool) *deployme
 	return f
 }
 
-// memoryTempDir returns a test directory on tmpfs. The store syncs every
-// commit, so on a disk shared with other jobs one slow sync can outlast the
-// host's journal and request budgets. This fixture tests the release engine
-// and its clients, not storage latency, so its state stays in memory.
+// memoryTempDir returns a test directory on tmpfs when /dev/shm is usable,
+// else an ordinary one. The store syncs every commit, so on a disk shared with
+// other jobs one slow sync can outlast the host's journal and request budgets.
+// This fixture tests the release engine and its clients, not storage latency.
 func memoryTempDir(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/dev/shm", "brine-cli-test-")
 	if err != nil {
-		t.Fatal(err)
+		return t.TempDir()
 	}
 	t.Cleanup(func() {
 		if err := os.RemoveAll(dir); err != nil {

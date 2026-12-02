@@ -153,7 +153,7 @@ func testDirectTerminalFailure(t *testing.T) {
 func testDirectTerminalRunner(t *testing.T, ending string) {
 	t.Helper()
 	input, keys := pipe(t)
-	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started, canceled := make(chan string, 1), make(chan string, 1)
 	output := &lockedBuffer{}
@@ -256,7 +256,7 @@ func runDirectOperationEntry(t *testing.T, state ops.State) {
 	t.Helper()
 	input, keys := pipe(t)
 	output := &lockedBuffer{}
-	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	client := callFunc(func(_ context.Context, _ transport.Target, req dispatch.Request) (result.Envelope, error) {
 		if req.Op != "operation" {

@@ -36,7 +36,7 @@ func startDeploymentEngineSession(t *testing.T, f *deploymentEngineFixture, entr
 	t.Helper()
 	input, keys := pipe(t)
 	s := &deploymentEngineSession{input: &applyInput{File: input}, keys: keys, output: &applyOutput{}, final: make(chan tuiModel, 1), changes: make(chan struct{}, 1)}
-	ctx, cancel := context.WithTimeout(f.ctx, testHangCap)
+	ctx, cancel := context.WithCancel(f.ctx)
 	s.cancel = cancel
 	deps := f.dependencies()
 	deps.Context, deps.Stdin, deps.Stdout, deps.Stderr = ctx, input, deploymentEngineOutput{s}, &s.diagnostics

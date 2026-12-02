@@ -66,6 +66,11 @@ func collect(master *os.File) *lockedBuffer {
 // open; closing the master must still end it.
 func TestOpenTestPTYMasterCloseStopsParkedCollector(t *testing.T) {
 	master, slave := openTestPTY(t)
+	// Only a descriptor registered with the runtime poller accepts deadlines,
+	// and only such a descriptor lets Close wake a parked Read.
+	if err := master.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatal("PTY master is outside the runtime poller:", err)
+	}
 	collected, joined := collectDiagnosisPTY(t, master)
 	if _, err := slave.WriteString("drained\r\n"); err != nil {
 		t.Fatal(err)

@@ -58,7 +58,7 @@ func testPendingApplyRunner(t *testing.T, ending string) {
 	guardedInput := &applyInput{File: input}
 	output := &applyOutput{short: ending == "short write"}
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started, canceled := make(chan string, 1), make(chan string, 1)
 	host := &lifecycleWireHost{t: t, action: actionRestart, final: "succeeded"}

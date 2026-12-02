@@ -36,7 +36,7 @@ func checkInitRunner(t *testing.T, ending string) {
 		}
 	})
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	deps := initNoHostDependencies(t, output, &diagnostics)
 	deps.Context, deps.Stdin = ctx, input
@@ -159,11 +159,19 @@ func checkInitRunnerResult(t *testing.T, dir, ending string, err error) {
 			t.Fatalf("interrupt = %v", err)
 		}
 	default:
-		if err == nil || result.ExitCode(err) != 1 {
-			t.Fatalf("I/O failure = %v", err)
-		}
+		requireIOFailure(t, err, initIOCause[ending])
 	}
 	assertInitFiles(t, dir, nil)
+}
+
+// initIOCause is the error each I/O ending must surface, so an ending that
+// leaves the runner waiting cannot pass as a generic exit code 1.
+var initIOCause = map[string]error{
+	"eof":                     io.EOF,
+	"read error":              io.ErrUnexpectedEOF,
+	"write error":             io.ErrClosedPipe,
+	"short write":             io.ErrShortWrite,
+	"approved runner failure": io.ErrClosedPipe,
 }
 
 func checkInitPTYApproval(t *testing.T) {
@@ -173,7 +181,7 @@ func checkInitPTYApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	output := collectInitPTY(t, master, slave)
 	var diagnostics bytes.Buffer

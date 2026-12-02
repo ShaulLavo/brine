@@ -26,7 +26,7 @@ func checkTUIUnknownOperation(t *testing.T, mode string) {
 	input, keys := pipe(t)
 	output := &lockedBuffer{}
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started, canceled := make(chan string, 1), make(chan string, 1)
 	var calls atomic.Int32

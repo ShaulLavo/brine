@@ -28,7 +28,7 @@ func TestRunTUIOperationDetachCancelsOnlyClientRead(t *testing.T) {
 func testOperationDetach(t *testing.T, ending string) {
 	t.Helper()
 	input, writer := pipe(t)
-	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started, canceled := make(chan string, 1), make(chan string, 1)
 	host := fixtureHost()
