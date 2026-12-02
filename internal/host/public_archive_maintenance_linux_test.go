@@ -40,7 +40,7 @@ func publicArchiveCall(t *testing.T, h archiveHost, runtime *Runtime, operation 
 		t.Fatal(err)
 	}
 	defer clear(request)
-	factory := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) { return runtime, nil }, nil)
+	factory := newServerFactory(func(context.Context, string) (*Runtime, error) { return runtime, nil }, nil)
 	server := dispatch.NewServer("fixture", nil)
 	server.Factory = factory.Build
 	response, err := server.Handle(context.Background(), bytes.NewReader(request))

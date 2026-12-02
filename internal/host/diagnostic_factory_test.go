@@ -16,7 +16,7 @@ import (
 
 func TestFactoryDiagnosisNeverOpensMutationRuntime(t *testing.T) {
 	opens := 0
-	f := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) {
+	f := newServerFactory(func(context.Context, string) (*Runtime, error) {
 		opens++
 		return &Runtime{close: func() error { return nil }}, nil
 	}, func(context.Context) (dispatch.Inventory, error) { return nil, nil })

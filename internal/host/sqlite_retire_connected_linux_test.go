@@ -59,7 +59,7 @@ func connectRemovalRig(t *testing.T, r *removalHostRig) *connectedRemovalRig {
 	app := apps.Service{Store: r.prep.state, Inventory: r.inventory, LoadPolicy: r.host.service.Policy.Load}
 	runtime := &Runtime{Inventory: r.inventory, Runner: jobs.Runner{Store: r.prep.state, TaskHandlers: map[ops.Kind]jobs.TaskHandler{}}, Authorize: func(context.Context, dispatch.Class) error { return nil }, close: func() error { return nil }}
 	wireSQLiteRemoval(runtime, app, r.service, tasks, r.prep.state)
-	factory := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) { return runtime, nil }, nil)
+	factory := newServerFactory(func(context.Context, string) (*Runtime, error) { return runtime, nil }, nil)
 	factory.diagnosticStateDir = r.prep.root
 	t.Cleanup(func() { _ = factory.Close() })
 	blob := append([]byte("\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"), bytes.Repeat([]byte("x"), 32)...)
@@ -248,7 +248,7 @@ func TestSQLiteRetireAdapterPreservesStatelessRemoval(t *testing.T) {
 	runtime.Runner.TaskHandlers = map[ops.Kind]jobs.TaskHandler{}
 	workflow := newArchiveService(h.service, h.stateRoot, privateRemovalDirectory(t), localexec.Session{}, nil, nil, nil)
 	wireSQLiteRemoval(runtime, app, workflow, jobs.Service{Store: h.store, Launcher: h.launcher, Requester: h.service.Requester}, h.store)
-	factory := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) { return runtime, nil }, nil)
+	factory := newServerFactory(func(context.Context, string) (*Runtime, error) { return runtime, nil }, nil)
 	server, err := factory.Build(t.Context(), "lifecycle")
 	if err != nil {
 		t.Fatal(err)

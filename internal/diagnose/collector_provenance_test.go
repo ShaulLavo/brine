@@ -35,7 +35,7 @@ func (r routeFixtureRunner) RunStdout(_ context.Context, path string, args ...st
 	return out, nil
 }
 
-func collectedRouting(t *testing.T) (inventory.Collector, routeFixtureFS, routeFixtureRunner) {
+func collectedRouting(t *testing.T) inventory.Collector {
 	t.Helper()
 	f := routeFixtureFS{root: t.TempDir()}
 	write := func(path, content string) {
@@ -70,11 +70,11 @@ func collectedRouting(t *testing.T) (inventory.Collector, routeFixtureFS, routeF
 		"caddy adapt --config /etc/caddy/brine/current/hello.caddy --adapter caddyfile":         read("../inventory/testdata/import-site.json"),
 		"curl --disable --noproxy * --silent --fail --max-time 2 http://127.0.0.1:2019/config/": whole,
 	}
-	return inventory.Collector{FS: f, Runner: r, IdentityKey: []byte("fixture-only-key")}, f, r
+	return inventory.Collector{FS: f, Runner: r, IdentityKey: []byte("fixture-only-key")}
 }
 
 func TestLiveGenerationFromProductionCollector(t *testing.T) {
-	collector, _, _ := collectedRouting(t)
+	collector := collectedRouting(t)
 	report, e := (Reader{Inventory: collector}).Read(context.Background(), Request{App: "hello"})
 	if e != nil {
 		t.Fatal(e)
@@ -88,7 +88,7 @@ func TestLiveGenerationFromProductionCollector(t *testing.T) {
 }
 
 func TestLiveGenerationRequiresEveryCollectedSource(t *testing.T) {
-	collector, _, _ := collectedRouting(t)
+	collector := collectedRouting(t)
 	for _, test := range []struct {
 		name string
 		edit func(*target.Snapshot)

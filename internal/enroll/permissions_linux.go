@@ -36,7 +36,7 @@ func PermissionsHostOperation(ctx context.Context, request PermissionsRequest) (
 		return PermissionsResponse{}, errPermissionsRefused
 	}
 	h := &host{r: record}
-	if err := h.requireFreshAdmission(ctx, false); err != nil {
+	if err := h.requireFreshAdmission(ctx); err != nil {
 		return PermissionsResponse{}, err
 	}
 	if err = permissionIdentity(request); err != nil {

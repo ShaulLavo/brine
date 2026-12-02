@@ -37,7 +37,7 @@ func (s *Store) FinishRemoval(ctx context.Context, task string, o archive.Operat
 	if next.Stage == archive.Retired {
 		next.RetainUntil = now.Add(30 * 24 * time.Hour)
 	}
-	if _, err = validateDispositionOperation(ctx, tx, o, old, next); err != nil {
+	if err = validateDispositionOperation(ctx, tx, o, old, next); err != nil {
 		return old, receipt, err
 	}
 	executing, attempt, err := admitRemovalCompletion(ctx, tx, p, o, task, next.Stage)

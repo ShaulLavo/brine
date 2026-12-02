@@ -73,6 +73,6 @@ func (a enrollmentArtifact) step(h *host, name string) Step {
 	return Step{Name: name, Check: func(context.Context) (bool, error) {
 		return h.fileMatches(a.path, hash(a.render(h)))
 	}, Apply: func(ctx context.Context) error {
-		return h.file(ctx, a.path, a.render(h), a.mode, false)
+		return h.file(a.path, a.render(h), a.mode, false)
 	}, Undo: func(context.Context) error { return h.restoreFile(a.path) }}
 }

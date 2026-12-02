@@ -166,6 +166,7 @@ func TestReadinessHungProbePartialAndSlots(t *testing.T) {
 	entered := make(chan struct{}, 4)
 	finished := make(chan struct{}, 4)
 	var active, peak atomic.Int32
+	//nolint:unparam // bounded requires a (T, error) probe callback signature.
 	fn := func(context.Context) (bool, error) {
 		entered <- struct{}{}
 		n := active.Add(1)

@@ -28,7 +28,7 @@ func (h *host) installRunnerStorage(ctx context.Context) error {
 	if err := h.dir("/etc/brine", 0755, 0, 0); err != nil {
 		return err
 	}
-	if err := h.file(ctx, runnerstorage.Path, []byte(runnerstorage.Config), 0644, false); err != nil {
+	if err := h.file(runnerstorage.Path, []byte(runnerstorage.Config), 0644, false); err != nil {
 		return err
 	}
 	return runnerstorage.CheckLocal()

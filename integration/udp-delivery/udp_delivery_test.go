@@ -23,12 +23,12 @@ type fixtureStats struct {
 	Oversized uint64 `json:"oversized"`
 }
 
-func startFixture(t *testing.T, release string) *server.Server {
+func startFixture(t *testing.T) *server.Server {
 	t.Helper()
 	fixture, err := server.New(t.Context(), server.Config{
 		HTTPAddr: "127.0.0.1:0",
 		UDPAddr:  "127.0.0.1:0",
-		Identity: protocol.Identity{Fixture: protocol.FixtureName, Release: release},
+		Identity: protocol.Identity{Fixture: protocol.FixtureName, Release: "release-a"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +52,7 @@ func startFixture(t *testing.T, release string) *server.Server {
 }
 
 func TestHTTPHealthAndUDPNonceEcho(t *testing.T) {
-	fixture := startFixture(t, "release-a")
+	fixture := startFixture(t)
 	health := getJSON(t, "http://"+fixture.HTTPAddr()+"/healthz")
 	if health["ok"] != true || health["release"] != "release-a" || health["fixture"] != protocol.FixtureName {
 		t.Fatalf("unexpected health: %v", health)
@@ -78,7 +78,7 @@ func TestHTTPHealthAndUDPNonceEcho(t *testing.T) {
 }
 
 func TestUDPRejectsInvalidAndOversizedPackets(t *testing.T) {
-	fixture := startFixture(t, "release-a")
+	fixture := startFixture(t)
 	connection, err := net.DialUDP("udp", nil, mustUDPAddr(t, fixture.UDPAddr()))
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ func TestClientRecordsRefusalAndReleaseMismatch(t *testing.T) {
 		t.Fatalf("unexpected unreachable result: %+v", result)
 	}
 
-	fixture := startFixture(t, "release-a")
+	fixture := startFixture(t)
 	result, err = client.Probe(t.Context(), client.Config{Endpoint: fixture.UDPAddr(), Nonce: "nonce-mismatch", ExpectedRelease: "release-b", Attempts: 1, AttemptTimeout: 200 * time.Millisecond, OverallTimeout: time.Second, Vantage: "local-loopback"})
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestClientRecordsRefusalAndReleaseMismatch(t *testing.T) {
 }
 
 func TestFixtureShutdownReleasesListeners(t *testing.T) {
-	fixture := startFixture(t, "release-a")
+	fixture := startFixture(t)
 	httpAddr := fixture.HTTPAddr()
 	udpAddr := mustUDPAddr(t, fixture.UDPAddr())
 	if err := fixture.Close(t.Context()); err != nil {
@@ -241,7 +241,7 @@ func mustUDPAddr(t *testing.T, endpoint string) *net.UDPAddr {
 }
 
 func TestHTTPRejectsInvalidAndOversizedRequests(t *testing.T) {
-	fixture := startFixture(t, "release-a")
+	fixture := startFixture(t)
 	cases := []struct {
 		name   string
 		path   string
@@ -361,7 +361,7 @@ func TestClientCancellationInterruptsRead(t *testing.T) {
 }
 
 func TestHTTPIncompleteHeadersHaveDeadline(t *testing.T) {
-	fixture := startFixture(t, "release-a")
+	fixture := startFixture(t)
 	connection, err := net.DialTimeout("tcp", fixture.HTTPAddr(), time.Second)
 	if err != nil {
 		t.Fatal(err)

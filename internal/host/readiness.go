@@ -101,11 +101,7 @@ func (r readinessControl) Backups(ctx context.Context, identity target.Identity)
 	}
 	out := []readiness.Backup{}
 	for _, release := range state.Releases {
-		values, err := readinessReleaseBackups(ctx, r.dir, snapshot.Store, release)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, values...)
+		out = append(out, readinessReleaseBackups(ctx, r.dir, release)...)
 	}
 	if len(out) > readiness.MaxItems {
 		return nil, store.ErrInvalid

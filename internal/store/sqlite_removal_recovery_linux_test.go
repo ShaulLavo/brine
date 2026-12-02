@@ -15,7 +15,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/policy"
 )
 
-func (r *removalFixture) recovering(o archive.Operation) {
+func (r *removalFixture) recovering() {
 	r.t.Helper()
 	if err := r.fx.s.MarkSQLiteRetireRecovery(r.t.Context(), r.task, "interrupted"); err != nil {
 		r.t.Fatal(err)
@@ -50,7 +50,7 @@ func TestSQLiteRemovalRecoveryFreshOriginalSourceAfterPointExpiry(t *testing.T) 
 	r := newRemovalFixture(t, false)
 	o := r.preparedArchive(r.claim())
 	original := r.fx.preparation(r.plan.Removal.Points[0].PreparationID)
-	r.recovering(o)
+	r.recovering()
 	at := r.plan.Removal.Points[0].ExpiresAt.Add(time.Second)
 	r.fx.s.removalClock = func() time.Time { return at }
 	if err := r.fx.s.RecordSQLiteRemovalRecovery(t.Context(), r.task.ID, o, r.recoveryEvidence(), r.guard); err != nil {
@@ -73,7 +73,7 @@ func TestSQLiteRemovalRecoveryWholeSetAndSourceRefusals(t *testing.T) {
 func checkRemovalRecoveryNegative(t *testing.T, name string) {
 	r := newRemovalFixture(t, true)
 	o := r.preparedArchive(r.claim())
-	r.recovering(o)
+	r.recovering()
 	evidence := r.recoveryEvidence()
 	task := r.task.ID
 	switch name {
@@ -113,7 +113,7 @@ func checkRemovalRecoveryNegative(t *testing.T, name string) {
 func TestSQLiteRemovalRecoveryLateTerminalClockRefuses(t *testing.T) {
 	r := newRemovalFixture(t, false)
 	o := r.preparedArchive(r.claim())
-	r.recovering(o)
+	r.recovering()
 	if err := r.fx.s.RecordSQLiteRemovalRecovery(t.Context(), r.task.ID, o, r.recoveryEvidence(), r.guard); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestSQLiteRemovalRecoveryProtectedPolicyRetentionRefresh(t *testing.T) {
 	r := newRemovalFixture(t, false)
 	o := r.preparedArchive(r.claim())
 	before := r.fx.preparation(r.plan.Removal.Points[0].PreparationID)
-	r.recovering(o)
+	r.recovering()
 	if err := r.guard.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestSQLiteRemovalRecoveryProtectedPolicyRetentionRefresh(t *testing.T) {
 func TestSQLiteRemovalRecoveryReadbackRejectsCorruptProtectedProof(t *testing.T) {
 	r := newRemovalFixture(t, false)
 	o := r.preparedArchive(r.claim())
-	r.recovering(o)
+	r.recovering()
 	if err := r.fx.s.RecordSQLiteRemovalRecovery(t.Context(), r.task.ID, o, r.recoveryEvidence(), r.guard); err != nil {
 		t.Fatal(err)
 	}

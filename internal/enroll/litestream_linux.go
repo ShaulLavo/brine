@@ -90,7 +90,7 @@ func (h *host) installLitestream(ctx context.Context) error {
 		return err
 	}
 	path := recordDir + "/litestream-stage"
-	if err := h.file(ctx, path, binary, 0755, false); err != nil {
+	if err := h.file(path, binary, 0755, false); err != nil {
 		return err
 	}
 
@@ -98,7 +98,7 @@ func (h *host) installLitestream(ctx context.Context) error {
 	if err != nil || out.Truncated || strings.TrimSpace(out.Stdout) != "0.5.17" {
 		return errors.New("staged Litestream version refused")
 	}
-	if err := h.file(ctx, LitestreamPath, binary, 0755, false); err != nil {
+	if err := h.file(LitestreamPath, binary, 0755, false); err != nil {
 		return err
 	}
 	return h.restoreFile(path)

@@ -882,7 +882,7 @@ func (r *Runner) runPlan(ctx context.Context, ledger *Ledger, step Step) (StepRe
 	if err := r.persistPrepared(ledger, entry, command); err != nil {
 		return StepReport{}, err
 	}
-	response, err := r.readEnvelope(ctx, command, true)
+	response, err := r.readEnvelope(ctx, command)
 	if err != nil {
 		return r.markUnknown(ledger, entry, err)
 	}
@@ -927,7 +927,7 @@ func (r *Runner) runApply(ctx context.Context, ledger *Ledger, step Step) (StepR
 			return StepReport{}, err
 		}
 	}
-	response, err := r.readEnvelope(ctx, command, false)
+	response, err := r.readEnvelope(ctx, command)
 	if err != nil {
 		if isKnownFailure(err) {
 			entry.State, entry.UpdatedAt = "rejected", time.Now().UTC()
@@ -1013,7 +1013,7 @@ func (r *Runner) runRollback(ctx context.Context, ledger *Ledger, step Step) (St
 	}
 	releaseID := sourceRelease.OperationID
 	command := r.rollbackCommand(step, releaseID)
-	response, err := r.readEnvelope(ctx, command, true)
+	response, err := r.readEnvelope(ctx, command)
 	if err != nil {
 		return StepReport{}, err
 	}
@@ -1045,7 +1045,7 @@ func (r *Runner) runStatus(ctx context.Context, ledger *Ledger, step Step) (Step
 	if step.ExpectedOutcome == "absent" {
 		commandApp = ""
 	}
-	response, err := r.readEnvelope(ctx, r.statusCommand(commandApp), true)
+	response, err := r.readEnvelope(ctx, r.statusCommand(commandApp))
 	if err != nil {
 		return StepReport{}, err
 	}
@@ -1213,7 +1213,7 @@ func (r *Runner) resolve(ctx context.Context, ledger *Ledger, step Step) (StepRe
 	if err := r.persistPrepared(ledger, entry, command); err != nil {
 		return StepReport{}, err
 	}
-	response, err := r.readEnvelope(ctx, command, false)
+	response, err := r.readEnvelope(ctx, command)
 	if err != nil {
 		if isKnownFailure(err) {
 			entry.State, entry.UpdatedAt = "rejected", time.Now().UTC()
@@ -1263,7 +1263,7 @@ func (r *Runner) resolve(ctx context.Context, ledger *Ledger, step Step) (StepRe
 
 func (r *Runner) lifecyclePlan(ctx context.Context, step Step, action string) (string, error) {
 	command := CommandSpec{Binary: r.Manifest.Source.HostBinary.Path, Args: r.baseArgs(action, step.App)}
-	response, err := r.readEnvelope(ctx, command, true)
+	response, err := r.readEnvelope(ctx, command)
 	if err != nil {
 		return "", err
 	}
@@ -1358,7 +1358,7 @@ func (r *Runner) markUnknown(ledger *Ledger, entry LedgerEntry, cause error) (St
 	return reportFor(entry), fmt.Errorf("recovery-required for %s: %w", entry.ID, cause)
 }
 
-func (r *Runner) readEnvelope(ctx context.Context, command CommandSpec, readOnly bool) (envelope, error) {
+func (r *Runner) readEnvelope(ctx context.Context, command CommandSpec) (envelope, error) {
 	result, err := r.runReadCommand(ctx, command, readOnlyDeadline(r.Manifest))
 	if err != nil {
 		return envelope{}, err
@@ -1459,7 +1459,7 @@ func (r *Runner) waitOperation(ctx context.Context, entry LedgerEntry) (string, 
 }
 
 func (r *Runner) operationStatus(ctx context.Context, entry LedgerEntry) (string, error) {
-	response, err := r.readEnvelope(ctx, r.operationCommand(entry.OperationID), true)
+	response, err := r.readEnvelope(ctx, r.operationCommand(entry.OperationID))
 	if err != nil {
 		return "", err
 	}

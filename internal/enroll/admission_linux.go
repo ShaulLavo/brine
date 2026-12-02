@@ -63,9 +63,9 @@ func (h *host) bindAdmission() error {
 	return nil
 }
 
-func (h *host) requireFreshAdmission(ctx context.Context, bootstrap bool) error {
+func (h *host) requireFreshAdmission(ctx context.Context) error {
 	if h.r.Admission == nil {
-		if bootstrap || h.r.Journal.Phase != Enrolled {
+		if h.r.Journal.Phase != Enrolled {
 			return nil
 		}
 		return admission.ErrInconsistent
@@ -91,13 +91,13 @@ func (h *host) checkAdmissionInstall(ctx context.Context) (bool, error) {
 	if h.r.Admission == nil {
 		return false, nil
 	}
-	err := h.requireFreshAdmission(ctx, false)
+	err := h.requireFreshAdmission(ctx)
 	return err == nil, err
 }
 
 func (h *host) installAdmission(ctx context.Context) error {
 	if h.r.Admission != nil {
-		return h.requireFreshAdmission(ctx, false)
+		return h.requireFreshAdmission(ctx)
 	}
 	if err := h.dir(admissionDir, 0755, 0, 0); err != nil {
 		return err
@@ -106,10 +106,10 @@ func (h *host) installAdmission(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := h.file(ctx, admissionDir+"/lock", nil, 0644, false); err != nil {
+	if err := h.file(admissionDir+"/lock", nil, 0644, false); err != nil {
 		return err
 	}
-	if err := h.file(ctx, admissionDir+"/state.json", state, 0644, false); err != nil {
+	if err := h.file(admissionDir+"/state.json", state, 0644, false); err != nil {
 		return err
 	}
 	identity, err := readAdmissionIdentity()

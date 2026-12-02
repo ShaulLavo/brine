@@ -83,40 +83,40 @@ func (s *Store) ReadArchiveDisposition(ctx context.Context, id data.ArchiveID) (
 	return d, exists, tx.Commit()
 }
 
-func validateDispositionOperation(ctx context.Context, tx *sql.Tx, o archive.Operation, old, next archive.Disposition) (archive.Plan, error) {
+func validateDispositionOperation(ctx context.Context, tx *sql.Tx, o archive.Operation, old, next archive.Disposition) error {
 	p, err := loadArchivePlan(ctx, tx, o.PlanID)
 	if err != nil {
-		return p, err
+		return err
 	}
 	current, exists, err := readArchiveOperation(ctx, tx, o.PlanID)
 	if err != nil || !exists || !reflect.DeepEqual(current, o) || p.ArchiveID != next.ArchiveID {
-		return p, ErrConflict
+		return ErrConflict
 	}
 	state, _, err := readArchiveDisposition(ctx, tx, p.ArchiveID)
 	if err != nil || !reflect.DeepEqual(state, old) || !archive.DispositionNext(old, next, len(p.Trees)) {
-		return p, ErrConflict
+		return ErrConflict
 	}
 	if next.Stage != archive.AbandonIntent && next.Stage != archive.Abandoned {
 		if current.Stage != archive.Prepared {
-			return p, ErrConflict
+			return ErrConflict
 		}
 		m, err := readArchiveManifest(ctx, tx, p.ArchiveID)
 		if err != nil || m.OperationID != o.ID {
-			return p, ErrConflict
+			return ErrConflict
 		}
 	}
 	// Active identity must still be this incarnation, even while its source paths
 	// have moved. Never let a delayed receipt retire a recreated app.
 	var active, release string
 	if err = tx.QueryRowContext(ctx, "SELECT id,COALESCE(current_release_id,'') FROM apps WHERE name=? AND retired_at IS NULL", p.Candidate.App).Scan(&active, &release); err != nil || active != string(p.Candidate.Incarnation) || release != p.Candidate.ReleaseID {
-		return p, ErrConflict
+		return ErrConflict
 	}
 	if next.Stage != archive.AbandonIntent && next.Stage != archive.Abandoned {
 		if err := guardArchiveUDP(ctx, tx, p.Candidate.App); err != nil {
-			return p, err
+			return err
 		}
 	}
-	return p, nil
+	return nil
 }
 
 func appendDispositionTx(ctx context.Context, tx *sql.Tx, next archive.Disposition) error {
@@ -136,7 +136,7 @@ func (s *Store) AdvanceArchiveDisposition(ctx context.Context, o archive.Operati
 		return old, ErrInvalid
 	}
 	err := s.withWrite(ctx, func(tx *sql.Tx) error {
-		if _, err := validateDispositionOperation(ctx, tx, o, old, next); err != nil {
+		if err := validateDispositionOperation(ctx, tx, o, old, next); err != nil {
 			return err
 		}
 		return appendDispositionTx(ctx, tx, next)

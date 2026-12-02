@@ -1,0 +1,13 @@
+version: "2"
+run:
+  timeout: 5m
+linters:
+  default: none
+  enable:
+    # Full-repo scan catches dead symbols and unused parameters even when a PR
+    # removes the last caller in another file (diff-only lint misses those).
+    - unused
+    - unparam
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

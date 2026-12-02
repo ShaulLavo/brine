@@ -465,7 +465,7 @@ func TestServiceKnownCompletionMustMatchRealTask(t *testing.T) {
 func TestServiceBothUnknownUploadResponsesNeverReplay(t *testing.T) {
 	for _, response := range []string{"first_create", "second_capability_check"} {
 		t.Run(response, func(t *testing.T) {
-			checkServiceBothUnknownUploadResponsesNeverReplay(t, response)
+			checkServiceBothUnknownUploadResponsesNeverReplay(t)
 		})
 	}
 }
@@ -599,7 +599,7 @@ func checkServiceCapturedSnapshotAndReverifyFaults(t *testing.T, where string) {
 	}
 }
 
-func checkServiceBothUnknownUploadResponsesNeverReplay(t *testing.T, response string) {
+func checkServiceBothUnknownUploadResponsesNeverReplay(t *testing.T) {
 	t.Helper()
 	s, j, h, task, in := supersedeFixture()
 	j.facts.Lineage.Coverage = nil

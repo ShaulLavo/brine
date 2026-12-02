@@ -15,14 +15,14 @@ func decodeSQLiteRetireInspection(raw []byte) (archive.Inspection, error) {
 	if err != nil {
 		return i, err
 	}
-	if _, err = sqliteRetireResponseObject(fields["disposition"], []string{"archive_id", "sequence", "stage", "tree_index"}, []string{"committed_at", "retain_until"}); err != nil {
+	if err = sqliteRetireResponseObject(fields["disposition"], []string{"archive_id", "sequence", "stage", "tree_index"}, []string{"committed_at", "retain_until"}); err != nil {
 		return i, err
 	}
-	if _, err = sqliteRetireResponseObject(fields["runtime"], []string{"complete"}, nil); err != nil {
+	if err = sqliteRetireResponseObject(fields["runtime"], []string{"complete"}, nil); err != nil {
 		return i, err
 	}
 	if prep, ok := fields["preparation"]; ok {
-		if _, err = sqliteRetireResponseObject(prep, []string{"stage", "sequence", "manifest", "can_abandon"}, []string{"closed_reason"}); err != nil {
+		if err = sqliteRetireResponseObject(prep, []string{"stage", "sequence", "manifest", "can_abandon"}, []string{"closed_reason"}); err != nil {
 			return i, err
 		}
 	}
@@ -31,7 +31,7 @@ func decodeSQLiteRetireInspection(raw []byte) (archive.Inspection, error) {
 		return i, strictjson.ErrObject
 	}
 	for _, tree := range trees {
-		if _, err = sqliteRetireResponseObject(tree, []string{"index", "location"}, nil); err != nil {
+		if err = sqliteRetireResponseObject(tree, []string{"index", "location"}, nil); err != nil {
 			return i, err
 		}
 	}
@@ -98,15 +98,15 @@ func validSQLiteRetirePreparation(i archive.Inspection) bool {
 	return !p.CanAbandon || pristine
 }
 
-func sqliteRetireResponseObject(raw []byte, required, optional []string) (map[string]json.RawMessage, error) {
+func sqliteRetireResponseObject(raw []byte, required, optional []string) error {
 	fields, err := strictjson.OptionalObject(raw, required, optional)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, field := range fields {
 		if _, err := strictjson.Value[json.RawMessage](field); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return fields, nil
+	return nil
 }

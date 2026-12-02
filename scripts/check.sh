@@ -57,6 +57,12 @@ deadcode() {
     --allow tools/baselines/deadcode-allowlist.json --baseline tools/baselines/deadcode-linux.json
 }
 
+unused() {
+  golangci run --config .golangci-unused.yml ./...
+  local config="$PWD/.golangci-unused.yml"
+  (cd tools/webtransport-experiment && golangci run --config "$config" ./...)
+}
+
 lint() {
   local base="${BRINE_BASE:-}"
   if [[ -z $base ]]; then
@@ -217,7 +223,7 @@ vulnerability() {
 }
 
 case "${1:-all}" in
-  all) bun test tools/ci/udp-fixture tools/ci/release; tests; lint; rules; deadcode; duplicates; vulnerability ;;
+  all) bun test tools/ci/udp-fixture tools/ci/release; tests; lint; rules; deadcode; unused; duplicates; vulnerability ;;
   test) tests ;;
   test-helpers) bun test tools/ci/udp-fixture tools/ci/release ;;
   test-normal) normal_tests ;;
@@ -229,9 +235,10 @@ case "${1:-all}" in
   test-race-host-shards) printf '[%s]\n' "$(seq -s , "$host_race_shards")" ;;
   test-race-rest) race_shard rest ;;
   lint) lint ;;
-  structure) rules; deadcode; duplicates ;;
+  unused) unused ;;
+  structure) rules; deadcode; unused; duplicates ;;
   vulnerability) vulnerability ;;
   fast) fast ;;
   format) format_check ;;
-  *) echo 'Usage: scripts/check.sh [all|test|test-helpers|test-normal|test-race|test-race-store|test-race-host|test-race-host-build DIR|test-race-host-shard INDEX DIR [TEST-FLAG...]|test-race-host-shards|test-race-rest|lint|structure|vulnerability|fast|format]' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/check.sh [all|test|test-helpers|test-normal|test-race|test-race-store|test-race-host|test-race-host-build DIR|test-race-host-shard INDEX DIR [TEST-FLAG...]|test-race-host-shards|test-race-rest|lint|unused|structure|vulnerability|fast|format]' >&2; exit 2 ;;
 esac

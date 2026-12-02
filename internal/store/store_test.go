@@ -193,14 +193,14 @@ func TestConcurrentEventOrdering(t *testing.T) {
 	op := operation(t, s)
 	const n = 128
 	var wg sync.WaitGroup
-	for i := 0; i < n; i++ {
+	for range n {
 		wg.Add(1)
-		go func(i int) {
+		go func() {
 			defer wg.Done()
 			if _, e := s.AppendEvent(context.Background(), op, Event{Kind: "step", Payload: []byte(`{"step":"stage_unit","outcome":"intent"}`)}); e != nil {
 				t.Error(e)
 			}
-		}(i)
+		}()
 	}
 	wg.Wait()
 	events, e := s.EventsAfter(context.Background(), op, 0, n)

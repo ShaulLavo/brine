@@ -22,31 +22,31 @@ type udpProof struct {
 	inventory udpProofCollector
 }
 
-func (u udpProof) intent(ctx context.Context, id string, p plan.Plan, compensation bool) (plan.Plan, policy.Desired, error) {
+func (u udpProof) intent(ctx context.Context, id string, p plan.Plan, compensation bool) (policy.Desired, error) {
 	stored, d, err := u.store.LoadPlan(ctx, p.Hash)
 	if err != nil {
-		return stored, d, err
+		return d, err
 	}
 	if !reflect.DeepEqual(stored, p) || p.UDP == nil {
-		return stored, d, errors.New("UDP immutable plan differs")
+		return d, errors.New("UDP immutable plan differs")
 	}
 	state, err := u.store.UDPPreparation(ctx, id, p)
 	if err != nil {
-		return stored, d, err
+		return d, err
 	}
 	if udpClaimed(p) && state != "prepared" && !(compensation && (state == "reverted" || state == "unprepared" && p.UDP.Next == nil && p.UDP.Retire != nil)) {
-		return stored, d, errors.New("UDP operation preparation differs")
+		return d, errors.New("UDP operation preparation differs")
 	}
 	if !udpClaimed(p) && state != "unprepared" {
-		return stored, d, errors.New("UDP retained reservation differs")
+		return d, errors.New("UDP retained reservation differs")
 	}
-	return stored, d, nil
+	return d, nil
 }
 func udpClaimed(p plan.Plan) bool {
 	return p.UDP.Retire != nil || p.UDP.Next != nil && p.UDP.Keep == ""
 }
 func (u udpProof) Ready(ctx context.Context, id string, p plan.Plan, previous bool) error {
-	_, d, err := u.intent(ctx, id, p, previous)
+	d, err := u.intent(ctx, id, p, previous)
 	if err != nil {
 		return err
 	}
@@ -87,7 +87,7 @@ func (u udpProof) Ready(ctx context.Context, id string, p plan.Plan, previous bo
 	return probeUDP(ctx, func(ctx context.Context) error { return u.inventory.UDPReady(ctx, p.App, planID, *allocation, units) })
 }
 func (u udpProof) Absent(ctx context.Context, id string, p plan.Plan, endpoint plan.UDPEndpoint) error {
-	if _, _, err := u.intent(ctx, id, p, true); err != nil {
+	if _, err := u.intent(ctx, id, p, true); err != nil {
 		return err
 	}
 	if p.UDP.Retire != nil && p.UDP.Retire.Endpoint == endpoint || p.UDP.Next != nil && p.UDP.Keep == "" && p.UDP.Next.Endpoint == endpoint {

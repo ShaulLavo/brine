@@ -406,7 +406,7 @@ func prepareRemovalReplicas(t *testing.T, sources []*sqlitePrepRig, facts DataFa
 
 func commitRemovalRelease(t *testing.T, r *sqlitePrepRig, desired policy.Desired, facts DataFacts) {
 	t.Helper()
-	p := removalReleasePlan(t, r, desired, facts)
+	p := removalReleasePlan(t, desired, facts)
 	unit, err := quadlet.Render(desired, p, *p.Image.ManifestDigest.Value)
 	if err != nil {
 		t.Fatal(err)
@@ -437,7 +437,7 @@ func commitRemovalRelease(t *testing.T, r *sqlitePrepRig, desired policy.Desired
 	release := store.Release{ID: "removal-source-release", PlanID: id, Image: p.Image, HostPort: p.HostPort, Secrets: p.Secrets, Units: []target.Unit{{Name: unit.Name(), Hash: unit.Hash()}}, CaddyFile: target.CaddyFile{Name: "hello.caddy", Hash: fmt.Sprintf("sha256:%x", sha256.Sum256(raw))}}
 	commitHostTestRelease(t, r.state, "hello", release, "removal-source-release")
 }
-func removalReleasePlan(t *testing.T, r *sqlitePrepRig, desired policy.Desired, facts DataFacts) plan.Plan {
+func removalReleasePlan(t *testing.T, desired policy.Desired, facts DataFacts) plan.Plan {
 	t.Helper()
 	raw, err := os.ReadFile("../target/testdata/ready-arm64.json")
 	if err != nil {

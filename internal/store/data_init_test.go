@@ -50,7 +50,7 @@ func storeInitPlan(t *testing.T, s *Store) (datainit.Plan, ReservedDatabase) {
 	return p, reserved
 }
 
-func startTestInitOp(t testing.TB, s *Store, p datainit.Plan, key string) ops.Operation {
+func startTestInitOp(t testing.TB, s *Store, p datainit.Plan, key string) {
 	t.Helper()
 	ctx := context.Background()
 	job, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.DataInitApply, App: p.Request.App, SecretRef: p.ID}, p.Requester.String(), key)
@@ -60,7 +60,6 @@ func startTestInitOp(t testing.TB, s *Store, p datainit.Plan, key string) ops.Op
 	if err = s.TransitionOperation(ctx, job.ID, ops.Queued, ops.Preflight); err != nil {
 		t.Fatal(err)
 	}
-	return job
 }
 
 func TestDataInitializationJournalAndFenceAreAtomic(t *testing.T) {

@@ -62,7 +62,7 @@ func assertPreviewNeverInitializesDatabase(t *testing.T, fixture string) {
 	seedPreviewSchema(t, dir, fixture)
 	before := previewFiles(t, dir)
 	writable := 0
-	f := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) {
+	f := newServerFactory(func(context.Context, string) (*Runtime, error) {
 		writable++
 		s, err := store.OpenReadWrite(t.Context(), dir)
 		if err != nil {

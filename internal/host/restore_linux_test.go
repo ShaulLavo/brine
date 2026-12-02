@@ -17,7 +17,7 @@ import (
 
 func TestRestoreFactoryDoesNotOpenMutationRuntime(t *testing.T) {
 	submitOpens := 0
-	factory := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) {
+	factory := newServerFactory(func(context.Context, string) (*Runtime, error) {
 		t.Fatal("restore opened full deploy runtime")
 		return nil, nil
 	}, func(context.Context) (dispatch.Inventory, error) {

@@ -96,13 +96,13 @@ func (h *host) installSSH(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err = h.file(ctx, sshPolicyCandidate, []byte(sshPolicy), 0644, false); err != nil {
+	if err = h.file(sshPolicyCandidate, []byte(sshPolicy), 0644, false); err != nil {
 		return err
 	}
-	if err = h.file(ctx, sshMainCandidate, sshCandidate(main, sshPolicyCandidate), 0644, false); err != nil {
+	if err = h.file(sshMainCandidate, sshCandidate(main, sshPolicyCandidate), 0644, false); err != nil {
 		return err
 	}
-	err = promoteSSH(ctx, func(ctx context.Context) error { return h.validateSSH(ctx, sshMainCandidate) }, func() error { return h.file(ctx, sshPolicyPath, []byte(sshPolicy), 0644, false) }, h.reloadSSH, func() error { return h.restoreFile(sshPolicyPath) }, h.sshPending)
+	err = promoteSSH(ctx, func(ctx context.Context) error { return h.validateSSH(ctx, sshMainCandidate) }, func() error { return h.file(sshPolicyPath, []byte(sshPolicy), 0644, false) }, h.reloadSSH, func() error { return h.restoreFile(sshPolicyPath) }, h.sshPending)
 	if err != nil {
 		return err
 	}

@@ -23,13 +23,13 @@ import (
 	"github.com/ShaulLavo/brine/internal/secrets"
 )
 
-func newServerFactory(version, marker string, open func(context.Context, string) (*Runtime, error), inventory func(context.Context) (dispatch.Inventory, error)) *ServerFactory {
+func newServerFactory(open func(context.Context, string) (*Runtime, error), inventory func(context.Context) (dispatch.Inventory, error)) *ServerFactory {
 	wrap := func(ctx context.Context, _ string, authenticated string) (*Runtime, error) {
 		return open(ctx, authenticated)
 	}
 	return &ServerFactory{
-		version:            version,
-		authenticated:      marker,
+		version:            "fixture",
+		authenticated:      "deploy",
 		openReadOnly:       wrap,
 		previewOpen:        OpenPreview,
 		openMetadataPlan:   wrap,
@@ -295,7 +295,7 @@ func TestFactoryRequiresRuntimeAuthorizationForEveryWriterOperation(t *testing.T
 			if deny {
 				authorize = func(context.Context, dispatch.Class) error { return result.New(result.PolicyRefused, nil) }
 			}
-			f := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) {
+			f := newServerFactory(func(context.Context, string) (*Runtime, error) {
 				return &Runtime{Authorize: authorize, close: func() error { return nil }}, nil
 			}, nil)
 			server, err := f.Build(context.Background(), op)
@@ -324,7 +324,7 @@ func TestFactoryRequiresRuntimeAuthorizationForEveryWriterOperation(t *testing.T
 
 func TestFactoryWiresRealReconciler(t *testing.T) {
 	r := newDeployRig(t)
-	factory := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) {
+	factory := newServerFactory(func(context.Context, string) (*Runtime, error) {
 		return &Runtime{Reconciler: r.server.Reconciler, Authorize: r.service.Authorize, close: func() error { return nil }}, nil
 	}, nil)
 	defer factory.Close()
@@ -337,7 +337,7 @@ func TestFactoryWiresRealReconciler(t *testing.T) {
 func TestFactoryWiresConfigAndSecrets(t *testing.T) {
 	config := &apps.Service{}
 	secret := &secrets.Service{}
-	factory := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) {
+	factory := newServerFactory(func(context.Context, string) (*Runtime, error) {
 		return &Runtime{Config: config, Secrets: secret, close: func() error { return nil }}, nil
 	}, nil)
 	defer factory.Close()
