@@ -4,13 +4,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
-	"net/http"
-	"time"
 )
 
 const LitestreamPath = "/opt/brine/litestream/0.5.17/litestream"
@@ -97,35 +94,4 @@ func extractLitestream(raw []byte, checksum string) ([]byte, error) {
 		}
 	}
 	return binary, nil
-}
-func downloadLitestream(ctx context.Context, a ToolAsset) ([]byte, error) {
-	expected, err := LitestreamAsset(a.Architecture)
-	if err != nil || expected != a {
-		return nil, errors.New("Litestream asset is not pinned")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	client := http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if r.URL.Scheme != "https" || len(via) > 5 {
-			return errors.New("Litestream download redirect refused")
-		}
-		return nil
-	}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
-	if err != nil {
-		return nil, errors.New("Litestream download refused")
-	}
-	response, err := client.Do(req)
-	if err != nil {
-		return nil, errors.New("Litestream download failed")
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("Litestream download failed")
-	}
-	raw, err := io.ReadAll(io.LimitReader(response.Body, litestreamLimit+1))
-	if err != nil {
-		return nil, errors.New("Litestream download failed")
-	}
-	return extractLitestream(raw, a.SHA256)
 }

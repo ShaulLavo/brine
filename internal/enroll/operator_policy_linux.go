@@ -70,7 +70,7 @@ func operatorPolicyMetadata(info os.FileInfo) error {
 	return nil
 }
 func (f diskOperatorPolicy) Install(ctx context.Context) error {
-	return f.h.file(ctx, operatorPolicyPath, []byte(defaultOperatorPolicy), 0644, false)
+	return f.h.file(operatorPolicyPath, []byte(defaultOperatorPolicy), 0644, false)
 }
 func (f diskOperatorPolicy) InstalledHash() (string, bool) {
 	old, ok := f.h.r.Files[operatorPolicyPath]

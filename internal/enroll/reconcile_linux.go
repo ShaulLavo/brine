@@ -64,7 +64,7 @@ func (h *host) installBootReconcile(ctx context.Context) error {
 		}
 	}
 	for _, file := range files {
-		if err := h.file(ctx, file.path, file.render(h), file.mode, false); err != nil {
+		if err := h.file(file.path, file.render(h), file.mode, false); err != nil {
 			return err
 		}
 	}

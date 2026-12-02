@@ -61,7 +61,7 @@ func seedTerminalRemoval(t *testing.T, h *removalHost) string {
 }
 
 func TestResolveTerminalPiRemovalThroughDispatcherAndRunner(t *testing.T) {
-	h := newRemovalHost(t, t.TempDir(), true)
+	h := newRemovalHost(t, t.TempDir())
 	source := seedTerminalRemoval(t, h)
 	ctx := context.Background()
 	report, err := h.server.Reconciler.DryRun(ctx)
@@ -94,7 +94,7 @@ func TestResolveUnknownSecretAssignmentNeverRecreatesValue(t *testing.T) {
 	for _, throughReconcile := range []bool{false, true} {
 		for _, exists := range []bool{false, true} {
 			t.Run(map[bool]string{false: "absent", true: "present"}[exists], func(t *testing.T) {
-				h := newRemovalHost(t, t.TempDir(), true)
+				h := newRemovalHost(t, t.TempDir())
 				ctx := context.Background()
 				source, _, err := h.store.CreateOperation(ctx, ops.Intent{Kind: ops.SecretSet, App: "hello", SecretRef: "hello-token"}, "fixture", "secret-source")
 				if err != nil {
@@ -169,7 +169,7 @@ func (u recordedRemovalUnits) Remove(ctx context.Context, name, hash string) err
 }
 
 func TestResolveTerminalRemovalUsesRecordedPreLogDriverHash(t *testing.T) {
-	h := newRemovalHost(t, t.TempDir(), true)
+	h := newRemovalHost(t, t.TempDir())
 	ctx := context.Background()
 	release, err := h.store.CurrentRelease(ctx, "hello")
 	if err != nil {

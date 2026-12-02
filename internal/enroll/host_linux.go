@@ -317,7 +317,7 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 		return nil, err
 	}
 	if h.r.ID != "" {
-		if err := h.requireFreshAdmission(ctx, false); err != nil {
+		if err := h.requireFreshAdmission(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -406,7 +406,7 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 	return h.facts(ctx, req.IdentityKey)
 }
 
-func (h *host) file(ctx context.Context, path string, want []byte, mode os.FileMode, allowExisting bool) error {
+func (h *host) file(path string, want []byte, mode os.FileMode, allowExisting bool) error {
 	if err := protectedParents(path); err != nil {
 		return err
 	}
@@ -601,7 +601,7 @@ func (h *host) steps() []Step {
 			_, err := os.Lstat("/var/lib/systemd/linger/brine")
 			return err == nil, nil
 		}, Apply: command("loginctl", "enable-linger", "brine"), Undo: command("loginctl", "disable-linger", "brine")},
-		{Name: "binary", Check: func(context.Context) (bool, error) { return h.fileMatches(binary.path, h.r.BinaryHash) }, Apply: func(ctx context.Context) error { return h.file(ctx, binary.path, binary.render(h), binary.mode, false) }, Undo: func(context.Context) error { return h.restoreFile(binary.path) }},
+		{Name: "binary", Check: func(context.Context) (bool, error) { return h.fileMatches(binary.path, h.r.BinaryHash) }, Apply: func(context.Context) error { return h.file(binary.path, binary.render(h), binary.mode, false) }, Undo: func(context.Context) error { return h.restoreFile(binary.path) }},
 		{Name: "control-store", Check: h.checkControlStore, Apply: h.initializeControlStore, Undo: h.undoControlStore},
 		artifacts[artifactPolkit].step(h, "polkit"),
 		{Name: "caddy-tree", Check: h.checkCaddyTree, Apply: h.caddyTree, Undo: h.removeCaddyTree},
@@ -898,10 +898,10 @@ func (h *host) caddyImport(ctx context.Context) error {
 		return err
 	}
 	candidate := recordDir + "/candidate.caddy"
-	if err := h.file(ctx, candidate, next, 0644, false); err != nil {
+	if err := h.file(candidate, next, 0644, false); err != nil {
 		return err
 	}
-	err = h.validateAndPromote(ctx, candidate, func() error { return h.file(ctx, mainPath, next, 0644, true) }, func() error { return h.restoreFile(mainPath) })
+	err = h.validateAndPromote(ctx, candidate, func() error { return h.file(mainPath, next, 0644, true) }, func() error { return h.restoreFile(mainPath) })
 	return errors.Join(err, h.removeCandidate())
 }
 func (h *host) removeCaddyTree(context.Context) error {
@@ -985,12 +985,12 @@ func (h *host) bypass(ctx context.Context) (bool, error) {
 		if strings.HasSuffix(p, "/environment") {
 			data = []byte("BRINE_BYPASS=planted\n")
 		}
-		if err = h.file(ctx, p, data, 0644, false); err != nil {
+		if err = h.file(p, data, 0644, false); err != nil {
 			return false, err
 		}
 	}
 	data := []byte("touch /home/brine/.local/state/brine/startup-ran\n")
-	if err = h.file(ctx, home+"/.bashrc", data, 0644, false); err != nil {
+	if err = h.file(home+"/.bashrc", data, 0644, false); err != nil {
 		return false, err
 	}
 	return true, nil

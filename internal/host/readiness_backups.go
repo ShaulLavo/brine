@@ -57,11 +57,11 @@ func readinessBindingCoverage(ctx context.Context, snapshot *store.Store, bindin
 	}
 	return nil
 }
-func readinessReleaseBackups(ctx context.Context, dir string, snapshot *store.Store, release plan.CurrentRelease) ([]readiness.Backup, error) {
+func readinessReleaseBackups(ctx context.Context, dir string, release plan.CurrentRelease) []readiness.Backup {
 	out := []readiness.Backup{}
 	for _, database := range release.Desired.Databases {
 		value := readinessSQLiteBackup(ctx, dir, release.App, string(database.Name))
 		out = append(out, value)
 	}
-	return out, nil
+	return out
 }

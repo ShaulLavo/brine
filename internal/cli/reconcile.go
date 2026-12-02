@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"slices"
-	"strings"
 
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/jobs"
@@ -15,20 +13,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/systemd"
 	"github.com/spf13/cobra"
 )
-
-// HostReconcilePreviewRequested selects a non-writing initializer before Cobra
-// runs. Invalid preview flags still cannot accidentally initialize the store.
-func HostReconcilePreviewRequested(args []string) bool {
-	if !HostRuntimeRequested(args) || !slices.Contains(args, "reconcile") {
-		return false
-	}
-	for _, arg := range args {
-		if arg == "--dry-run" || strings.HasPrefix(arg, "--dry-run=") && arg != "--dry-run=false" {
-			return true
-		}
-	}
-	return false
-}
 
 func newReconcileCmd(machine *bool, deps Dependencies) *cobra.Command {
 	var flags operationFlags

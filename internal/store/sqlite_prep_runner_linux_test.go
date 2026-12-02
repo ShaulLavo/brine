@@ -16,8 +16,9 @@ import (
 
 type prepHandler func(context.Context, sqliteprep.Task) (json.RawMessage, error)
 
-func (fx *prepFixture) run(kind sqliteprep.TaskKind, preparation, supersedes string, handler prepHandler) (ops.Operation, error) {
-	_, _, op := fx.operation(kind, preparation, supersedes)
+func (fx *prepFixture) run(preparation string, handler prepHandler) (ops.Operation, error) {
+	const kind = sqliteprep.PrepareTask
+	_, _, op := fx.operation(kind, preparation, "")
 	runner := jobs.Runner{Store: fx.s, TaskHandlers: map[ops.Kind]jobs.TaskHandler{ops.Kind(kind): func(ctx context.Context, current ops.Operation) (json.RawMessage, error) {
 		return handler(ctx, sqliteprep.Task{OperationID: current.ID, Kind: kind, Requester: current.Requester, App: current.App, InputSHA256: current.SecretRef})
 	}}}
@@ -46,7 +47,7 @@ func (fx *prepFixture) outcome(id string) *ops.TaskOutcome {
 
 func TestSQLiteRunnerCompletesThroughJoinedReadback(t *testing.T) {
 	fx := newPrepFixture(t)
-	op, err := fx.run(sqliteprep.PrepareTask, prepID("1"), "", fx.prepareHandler(newPrepHost(fx, true), nil, prepID("1")))
+	op, err := fx.run(prepID("1"), fx.prepareHandler(newPrepHost(fx, true), nil, prepID("1")))
 	if err != nil || fx.state(op.ID) != ops.Succeeded || fx.outcome(op.ID) == nil {
 		t.Fatalf("runner success: %v", err)
 	}
@@ -57,7 +58,7 @@ func TestSQLiteRunnerCompletesThroughJoinedReadback(t *testing.T) {
 func TestSQLiteRunnerNeverOverwritesKnownCompletion(t *testing.T) {
 	fx := newPrepFixture(t)
 	succeed := fx.prepareHandler(newPrepHost(fx, true), nil, prepID("1"))
-	op, err := fx.run(sqliteprep.PrepareTask, prepID("1"), "", func(ctx context.Context, task sqliteprep.Task) (json.RawMessage, error) {
+	op, err := fx.run(prepID("1"), func(ctx context.Context, task sqliteprep.Task) (json.RawMessage, error) {
 		if _, err := succeed(ctx, task); err != nil {
 			return nil, err
 		}
@@ -69,7 +70,7 @@ func TestSQLiteRunnerNeverOverwritesKnownCompletion(t *testing.T) {
 	}
 	other := newPrepFixture(t)
 	inner := other.prepareHandler(newPrepHost(other, true), nil, prepID("1"))
-	op, err = other.run(sqliteprep.PrepareTask, prepID("1"), "", func(ctx context.Context, task sqliteprep.Task) (json.RawMessage, error) {
+	op, err = other.run(prepID("1"), func(ctx context.Context, task sqliteprep.Task) (json.RawMessage, error) {
 		raw, err := inner(ctx, task)
 		return append(bytes.Clone(raw), ' '), err
 	})
@@ -81,7 +82,7 @@ func TestSQLiteRunnerNeverOverwritesKnownCompletion(t *testing.T) {
 func TestSQLiteRunnerFailsOnlyProtectedUnclaimedRefusal(t *testing.T) {
 	fx := newPrepFixture(t)
 	refusal := &sqliteprep.Refusal{Code: sqliteprep.LocalUncertain}
-	op, err := fx.run(sqliteprep.PrepareTask, prepID("1"), "", func(context.Context, sqliteprep.Task) (json.RawMessage, error) {
+	op, err := fx.run(prepID("1"), func(context.Context, sqliteprep.Task) (json.RawMessage, error) {
 		return nil, refusal
 	})
 	if !errors.As(err, &refusal) || fx.state(op.ID) != ops.Failed || fx.count("SELECT count(*) FROM operations WHERE id=? AND effect_state='settled:local_uncertainty'", op.ID) != 1 {
@@ -90,7 +91,7 @@ func TestSQLiteRunnerFailsOnlyProtectedUnclaimedRefusal(t *testing.T) {
 	// A refusal label after a real claim is not proof that nothing happened.
 	journal := &faultJournal{SQLitePreparationJournal: fx.journal(), before: sqliteprep.Verified, settle: true}
 	claimed := fx.prepareHandler(newPrepHost(fx, true), journal, prepID("2"))
-	op, err = fx.run(sqliteprep.PrepareTask, prepID("2"), "", func(ctx context.Context, task sqliteprep.Task) (json.RawMessage, error) {
+	op, err = fx.run(prepID("2"), func(ctx context.Context, task sqliteprep.Task) (json.RawMessage, error) {
 		_, err := claimed(ctx, task)
 		return nil, errors.Join(&sqliteprep.Refusal{Code: sqliteprep.LocalUncertain}, err)
 	})
@@ -98,7 +99,7 @@ func TestSQLiteRunnerFailsOnlyProtectedUnclaimedRefusal(t *testing.T) {
 		t.Fatalf("claimed work settled as failed: %v %s", err, fx.state(op.ID))
 	}
 	assertSQLiteFenceProtected(t, fx, fx.preparation(prepID("2")).intent.Fence)
-	op, err = fx.run(sqliteprep.PrepareTask, prepID("3"), "", func(context.Context, sqliteprep.Task) (json.RawMessage, error) {
+	op, err = fx.run(prepID("3"), func(context.Context, sqliteprep.Task) (json.RawMessage, error) {
 		return nil, nil
 	})
 	if err == nil || fx.state(op.ID) != ops.RecoveryRequired {

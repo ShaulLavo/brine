@@ -174,24 +174,26 @@ func (r removalStore) RetireApp(ctx context.Context, id, app, releaseID string) 
 	}
 	return nil
 }
-func newRemovalHost(t *testing.T, dir string, seed bool) *removalHost {
+func newRemovalHost(t *testing.T, dir string) *removalHost {
 	t.Helper()
 	r := newDeployRigAt(t, dir)
 	h := &removalHost{deployRig: r, path: filepath.Join(dir, "remove-fixture.json")}
-	if seed {
-		planned := r.call(t, "plan", dispatch.PlanArgs{Spec: r.spec}).Data.(dispatch.Planned)
-		accepted := r.call(t, "apply", dispatch.ApplyArgs{PlanID: planned.PlanID, IdempotencyKey: "initial"}).Data.(jobs.Accepted)
-		if err := r.runner.Run(context.Background(), accepted.OperationID); err != nil {
-			t.Fatal(err)
-		}
-		snap, err := r.inventory.Collect(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = h.write(removalDisk{Snapshot: snap, Active: true}, ""); err != nil {
-			t.Fatal(err)
-		}
+	planned := r.call(t, "plan", dispatch.PlanArgs{Spec: r.spec}).Data.(dispatch.Planned)
+	accepted := r.call(t, "apply", dispatch.ApplyArgs{PlanID: planned.PlanID, IdempotencyKey: "initial"}).Data.(jobs.Accepted)
+	if err := r.runner.Run(context.Background(), accepted.OperationID); err != nil {
+		t.Fatal(err)
 	}
+	snap, err := r.inventory.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.write(removalDisk{Snapshot: snap, Active: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	return attachRemovalHost(r, h)
+}
+
+func attachRemovalHost(r *deployRig, h *removalHost) *removalHost {
 	r.service.Inventory = h
 	engine := r.runner.Executor.(Executor).Engine
 	engine.Units = removalUnits{r.units, h}
@@ -255,7 +257,7 @@ func newRemovalHost(t *testing.T, dir string, seed bool) *removalHost {
 	return h
 }
 func TestConnectedRemoveNoOpAndStalePlan(t *testing.T) {
-	h := newRemovalHost(t, t.TempDir(), true)
+	h := newRemovalHost(t, t.TempDir())
 	plan1 := h.call(t, "lifecycle", dispatch.LifecycleArgs{App: "hello", Action: plan.RemoveApp}).Data.(apps.ConfigPlan)
 	disk, err := h.read()
 	if err != nil {
@@ -322,7 +324,7 @@ func TestConnectedRemoveNoOpAndStalePlan(t *testing.T) {
 func TestRemoveDoesNotReauthorizeCommittedDeployments(t *testing.T) {
 	for _, app := range []string{"hello", "never-installed"} {
 		t.Run(app, func(t *testing.T) {
-			h := newRemovalHost(t, t.TempDir(), true)
+			h := newRemovalHost(t, t.TempDir())
 			raw, err := os.ReadFile("../policy/testdata/operator.toml")
 			if err != nil {
 				t.Fatal(err)

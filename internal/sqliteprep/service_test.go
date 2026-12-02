@@ -462,11 +462,25 @@ func TestServiceKnownCompletionMustMatchRealTask(t *testing.T) {
 		t.Fatal("crossed task or replay", err, h.calls)
 	}
 }
-func TestServiceBothUnknownUploadResponsesNeverReplay(t *testing.T) {
-	for _, response := range []string{"first_create", "second_capability_check"} {
-		t.Run(response, func(t *testing.T) {
-			checkServiceBothUnknownUploadResponsesNeverReplay(t, response)
-		})
+func TestServiceUnknownUploadResponseNeverReplays(t *testing.T) {
+	s, j, h, task, in := supersedeFixture()
+	j.facts.Lineage.Coverage = nil
+	j.facts.Lineage.OwnUploaded = false
+	h.fail = "upload"
+	_, err := s.Prepare(t.Context(), task, in)
+	if err == nil || j.status.State != RecoveryRequired {
+		t.Fatal(err, j.status)
+	}
+	if count := len(h.calls); count == 0 {
+		t.Fatal(h.calls)
+	}
+	if n := countCall(h.calls, "upload"); n != 1 {
+		t.Fatal("upload invocation count", n)
+	}
+	h.fail = ""
+	_, err = s.Prepare(t.Context(), task, in)
+	if !errors.Is(err, ErrRecovery) || countCall(h.calls, "upload") != 1 {
+		t.Fatal("unknown upload replayed", err, h.calls)
 	}
 }
 func countCall(calls []string, want string) int {
@@ -596,29 +610,6 @@ func checkServiceCapturedSnapshotAndReverifyFaults(t *testing.T, where string) {
 	}
 	if slices.Contains(h.calls, "barrier") {
 		t.Fatal(h.calls)
-	}
-}
-
-func checkServiceBothUnknownUploadResponsesNeverReplay(t *testing.T, response string) {
-	t.Helper()
-	s, j, h, task, in := supersedeFixture()
-	j.facts.Lineage.Coverage = nil
-	j.facts.Lineage.OwnUploaded = false
-	h.fail = "upload"
-	_, err := s.Prepare(t.Context(), task, in)
-	if err == nil || j.status.State != RecoveryRequired {
-		t.Fatal(err, j.status)
-	}
-	if count := len(h.calls); count == 0 {
-		t.Fatal(h.calls)
-	}
-	if n := countCall(h.calls, "upload"); n != 1 {
-		t.Fatal("upload invocation count", n)
-	}
-	h.fail = ""
-	_, err = s.Prepare(t.Context(), task, in)
-	if !errors.Is(err, ErrRecovery) || countCall(h.calls, "upload") != 1 {
-		t.Fatal("unknown upload replayed", err, h.calls)
 	}
 }
 

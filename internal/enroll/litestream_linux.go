@@ -3,6 +3,8 @@ package enroll
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +16,38 @@ import (
 )
 
 var litestreamDirs = []string{"/opt/brine", "/opt/brine/litestream", "/opt/brine/litestream/0.5.17"}
+
+func downloadLitestream(ctx context.Context, a ToolAsset) ([]byte, error) {
+	expected, err := LitestreamAsset(a.Architecture)
+	if err != nil || expected != a {
+		return nil, errors.New("Litestream asset is not pinned")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	client := http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if r.URL.Scheme != "https" || len(via) > 5 {
+			return errors.New("Litestream download redirect refused")
+		}
+		return nil
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
+	if err != nil {
+		return nil, errors.New("Litestream download refused")
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return nil, errors.New("Litestream download failed")
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return nil, errors.New("Litestream download failed")
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, litestreamLimit+1))
+	if err != nil {
+		return nil, errors.New("Litestream download failed")
+	}
+	return extractLitestream(raw, a.SHA256)
+}
 
 func (h *host) checkLitestream(ctx context.Context) (bool, error) {
 	recorded, ok := h.r.Files[LitestreamPath]
@@ -90,7 +124,7 @@ func (h *host) installLitestream(ctx context.Context) error {
 		return err
 	}
 	path := recordDir + "/litestream-stage"
-	if err := h.file(ctx, path, binary, 0755, false); err != nil {
+	if err := h.file(path, binary, 0755, false); err != nil {
 		return err
 	}
 
@@ -98,7 +132,7 @@ func (h *host) installLitestream(ctx context.Context) error {
 	if err != nil || out.Truncated || strings.TrimSpace(out.Stdout) != "0.5.17" {
 		return errors.New("staged Litestream version refused")
 	}
-	if err := h.file(ctx, LitestreamPath, binary, 0755, false); err != nil {
+	if err := h.file(LitestreamPath, binary, 0755, false); err != nil {
 		return err
 	}
 	return h.restoreFile(path)

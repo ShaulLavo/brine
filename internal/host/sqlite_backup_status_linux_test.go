@@ -100,7 +100,7 @@ func sqliteStatusRig(t *testing.T, expiry *time.Time, credential bool) (*ServerF
 	if credential {
 		sqliteStatusWriteCredentials(t, state, root, b, expiry)
 	}
-	factory := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) {
+	factory := newServerFactory(func(context.Context, string) (*Runtime, error) {
 		t.Fatal("status opened mutation runtime")
 		return nil, nil
 	}, func(context.Context) (dispatch.Inventory, error) { t.Fatal("status opened inventory"); return nil, nil })
@@ -280,7 +280,7 @@ func TestSQLiteStatusRealFactoryRefusesOldStoreWithoutMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) { t.Fatal("old store opened runtime"); return nil, nil }, nil)
+	f := newServerFactory(func(context.Context, string) (*Runtime, error) { t.Fatal("old store opened runtime"); return nil, nil }, nil)
 	f.diagnosticStateDir = dir
 	server := dispatch.NewServer("fixture", nil)
 	server.Factory = f.Build

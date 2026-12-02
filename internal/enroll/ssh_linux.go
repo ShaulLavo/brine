@@ -8,6 +8,18 @@ import (
 	"os"
 )
 
+const (
+	sshDir             = "/etc/ssh/brine"
+	sshKeyDir          = sshDir + "/authorized_keys"
+	sshKeyPath         = sshKeyDir + "/brine"
+	operatorPolicyPath = sshDir + "/operator-policy.toml"
+	requesterPath      = sshDir + "/requester"
+	sshIdentityPath    = sshDir + "/inventory-key"
+	sshPolicyPath      = "/etc/ssh/sshd_config.d/00-brine-brine.conf"
+	sshPolicyCandidate = "/var/lib/brine-enrollment/candidate-ssh-policy.conf"
+	sshMainCandidate   = "/var/lib/brine-enrollment/candidate-sshd.conf"
+)
+
 func sshCandidate(main []byte, policy string) []byte {
 	return append([]byte("Include "+policy+"\n"), main...)
 }
@@ -96,13 +108,13 @@ func (h *host) installSSH(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err = h.file(ctx, sshPolicyCandidate, []byte(sshPolicy), 0644, false); err != nil {
+	if err = h.file(sshPolicyCandidate, []byte(sshPolicy), 0644, false); err != nil {
 		return err
 	}
-	if err = h.file(ctx, sshMainCandidate, sshCandidate(main, sshPolicyCandidate), 0644, false); err != nil {
+	if err = h.file(sshMainCandidate, sshCandidate(main, sshPolicyCandidate), 0644, false); err != nil {
 		return err
 	}
-	err = promoteSSH(ctx, func(ctx context.Context) error { return h.validateSSH(ctx, sshMainCandidate) }, func() error { return h.file(ctx, sshPolicyPath, []byte(sshPolicy), 0644, false) }, h.reloadSSH, func() error { return h.restoreFile(sshPolicyPath) }, h.sshPending)
+	err = promoteSSH(ctx, func(ctx context.Context) error { return h.validateSSH(ctx, sshMainCandidate) }, func() error { return h.file(sshPolicyPath, []byte(sshPolicy), 0644, false) }, h.reloadSSH, func() error { return h.restoreFile(sshPolicyPath) }, h.sshPending)
 	if err != nil {
 		return err
 	}

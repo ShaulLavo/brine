@@ -17,7 +17,7 @@ pinned_tool() {
   printf '%s\n' "$bin"
 }
 
-golangci() {
+golangci_bin() {
   local bin="${GOLANGCI_LINT_BIN:-}" version
   if [[ -z $bin ]]; then
     if command -v golangci-lint > /dev/null && version=$(golangci-lint version 2>/dev/null) && [[ $version == *'version 2.14.0 '* ]]; then
@@ -30,6 +30,12 @@ golangci() {
     echo 'golangci-lint v2.14.0 is required. Run mise install.' >&2
     return 1
   fi
+  printf '%s\n' "$bin"
+}
+
+golangci() {
+  local bin
+  bin=$(golangci_bin) || return
   "$bin" "$@"
 }
 
@@ -55,6 +61,14 @@ deadcode() {
   GOOS=linux GOARCH=amd64 "$bin" -json ./... > "$BRINE_CHECK_OUTPUT/deadcode.json"
   go run ./tools/checkgate deadcode --input "$BRINE_CHECK_OUTPUT/deadcode.json" \
     --allow tools/baselines/deadcode-allowlist.json --baseline tools/baselines/deadcode-linux.json
+}
+
+unused() {
+  local bin config="$PWD/.golangci-unused.yml"
+  bin=$(golangci_bin) || return
+  GOOS=linux GOARCH=amd64 "$bin" run --config .golangci-unused.yml ./...
+  GOOS=darwin GOARCH=arm64 "$bin" run --config .golangci-unused.yml ./...
+  (cd tools/webtransport-experiment && GOOS=linux GOARCH=amd64 "$bin" run --config "$config" ./...)
 }
 
 lint() {
@@ -217,7 +231,7 @@ vulnerability() {
 }
 
 case "${1:-all}" in
-  all) bun test tools/ci/udp-fixture tools/ci/release; tests; lint; rules; deadcode; duplicates; vulnerability ;;
+  all) bun test tools/ci/udp-fixture tools/ci/release; tests; lint; rules; deadcode; unused; duplicates; vulnerability ;;
   test) tests ;;
   test-helpers) bun test tools/ci/udp-fixture tools/ci/release ;;
   test-normal) normal_tests ;;
@@ -229,9 +243,10 @@ case "${1:-all}" in
   test-race-host-shards) printf '[%s]\n' "$(seq -s , "$host_race_shards")" ;;
   test-race-rest) race_shard rest ;;
   lint) lint ;;
-  structure) rules; deadcode; duplicates ;;
+  unused) unused ;;
+  structure) rules; deadcode; unused; duplicates ;;
   vulnerability) vulnerability ;;
   fast) fast ;;
   format) format_check ;;
-  *) echo 'Usage: scripts/check.sh [all|test|test-helpers|test-normal|test-race|test-race-store|test-race-host|test-race-host-build DIR|test-race-host-shard INDEX DIR [TEST-FLAG...]|test-race-host-shards|test-race-rest|lint|structure|vulnerability|fast|format]' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/check.sh [all|test|test-helpers|test-normal|test-race|test-race-store|test-race-host|test-race-host-build DIR|test-race-host-shard INDEX DIR [TEST-FLAG...]|test-race-host-shards|test-race-rest|lint|unused|structure|vulnerability|fast|format]' >&2; exit 2 ;;
 esac

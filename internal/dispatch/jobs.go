@@ -31,18 +31,25 @@ func (s *Server) WithJobs(jobs JobOperations, authorize Authorization) *Server {
 	copy.jobs, copy.authorize = jobs, authorize
 	return &copy
 }
-func decodeApply(raw json.RawMessage) (any, error) {
-	f, err := strictjson.Object(raw, "plan_id", "idempotency_key")
+func decodeIDAndKey(raw json.RawMessage, idField string, validID func(string) bool) (string, string, error) {
+	f, err := strictjson.Object(raw, idField, "idempotency_key")
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	id, err := strictjson.Value[string](f["plan_id"])
-	if err != nil || !jobs.ValidPlanID(id) {
-		return nil, strictjson.ErrObject
+	id, err := strictjson.Value[string](f[idField])
+	if err != nil || !validID(id) {
+		return "", "", strictjson.ErrObject
 	}
 	key, err := strictjson.Value[string](f["idempotency_key"])
 	if err != nil || !jobs.ValidID(key) {
-		return nil, strictjson.ErrObject
+		return "", "", strictjson.ErrObject
+	}
+	return id, key, nil
+}
+func decodeApply(raw json.RawMessage) (any, error) {
+	id, key, err := decodeIDAndKey(raw, "plan_id", jobs.ValidPlanID)
+	if err != nil {
+		return nil, err
 	}
 	return ApplyArgs{PlanID: id, IdempotencyKey: key}, nil
 }

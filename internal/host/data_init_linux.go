@@ -37,12 +37,12 @@ func dataInitializationService(service Service, stateRoot string) datainit.Servi
 		}
 		return func() { _ = lock.Release() }, nil
 	}, Facts: func(ctx context.Context, r datainit.Request) (datainit.Facts, error) {
-		return initializationFacts(ctx, service, stateRoot, r)
+		return initializationFacts(ctx, service, r)
 	}, Quiesce: func(ctx context.Context, p datainit.Plan) (func(), error) {
 		// This minimal path admits only never-started, uncommitted bindings. Fresh
 		// inventory and durable writer history must prove no registered writer; the
 		// claimed durable fence also blocks both app and replica startup permits.
-		f, err := initializationFacts(ctx, service, stateRoot, p.Request)
+		f, err := initializationFacts(ctx, service, p.Request)
 		if err != nil || f.Plan.Database != p.Database {
 			return nil, datainit.ErrRefused
 		}
@@ -50,7 +50,7 @@ func dataInitializationService(service Service, stateRoot string) datainit.Servi
 	}}
 }
 
-func initializationFacts(ctx context.Context, s Service, stateRoot string, r datainit.Request) (datainit.Facts, error) {
+func initializationFacts(ctx context.Context, s Service, r datainit.Request) (datainit.Facts, error) {
 	var f datainit.Facts
 	if !datainit.ValidID(r.FirstReleasePlan) || !datainit.ValidID(r.Artifact) {
 		return f, datainit.ErrRefused

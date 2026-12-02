@@ -123,7 +123,7 @@ func TestReadinessFactoryHasNoMutationRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	opens := 0
-	factory := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) {
+	factory := newServerFactory(func(context.Context, string) (*Runtime, error) {
 		opens++
 		t.Fatal("mutation runtime opened")
 		return nil, nil

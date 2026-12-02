@@ -66,7 +66,7 @@ func TestDispatcherReconcilesCrashedRunOp(t *testing.T) {
 			r.runner.Executor.(Executor).Engine.Podman.(*podman.Fake).ContainerStateFunc = func(context.Context, podman.Name) (podman.ContainerState, error) {
 				return podman.ContainerState{}, &localexec.Error{Kind: localexec.NotFound}
 			}
-			factory := newServerFactory("fixture", "deploy", func(context.Context, string) (*Runtime, error) {
+			factory := newServerFactory(func(context.Context, string) (*Runtime, error) {
 				return &Runtime{Inventory: r.inventory, Planner: r.service, Jobs: jobs.Service{Store: r.store, Launcher: r.launcher, Requester: r.service.Requester}, Reconciler: r.server.Reconciler, Authorize: r.service.Authorize, close: func() error { return nil }}, nil
 			}, nil)
 			factory.diagnosticStateDir = dir

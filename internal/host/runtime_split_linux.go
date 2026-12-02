@@ -22,6 +22,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/podman"
 	"github.com/ShaulLavo/brine/internal/quadlet"
+	"github.com/ShaulLavo/brine/internal/reconcile"
 	"github.com/ShaulLavo/brine/internal/replicapermits"
 	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/result"
@@ -30,6 +31,21 @@ import (
 	"github.com/ShaulLavo/brine/internal/systemd"
 	"github.com/ShaulLavo/brine/internal/target"
 )
+
+// A preview cannot invent absent lock files. Report that limitation rather than
+// weakening the launcher/host fence or writing a file in order to inspect it.
+type readOnlyReconciler struct{ inner dispatch.ReconcileOperations }
+
+func (r readOnlyReconciler) DryRun(ctx context.Context) (reconcile.Report, error) {
+	report, err := r.inner.DryRun(ctx)
+	if errors.Is(err, os.ErrNotExist) {
+		return controlPreview{"preview_unavailable"}.DryRun(ctx)
+	}
+	return report, err
+}
+func (readOnlyReconciler) Reconcile(context.Context) (reconcile.Report, error) {
+	return reconcile.Report{}, result.New(result.DispatchOperationRefused, nil)
+}
 
 type hostExecRunner interface {
 	localexec.Executor

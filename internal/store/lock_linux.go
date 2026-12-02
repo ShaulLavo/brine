@@ -71,9 +71,6 @@ func (s *Store) AcquireLaunchLock(ctx context.Context) (Lock, error) {
 	return s.acquireLock(ctx, filepath.Join(s.dir, "launch.lock"))
 }
 
-func acquireLock(ctx context.Context, path string) (Lock, error) {
-	return (&Store{}).acquireLock(ctx, path)
-}
 func (s *Store) acquireLock(ctx context.Context, path string) (Lock, error) {
 	return s.lock(ctx, path, true)
 }

@@ -60,7 +60,7 @@ func TestRatchetCountsAndMissingBaseline(t *testing.T) {
 	if len(got) != 2 || got[0].Key != "old" || got[1].Key != "new" {
 		t.Fatalf("ratchet permitted another copy: %v", got)
 	}
-	if _, err := readBaseline(filepath.Join(t.TempDir(), "missing.json")); err == nil {
+	if _, err := readBaseline(filepath.Join(t.TempDir(), "missing.json"), false); err == nil {
 		t.Fatal("missing baseline must fail closed")
 	}
 }
@@ -196,5 +196,56 @@ func TestDeadcodeFailsClosedOnIncompleteRecords(t *testing.T) {
 	}
 	if got, err := deadcodeFindings([]byte("[]")); err != nil || len(got) != 0 {
 		t.Fatalf("empty valid report rejected: %v, %v", got, err)
+	}
+}
+
+func TestReadBaselineReasonedEntriesEnforceCountAndReason(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "valid.json")
+	if err := os.WriteFile(valid, []byte(`{"k":{"count":1,"reason":"interface mirror"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := readBaseline(valid, true)
+	if err != nil || counts["k"] != 1 {
+		t.Fatalf("readBaseline(valid) = %v, %v", counts, err)
+	}
+	if got := additions([]finding{{Key: "k"}, {Key: "k"}}, counts); len(got) != 1 {
+		t.Fatalf("extra matching finding escaped reasoned count cap: %v", got)
+	}
+	for _, bad := range []string{
+		`{"k":1}`,
+		`{"k":{"count":1,"reason":"   "}}`,
+		`{"k":{"count":0,"reason":"zero"}}`,
+		`{"k":{"count":1,"reason":"ok","extra":true}}`,
+	} {
+		path := filepath.Join(dir, "bad.json")
+		if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readBaseline(path, true); err == nil {
+			t.Fatalf("invalid reasoned baseline accepted: %s", bad)
+		}
+	}
+}
+
+func TestDuplicatesRefusesWriteBaselineAndAllowlist(t *testing.T) {
+	dir := t.TempDir()
+	report := filepath.Join(dir, "dupl.json")
+	baseline := filepath.Join(dir, "duplicates.json")
+	allow := filepath.Join(dir, "allow.json")
+	if err := os.WriteFile(report, []byte(`{"Issues":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(baseline, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(allow, []byte(`{"k":"reason"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"duplicates", "--input", report, "--baseline", baseline, "--write-baseline"}); err == nil {
+		t.Fatal("duplicates --write-baseline must be refused")
+	}
+	if err := run([]string{"duplicates", "--input", report, "--baseline", baseline, "--allow", allow}); err == nil {
+		t.Fatal("duplicates --allow must be refused")
 	}
 }
