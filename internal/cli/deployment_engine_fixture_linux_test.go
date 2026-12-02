@@ -66,7 +66,7 @@ type deploymentEngineFixture struct {
 
 func newDeploymentEngineFixture(t *testing.T, pullFail, holdPull bool) *deploymentEngineFixture {
 	t.Helper()
-	root := t.TempDir()
+	root := memoryTempDir(t)
 	stateDir := filepath.Join(root, "state")
 	if err := os.Mkdir(stateDir, 0700); err != nil {
 		t.Fatal(err)
@@ -107,6 +107,24 @@ func newDeploymentEngineFixture(t *testing.T, pullFail, holdPull bool) *deployme
 		close(f.pullGate)
 	}
 	return f
+}
+
+// memoryTempDir returns a test directory on tmpfs. The store syncs every
+// commit, so on a disk shared with other jobs one slow sync can outlast the
+// host's journal and request budgets. This fixture tests the release engine
+// and its clients, not storage latency, so its state stays in memory.
+func memoryTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/dev/shm", "brine-cli-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	return dir
 }
 
 func deploymentEngineBytes(t *testing.T, path string) []byte {
