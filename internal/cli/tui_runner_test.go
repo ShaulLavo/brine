@@ -77,6 +77,9 @@ func (b *lockedBuffer) Write(p []byte) (int, error) {
 
 func requireIOFailure(t *testing.T, err, cause error) {
 	t.Helper()
+	if err == nil {
+		t.Fatalf("command succeeded; want internal_error caused by %v", cause)
+	}
 	if result.Classify(err).Code() != result.InternalError || result.ExitCode(err) != 1 || !errors.Is(err, cause) {
 		t.Fatalf("error = %v (%s); want internal_error caused by %v", err, result.Classify(err).Code(), cause)
 	}

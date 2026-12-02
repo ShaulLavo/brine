@@ -37,7 +37,6 @@ func checkInitRunner(t *testing.T, ending string) {
 	})
 	var diagnostics bytes.Buffer
 	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
 	deps := initNoHostDependencies(t, output, &diagnostics)
 	deps.Context, deps.Stdin = ctx, input
 	withTestTerminal(t, &deps)
@@ -52,7 +51,11 @@ func checkInitRunner(t *testing.T, ending string) {
 			final = tiny.initModel
 		}
 		if ending == "approved runner failure" {
-			return final, errors.Join(err, io.ErrClosedPipe)
+			if m, ok := final.(initModel); err != nil || !ok || m.phase != initApproved {
+				t.Errorf("runner ended unapproved before the injected failure: %T, %v", final, err)
+				return final, err
+			}
+			return final, errInjectedInitRunner
 		}
 		return final, err
 	}
@@ -164,6 +167,8 @@ func checkInitRunnerResult(t *testing.T, dir, ending string, err error) {
 	assertInitFiles(t, dir, nil)
 }
 
+var errInjectedInitRunner = errors.New("injected runner failure after approval")
+
 // initIOCause is the error each I/O ending must surface, so an ending that
 // leaves the runner waiting cannot pass as a generic exit code 1.
 var initIOCause = map[string]error{
@@ -171,7 +176,7 @@ var initIOCause = map[string]error{
 	"read error":              io.ErrUnexpectedEOF,
 	"write error":             io.ErrClosedPipe,
 	"short write":             io.ErrShortWrite,
-	"approved runner failure": io.ErrClosedPipe,
+	"approved runner failure": errInjectedInitRunner,
 }
 
 func checkInitPTYApproval(t *testing.T) {
@@ -182,7 +187,6 @@ func checkInitPTYApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
 	output := collectInitPTY(t, master, slave)
 	var diagnostics bytes.Buffer
 	deps := initNoHostDependencies(t, slave, &diagnostics)
