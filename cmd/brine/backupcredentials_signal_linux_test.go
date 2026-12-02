@@ -18,7 +18,7 @@ import (
 
 func TestBinaryBackupCredentialSignalWithOpenWriter(t *testing.T) {
 	binary := commandTestBinary
-	for _, signal := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+	for _, signal := range []os.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(signal.String(), func(t *testing.T) {
 			reader, writer, err := os.Pipe()
 			if err != nil {

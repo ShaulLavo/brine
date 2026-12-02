@@ -311,11 +311,6 @@ func (s *Session) ensureMaster(ctx context.Context, entry *masterEntry, t Target
 	if alive := s.reuseExistingMaster(ctx, entry); alive != nil {
 		return alive, nil
 	}
-	// The slot and cancellation can be ready together; an expired caller
-	// must not start a master whose request it can no longer send.
-	if err := ctx.Err(); err != nil {
-		return nil, transportFailure(op, nil, err)
-	}
 	master, err := s.startMaster(ctx, t, knownHosts, sshPath, op)
 	if err != nil {
 		return nil, err
@@ -382,9 +377,6 @@ func (s *Session) startMaster(ctx context.Context, t Target, knownHosts, sshPath
 		return nil, err
 	}
 	s.markForkAfterAuthUnsupported()
-	if err := ctx.Err(); err != nil {
-		return nil, transportFailure(op, nil, err)
-	}
 	master, _, _, err = s.launchMaster(ctx, t, knownHosts, sshPath, op, false)
 	return master, err
 }
@@ -400,6 +392,12 @@ func (s *Session) launchMaster(ctx context.Context, t Target, knownHosts, sshPat
 	}
 	env := sshEnvironment()
 	args := masterSSHArgs(knownHosts, socketPath, t, includeFork)
+	// The master runs under the session context, so check the caller here, at
+	// the one launch point: an expired caller must not start a master whose
+	// request it can no longer send.
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, transportFailure(op, nil, err)
+	}
 	proc, err := starter.StartProcess(s.sessionCtx, localexec.Command{ //nolint:contextcheck // ControlMaster outlives a single RPC; its lifetime is bounded by Session.Close.
 		Path:        sshPath,
 		Args:        args,
