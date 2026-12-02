@@ -104,13 +104,10 @@ restart a service. Source releases do not install schema changes. Current
 protected enrollment records bind installed artifact hashes, so copying a new
 binary over an installation is not a supported update procedure.
 
-The planned operator update and control-store recovery commands are separate
-work and are not advertised as available here. Opening a control store with a
-new binary can migrate its schema. An older binary refuses a newer schema with
-`schema_unsupported`. Reverting the binary alone is not a database downgrade.
-The intended recovery requires a verified pre-update control snapshot and its
-matching older binary, losing control history created after that snapshot. That
-recovery remains unshipped until its admission, capture and restore-validation
-gates pass. Application rollback never rolls back application data or the
-Brine control store. No production-readiness or recovery claim follows from a
-release build.
+Brine opens only the control-store schema supported by its binary. Readiness
+and reconcile previews report other schemas as `schema_unsupported`. Use the
+enrolled release that matches the existing store to keep operating the target.
+To start on the current schema, enroll a fresh target and keep the existing
+store with its matching release for access to its history. Operator updates and
+control-store recovery remain planned work. Application rollback changes the
+app release only. It leaves application data and the control store intact.

@@ -44,7 +44,7 @@ func testReadinessControl(t *testing.T, kind string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"missing": "missing", "missing_directory": "missing", "current": "current", "non_ok": "current", "old": "schema_upgrade_required", "future": "schema_unsupported", "corrupt": "preview_unavailable"}[kind]
+	want := map[string]string{"missing": "missing", "missing_directory": "missing", "current": "current", "non_ok": "current", "old": "schema_unsupported", "future": "schema_unsupported", "corrupt": "preview_unavailable"}[kind]
 	if value.State != want {
 		t.Fatalf("state=%s want=%s", value.State, want)
 	}

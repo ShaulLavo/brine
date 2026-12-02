@@ -241,7 +241,7 @@ func isSQLiteRetireReconcileSettlement(op ops.Operation, outcome Outcome) bool {
 
 func (r Reconciler) completeTaskRecovery(ctx context.Context, op ops.Operation, outcome Outcome) error {
 	if !isSQLiteRetireKind(op.Kind) {
-		return r.Store.CompleteTask(ctx, op.ID, outcome.After, ops.TaskOutcome{Error: result.RecoveryRequired})
+		return r.Store.CompleteTask(ctx, op.ID, outcome.After, ops.TaskOutcome{Error: result.Code(outcome.Code)})
 	}
 	retireStore, ok := r.Store.(sqliteRetireReconcileStore)
 	if !ok {
@@ -300,6 +300,9 @@ func (r Reconciler) inspect(ctx context.Context, op ops.Operation) (Outcome, *co
 		return out, nil, nil
 	}
 	if op.Kind.IsTask() && op.State == ops.Preflight {
+		if op.Kind == ops.RestoreTest {
+			out.After, out.Action, out.Code = ops.Failed, "failed", string(result.Interrupted)
+		}
 		return out, nil, nil
 	}
 	events, err := r.events(ctx, op.ID)

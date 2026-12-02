@@ -276,6 +276,10 @@ func readRecoveryCandidatePage(ctx context.Context, tx *sql.Tx, app, afterID str
 
 func recoveryCandidateResolved(ctx context.Context, tx *sql.Tx, item recoveryCandidate, settledRoots, settledPreps map[string]bool) (bool, error) {
 	switch item.op.Kind {
+	case ops.RestoreTest:
+		// A restore drill only writes to its private workspace. Preserve the old
+		// receipt without treating it as unresolved deployment state.
+		return true, nil
 	case ops.DataInitApply:
 		if item.effectState != "succeeded" && item.effectState != "not_initialized" {
 			return false, nil

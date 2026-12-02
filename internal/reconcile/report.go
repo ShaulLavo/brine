@@ -35,7 +35,7 @@ func DecodeReport(raw json.RawMessage) (Report, error) {
 	report := Report{DryRun: dry, Outcomes: []Outcome{}, ControlState: header.ControlState}
 	if header.ControlState != "" {
 		state, e := strictjson.Value[string](fields["control_state"])
-		if e != nil || !dry || len(raws) != 0 || !slices.Contains([]string{"database_missing", "schema_upgrade_required", "schema_unsupported", "preview_unavailable"}, state) {
+		if e != nil || !dry || len(raws) != 0 || !slices.Contains([]string{"database_missing", "schema_unsupported", "preview_unavailable"}, state) {
 			return Report{}, strictjson.ErrObject
 		}
 	}

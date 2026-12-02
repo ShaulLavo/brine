@@ -64,7 +64,7 @@ func rules(r Report) []rule {
 		{"catch_all_site", "error", "A hostless Caddy site conflicts with routed deployments.", "brine diagnose --target NAME", isFalse(f.CatchAll)},
 		{"control_store_missing", "error", "The control store is missing.", "brine doctor --target NAME", check(f.Control, func(v Control) bool { return v.State != "missing" })},
 		{"control_store_unhealthy", "error", "The isolated control store failed its SQLite structural check.", "brine doctor --target NAME", controlHealthy(f.Control)},
-		{"control_store_upgrade_required", "error", "The control store requires a schema upgrade.", "brine doctor --target NAME", check(f.Control, func(v Control) bool { return v.State != "schema_upgrade_required" })},
+		{"control_store_schema_unsupported", "error", "This Brine binary cannot open the control store schema.", "Use the enrolled Brine release that matches the control store schema. See docs/releases.md.", check(f.Control, func(v Control) bool { return v.State != "schema_unsupported" })},
 	}
 }
 

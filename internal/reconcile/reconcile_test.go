@@ -20,6 +20,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/podman"
 	"github.com/ShaulLavo/brine/internal/policy"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/systemd"
@@ -194,6 +195,49 @@ func TestRunnerDeadAndRecoveryRequiredPreserved(t *testing.T) {
 	if len(before) != len(after) {
 		t.Fatal("cleared recovery state")
 	}
+}
+
+func TestInterruptedRestoreTestSettlesAsFailed(t *testing.T) {
+	ctx := t.Context()
+	s, _, _ := fixture(t)
+	op, _, err := s.CreateRestoreTestOperation(ctx, "fixture-requester", "fixture-drill", ops.RestoreTaskInput{App: "hello", Database: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(ctx, op.ID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	inspector := absentRunner()
+	inspector.JobPendingFunc = func(context.Context, systemd.Unit) (bool, error) {
+		return false, errors.New("job status unavailable")
+	}
+	r := Reconciler{Store: s, Systemd: inspector}
+	preview, err := r.DryRun(ctx)
+	if out, ok := outcomeFor(preview, op.ID); err != nil || !ok || out.After != ops.Preflight {
+		t.Fatalf("uncertain runner changed restore test: %+v, %v", preview, err)
+	}
+	r.Systemd = absentRunner()
+	report, err := r.Reconcile(ctx)
+	if out, ok := outcomeFor(report, op.ID); err != nil || !ok || out.After != ops.Failed || out.Code != string(result.Interrupted) {
+		t.Fatalf("dead runner report: %+v, %v", report, err)
+	}
+	current, err := s.GetOperation(ctx, op.ID)
+	if err != nil || current.State != ops.Failed {
+		t.Fatalf("restore test state: %+v, %v", current, err)
+	}
+	outcome, err := s.ReadTaskOutcome(ctx, op.ID)
+	if err != nil || outcome == nil || outcome.Error != result.Interrupted {
+		t.Fatalf("restore test outcome: %+v, %v", outcome, err)
+	}
+}
+
+func outcomeFor(report Report, id string) (Outcome, bool) {
+	for _, out := range report.Outcomes {
+		if out.OperationID == id {
+			return out, true
+		}
+	}
+	return Outcome{}, false
 }
 func TestRefusesHeldLockAndAllowsCallerOwnedLock(t *testing.T) {
 	ctx := context.Background()

@@ -59,21 +59,21 @@
       ]
     }
   ],
+  "control_store_schema_unsupported": [
+    {
+      "code": "control_store_schema_unsupported",
+      "severity": "error",
+      "message": "This Brine binary cannot open the control store schema.",
+      "next_operations": [
+        "Use the enrolled Brine release that matches the control store schema. See docs/releases.md."
+      ]
+    }
+  ],
   "control_store_unhealthy": [
     {
       "code": "control_store_unhealthy",
       "severity": "error",
       "message": "The isolated control store failed its SQLite structural check.",
-      "next_operations": [
-        "brine doctor --target NAME"
-      ]
-    }
-  ],
-  "control_store_upgrade_required": [
-    {
-      "code": "control_store_upgrade_required",
-      "severity": "error",
-      "message": "The control store requires a schema upgrade.",
       "next_operations": [
         "brine doctor --target NAME"
       ]
