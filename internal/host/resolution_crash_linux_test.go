@@ -22,7 +22,7 @@ func TestResolutionRunOpSIGKILLConvergesRemainingRemovalSteps(t *testing.T) {
 	for _, step := range []string{"remove_unit", "reload_units", "retire_app", "phase:preflight", "phase:preparing", "phase:quiescing", "phase:starting", "phase:checking", "phase:committing"} {
 		t.Run(step, func(t *testing.T) {
 			dir := t.TempDir()
-			h := newRemovalHost(t, dir, true)
+			h := newRemovalHost(t, dir)
 			source := seedTerminalRemoval(t, h)
 			accepted := h.call(t, "resolve", dispatch.ResolveArgs{OperationID: source, IdempotencyKey: "resolution-crash"}).Data.(jobs.Accepted)
 			read, write, err := os.Pipe()

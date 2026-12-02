@@ -6,11 +6,6 @@ import (
 	"strings"
 )
 
-const sshDir = "/etc/ssh/brine"
-const sshKeyDir = sshDir + "/authorized_keys"
-const sshKeyPath = sshKeyDir + "/brine"
-const operatorPolicyPath = sshDir + "/operator-policy.toml"
-const requesterPath = sshDir + "/requester"
 const defaultOperatorPolicy = `schema_version = 1
 version = "enrollment-1"
 caddy_port = 443
@@ -27,10 +22,6 @@ pids_limit = 128
 [allowed_secrets]
 `
 
-const sshIdentityPath = sshDir + "/inventory-key"
-const sshPolicyPath = "/etc/ssh/sshd_config.d/00-brine-brine.conf"
-const sshPolicyCandidate = "/var/lib/brine-enrollment/candidate-ssh-policy.conf"
-const sshMainCandidate = "/var/lib/brine-enrollment/candidate-sshd.conf"
 const sshPolicy = `Match User brine
     ForceCommand /usr/bin/env BRINE_AUTHENTICATED=deploy /usr/local/bin/brine host serve
     AuthorizedKeysFile /etc/ssh/brine/authorized_keys/%u

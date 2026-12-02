@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"syscall"
 	"testing"
@@ -24,7 +25,9 @@ func TestRemoveRunOpCrashChild(t *testing.T) {
 	if os.Getenv("BRINE_REMOVE_CRASH_CHILD") != "1" {
 		return
 	}
-	h := newRemovalHost(t, os.Getenv("BRINE_REMOVE_CRASH_STATE"), false)
+	dir := os.Getenv("BRINE_REMOVE_CRASH_STATE")
+	r := newDeployRigAt(t, dir)
+	h := attachRemovalHost(r, &removalHost{deployRig: r, path: filepath.Join(dir, "remove-fixture.json")})
 	if phase := os.Getenv("BRINE_RESOLUTION_CRASH_PHASE"); phase != "" {
 		engine := h.runner.Executor.(Executor).Engine
 		engine.Journal = phaseCrashJournal{Journal: engine.Journal, phase: ops.State(phase)}
@@ -48,7 +51,7 @@ func TestRemoveRunOpSIGKILLConvergesEveryEffectBoundary(t *testing.T) {
 	for _, step := range []string{"withdraw_route", "stop_unit", "remove_unit", "reload_units", "retire_app"} {
 		t.Run(step, func(t *testing.T) {
 			dir := t.TempDir()
-			h := newRemovalHost(t, dir, true)
+			h := newRemovalHost(t, dir)
 			planned := h.call(t, "lifecycle", dispatch.LifecycleArgs{App: "hello", Action: plan.RemoveApp}).Data.(apps.ConfigPlan)
 			accepted := h.call(t, "apply", dispatch.ApplyArgs{PlanID: planned.PlanID, IdempotencyKey: "remove-crash"}).Data.(jobs.Accepted)
 			read, write, err := os.Pipe()

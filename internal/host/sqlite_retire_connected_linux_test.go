@@ -242,7 +242,7 @@ func TestSQLiteRetireZeroPointRetainsAbsentBundleContract(t *testing.T) {
 }
 
 func TestSQLiteRetireAdapterPreservesStatelessRemoval(t *testing.T) {
-	h := newRemovalHost(t, t.TempDir(), true)
+	h := newRemovalHost(t, t.TempDir())
 	app := apps.Service{Store: h.store, Inventory: h, LoadPolicy: h.policy.Load}
 	runtime := &Runtime{Inventory: h, Runner: h.runner, Authorize: h.service.Authorize, close: func() error { return nil }}
 	runtime.Runner.TaskHandlers = map[ops.Kind]jobs.TaskHandler{}

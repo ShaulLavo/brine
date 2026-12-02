@@ -13,9 +13,6 @@ linters:
     - govet
     - ineffassign
     - staticcheck
-    - unused
-    # Unused parameters and never-read results indicate dead code or dropped checks.
-    - unparam
     # Wrapped domain errors must still match their original cause.
     - errorlint
     # Cancellation must reach subprocesses, transport and storage work.

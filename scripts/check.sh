@@ -44,7 +44,7 @@ duplicates() {
     --output.json.path="$BRINE_CHECK_OUTPUT/duplicates.json" \
     --output.text.path="$BRINE_CHECK_OUTPUT/duplicates.txt" ./...
   go run ./tools/checkgate duplicates --input "$BRINE_CHECK_OUTPUT/duplicates.json" \
-    --baseline tools/baselines/duplicates.json
+    --allow tools/baselines/duplicates-allowlist.json --baseline tools/baselines/duplicates.json
 }
 
 deadcode() {
@@ -58,9 +58,10 @@ deadcode() {
 }
 
 unused() {
-  golangci run --config .golangci-unused.yml ./...
+  GOOS=linux GOARCH=amd64 golangci run --config .golangci-unused.yml ./...
+  GOOS=darwin GOARCH=arm64 golangci run --config .golangci-unused.yml ./...
   local config="$PWD/.golangci-unused.yml"
-  (cd tools/webtransport-experiment && golangci run --config "$config" ./...)
+  (cd tools/webtransport-experiment && GOOS=linux GOARCH=amd64 golangci run --config "$config" ./...)
 }
 
 lint() {

@@ -8,6 +8,18 @@ import (
 	"os"
 )
 
+const (
+	sshDir             = "/etc/ssh/brine"
+	sshKeyDir          = sshDir + "/authorized_keys"
+	sshKeyPath         = sshKeyDir + "/brine"
+	operatorPolicyPath = sshDir + "/operator-policy.toml"
+	requesterPath      = sshDir + "/requester"
+	sshIdentityPath    = sshDir + "/inventory-key"
+	sshPolicyPath      = "/etc/ssh/sshd_config.d/00-brine-brine.conf"
+	sshPolicyCandidate = "/var/lib/brine-enrollment/candidate-ssh-policy.conf"
+	sshMainCandidate   = "/var/lib/brine-enrollment/candidate-sshd.conf"
+)
+
 func sshCandidate(main []byte, policy string) []byte {
 	return append([]byte("Include "+policy+"\n"), main...)
 }
