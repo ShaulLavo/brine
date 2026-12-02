@@ -25,12 +25,8 @@ func bindTransportSession(deps Dependencies, flags operationFlags) (func() error
 		KnownHostsDir: filepath.Join(dir, "pins"),
 		LookPath:      deps.TransportLookPath,
 	})
-	stopHangup := closeOnHangup(session.Close)
 	deps.OperationClient = session
-	return func() error {
-		stopHangup()
-		return session.Close()
-	}, deps, nil
+	return closeOnHangup(session.Close), deps, nil
 }
 
 func bindMultiRPCSession(deps Dependencies, flags operationFlags, multiRPC bool) (func() error, Dependencies, error) {

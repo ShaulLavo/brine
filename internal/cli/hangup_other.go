@@ -3,4 +3,4 @@
 package cli
 
 // closeOnHangup has no SIGHUP to observe outside Unix.
-func closeOnHangup(func() error) (stop func()) { return func() {} }
+func closeOnHangup(closeFn func() error) (closeNow func() error) { return closeFn }

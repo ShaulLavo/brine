@@ -15,7 +15,9 @@ import (
 )
 
 // TestCloseOnHangupHelper installs the handler with a closer that records its
-// call, then waits for its parent to send SIGHUP.
+// call. In "default" and "ignored" modes it waits for its parent's SIGHUP; in
+// "closing" mode it tears down normally, and its closer waits inside Close
+// until the parent has sent SIGHUP and created the release file.
 func TestCloseOnHangupHelper(t *testing.T) {
 	if !slices.Contains(os.Args, "BRINE_HANGUP_HELPER=1") {
 		return
@@ -24,14 +26,37 @@ func TestCloseOnHangupHelper(t *testing.T) {
 	if slices.Contains(os.Args, "ignored") {
 		signal.Ignore(syscall.SIGHUP)
 	}
-	// #nosec G703 -- The parent passes an exact marker under its t.TempDir.
-	closeOnHangup(func() error { return os.WriteFile(marker, []byte("closed"), 0600) })
+	closing := slices.Contains(os.Args, "closing")
+	closeNow := closeOnHangup(func() error {
+		if closing {
+			awaitHelperRelease(marker)
+		}
+		// #nosec G703 -- The parent passes an exact marker under its t.TempDir.
+		return os.WriteFile(marker, []byte("closed"), 0600)
+	})
 	// #nosec G703 -- The parent passes an exact marker under its t.TempDir.
 	if err := os.WriteFile(marker+".ready", nil, 0600); err != nil {
 		os.Exit(2)
 	}
+	if closing {
+		_ = closeNow()
+		os.Exit(0)
+	}
 	time.Sleep(30 * time.Second)
 	os.Exit(0)
+}
+
+// awaitHelperRelease blocks Close until the parent creates the release file.
+func awaitHelperRelease(marker string) {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		// #nosec G703 -- The parent passes an exact marker under its t.TempDir.
+		if _, err := os.Stat(marker + ".release"); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	os.Exit(3)
 }
 
 func TestCloseOnHangupClosesThenEndsBySignal(t *testing.T) {
@@ -39,16 +64,23 @@ func TestCloseOnHangupClosesThenEndsBySignal(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
 		t.Fatal(err)
 	}
-	err := waitHelper(t, cmd)
-	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || !ok || !status.Signaled() || status.Signal() != syscall.SIGHUP {
-		t.Fatalf("helper did not end by SIGHUP: %v", err)
+	assertClosedThenHungUp(t, cmd, marker)
+}
+
+// A hangup while normal teardown is closing the session must wait for Close
+// to finish, then still end the process by SIGHUP.
+func TestCloseOnHangupDuringCloseFinishesClose(t *testing.T) {
+	cmd, marker := startHangupHelper(t, "closing")
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
 	}
-	// #nosec G304 -- Exact disposable marker under t.TempDir.
-	if data, err := os.ReadFile(marker); err != nil || string(data) != "closed" {
-		t.Fatal("SIGHUP ended the helper before the session closed", err)
+	// Let the signal land while Close is blocked; an unhandled SIGHUP would
+	// end the helper here, before it writes the closed marker.
+	time.Sleep(200 * time.Millisecond)
+	if err := os.WriteFile(marker+".release", nil, 0600); err != nil {
+		t.Fatal(err)
 	}
+	assertClosedThenHungUp(t, cmd, marker)
 }
 
 func TestCloseOnHangupKeepsInheritedIgnore(t *testing.T) {
@@ -61,6 +93,23 @@ func TestCloseOnHangupKeepsInheritedIgnore(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("ignored SIGHUP closed the session", err)
+	}
+}
+
+func assertClosedThenHungUp(t *testing.T, cmd *exec.Cmd, marker string) {
+	t.Helper()
+	err, ended := waitFor(cmd, 5*time.Second)
+	if !ended {
+		t.Fatal("helper survived SIGHUP")
+	}
+	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || !ok || !status.Signaled() || status.Signal() != syscall.SIGHUP {
+		t.Fatalf("helper did not end by SIGHUP: %v", err)
+	}
+	// #nosec G304 -- Exact disposable marker under t.TempDir.
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "closed" {
+		t.Fatal("SIGHUP ended the helper before the session closed", err)
 	}
 }
 
@@ -84,15 +133,6 @@ func startHangupHelper(t *testing.T, mode string) (*exec.Cmd, string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-}
-
-func waitHelper(t *testing.T, cmd *exec.Cmd) error {
-	t.Helper()
-	err, ended := waitFor(cmd, 5*time.Second)
-	if !ended {
-		t.Fatal("helper survived SIGHUP")
-	}
-	return err
 }
 
 // waitFor reports whether the helper exited within limit.

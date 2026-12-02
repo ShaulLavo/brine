@@ -9,31 +9,50 @@ import (
 	"syscall"
 )
 
-// closeOnHangup runs closeFn when the terminal hangs up, then lets SIGHUP end
-// the process with its default action, as it would without this handler. A
-// ControlMaster runs in its own process group, so without it a closed terminal
-// would leave the master connected. An inherited SIG_IGN (nohup) is kept.
-func closeOnHangup(closeFn func() error) (stop func()) {
+// closeOnHangup returns closeFn as an idempotent teardown that a terminal
+// hangup also runs. After a hangup closes, SIGHUP ends the process with its
+// default action, as it would without this handler. A ControlMaster runs in
+// its own process group, so without it a closed terminal would leave the
+// master connected. An inherited SIG_IGN (nohup) is kept.
+func closeOnHangup(closeFn func() error) (closeNow func() error) {
+	closeOnce := sync.OnceValue(closeFn)
 	if signal.Ignored(syscall.SIGHUP) {
-		return func() {}
+		return closeOnce
 	}
 	hangup := make(chan os.Signal, 1)
 	done := make(chan struct{})
+	finished := make(chan struct{})
 	signal.Notify(hangup, syscall.SIGHUP)
 	go func() {
+		defer close(finished)
 		select {
 		case <-hangup:
-			_ = closeFn()
-			signal.Reset(syscall.SIGHUP)
-			_ = syscall.Kill(os.Getpid(), syscall.SIGHUP)
+			endByHangup(closeOnce)
 		case <-done:
 		}
 	}()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			signal.Stop(hangup)
-			close(done)
-		})
+	stop := sync.OnceFunc(func() {
+		close(done)
+		<-finished
+		signal.Stop(hangup)
+		// A hangup that arrived after the watcher stopped is still queued.
+		select {
+		case <-hangup:
+			endByHangup(closeOnce)
+		default:
+		}
+	})
+	return func() error {
+		// The handler stays installed while closing, so a hangup during Close
+		// waits for it to finish instead of killing the process mid-cleanup.
+		err := closeOnce()
+		stop()
+		return err
 	}
+}
+
+func endByHangup(closeOnce func() error) {
+	_ = closeOnce()
+	signal.Reset(syscall.SIGHUP)
+	_ = syscall.Kill(os.Getpid(), syscall.SIGHUP)
 }
