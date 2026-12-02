@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
@@ -68,7 +69,10 @@ func TestDeploymentPlanningUsesPlanningBudgetOnClientAndDispatch(t *testing.T) {
 		"deploy_checkpoint": dispatch.DeploymentCheckpointArgs{Spec: string(text), PlanID: planID, Step: "release"},
 		"data_prepare_plan": dispatch.PlanArgs{Spec: string(text)},
 	} {
-		t.Run(op, func(t *testing.T) { deployReviewBudgetCase(t, op, args) })
+		t.Run(op, func(t *testing.T) {
+			// The fake clock keeps the deadlines exact on a loaded machine.
+			synctest.Test(t, func(t *testing.T) { deployReviewBudgetCase(t, op, args) })
+		})
 	}
 }
 
@@ -86,14 +90,13 @@ func deployReviewBudgetCase(t *testing.T, op string, args any) {
 	client := Client{KnownHostsDir: dir, Runner: runner, LookPath: func(string) (string, error) { return "/fixture/ssh", nil }}
 	started := time.Now()
 	response, err := client.Call(t.Context(), validTarget(), dispatch.Request{SchemaVersion: 1, Op: op, RequestID: "budget", Args: raw})
-	finished := time.Now()
 	if err != nil || !response.OK {
 		t.Fatal(op, err, response.Error)
 	}
-	if !deadlineWithin(runner.hostDeadline, started, finished, dispatch.PlanWorkTimeout) {
+	if !runner.hostDeadline.Equal(started.Add(dispatch.PlanWorkTimeout)) {
 		t.Fatal("review dispatch uses the standard request deadline", op)
 	}
-	if !deadlineWithin(runner.clientDeadline, started, finished, dispatch.CallTimeout(op)) {
+	if !runner.clientDeadline.Equal(started.Add(dispatch.CallTimeout(op))) {
 		t.Fatal("client omitted the planning call budget", op)
 	}
 	if dispatch.CallTimeout(op) <= dispatch.PlanWorkTimeout+dispatch.SSHConnectTimeout {
