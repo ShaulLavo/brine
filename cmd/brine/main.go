@@ -24,7 +24,9 @@ func main() {
 	}
 	// Let closed stdout pipes return EPIPE instead of terminating with SIGPIPE.
 	signal.Ignore(syscall.SIGPIPE)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// A closed terminal sends SIGHUP; catching it lets deferred cleanup close owned
+	// SSH ControlMasters instead of exiting with them still connected.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	deps := cli.Dependencies{

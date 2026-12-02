@@ -292,6 +292,7 @@ type fakeMuxHarness struct {
 	procs       map[string]*fakeProcess
 	onChannel   func(cmd localexec.Command, proc *fakeProcess) (localexec.Output, error)
 	onExit      func(proc *fakeProcess)
+	beforeStart func() error
 }
 
 func (h *fakeMuxHarness) StartProcess(_ context.Context, cmd localexec.Command) (localexec.Process, error) {
@@ -301,6 +302,11 @@ func (h *fakeMuxHarness) StartProcess(_ context.Context, cmd localexec.Command) 
 	}
 	if !slices.Contains(cmd.Args, "-N") || !slices.Contains(cmd.Args, "-M") || !slices.Contains(cmd.Args, "ControlMaster=yes") || !slices.Contains(cmd.Args, "ControlPersist=no") || !slices.Contains(cmd.Args, "ForkAfterAuthentication=no") {
 		return nil, errors.New("master missing required ControlMaster flags")
+	}
+	if h.beforeStart != nil {
+		if err := h.beforeStart(); err != nil {
+			return nil, err
+		}
 	}
 	proc := newFakeProcess(h.t, sock)
 	h.mu.Lock()
@@ -444,6 +450,74 @@ func TestSessionConcurrencyBoundAndCleanup(t *testing.T) {
 	defer h.mu.Unlock()
 	if h.starts != 1 || h.checks != 1 || h.exits != 1 || h.channels != 9 || h.maxInFlight != 3 {
 		t.Fatalf("starts=%d checks=%d exits=%d channels=%d maxInFlight=%d", h.starts, h.checks, h.exits, h.channels, h.maxInFlight)
+	}
+}
+
+func TestSessionCanceledCallDoesNotQueueBehindMasterStartup(t *testing.T) {
+	var attempts atomic.Int32
+	entered := make(chan struct{}, 4)
+	release := make(chan error)
+	h := &fakeMuxHarness{
+		t: t,
+		beforeStart: func() error {
+			attempts.Add(1)
+			entered <- struct{}{}
+			return <-release
+		},
+		onChannel: func(localexec.Command, *fakeProcess) (localexec.Output, error) {
+			return localexec.Output{Stdout: pingBytes(t)}, nil
+		},
+	}
+	dir := shortTestDir(t)
+	sess := NewSession(SessionConfig{
+		KnownHostsDir: filepath.Join(dir, "pins"),
+		SocketDir:     dir,
+		Runner:        h,
+		Starter:       h,
+		LookPath:      func(string) (string, error) { return "/fixture/ssh", nil },
+	})
+	t.Cleanup(func() { _ = sess.Close() })
+	// Runs before Close, so a regression fails instead of hanging on a stalled start.
+	t.Cleanup(func() { close(release) })
+	req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "stall", Args: json.RawMessage(`{}`)}
+	first := make(chan error, 1)
+	go func() {
+		_, err := sess.Call(context.Background(), validTarget(), req)
+		first <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first call never started a master")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	waiter := make(chan error, 1)
+	go func() {
+		_, err := sess.Call(ctx, validTarget(), req)
+		waiter <- err
+	}()
+	select {
+	case err := <-waiter:
+		if result.Classify(err).Code() != result.TransportFailure || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("canceled waiter returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled call stayed queued behind a stalled master startup")
+	}
+	// The stalled handshake fails after the waiter gave up; nothing may start
+	// another master for the expired request.
+	release <- errors.New("handshake failed")
+	select {
+	case err := <-first:
+		if err == nil {
+			t.Fatal("failed master startup reported success")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first call did not finish")
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("master start attempts=%d, want 1", got)
 	}
 }
 

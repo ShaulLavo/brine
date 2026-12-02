@@ -55,6 +55,7 @@ func startManagedProcess(ctx context.Context, path string, command Command, env 
 	cmd.Stdin = bytes.NewReader(command.Stdin)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	configureProcessGroup(cmd)
+	configureParentDeath(cmd)
 	cmd.WaitDelay = 100 * time.Millisecond
 	if err := cmd.Start(); err != nil {
 		cancel()

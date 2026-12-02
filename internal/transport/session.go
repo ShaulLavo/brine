@@ -73,9 +73,13 @@ type masterKey struct {
 }
 
 type masterEntry struct {
-	mu     sync.Mutex
-	master *masterHandle
-	sem    chan struct{}
+	// starting serializes master startup and reuse. Callers wait on it with
+	// their own context, so a canceled call never queues behind a stalled
+	// handshake. mu guards only short reads and writes of master.
+	starting chan struct{}
+	mu       sync.Mutex
+	master   *masterHandle
+	sem      chan struct{}
 }
 
 type masterHandle struct {
@@ -168,10 +172,12 @@ func (s *Session) closeAll() error {
 	entries := s.markClosedAndSnapshotEntries()
 	s.startCancel()
 	for _, entry := range entries {
-		entry.mu.Lock()
-		master := entry.master
-		entry.master = nil
-		entry.mu.Unlock()
+		// startCancel ends readiness polling, so an in-progress startup
+		// releases the slot promptly; waiting for it keeps Close from
+		// returning before that master is stopped.
+		entry.starting <- struct{}{}
+		master := entry.takeMaster()
+		<-entry.starting
 		s.stopMaster(s.sessionCtx, master)
 	}
 	for _, master := range s.snapshotActiveMasters() {
@@ -279,7 +285,7 @@ func (s *Session) entryFor(t Target) (*masterEntry, error) {
 	}
 	entry := s.entries[key]
 	if entry == nil {
-		entry = &masterEntry{sem: make(chan struct{}, s.maxChannels())}
+		entry = &masterEntry{starting: make(chan struct{}, 1), sem: make(chan struct{}, s.maxChannels())}
 		s.entries[key] = entry
 	}
 	return entry, nil
@@ -295,13 +301,20 @@ func acquireChannelSlot(ctx context.Context, sem chan struct{}) error {
 }
 
 func (s *Session) ensureMaster(ctx context.Context, entry *masterEntry, t Target, knownHosts, sshPath, op string) (*masterHandle, error) {
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
+	if err := acquireChannelSlot(ctx, entry.starting); err != nil {
+		return nil, transportFailure(op, nil, err)
+	}
+	defer func() { <-entry.starting }()
 	if s.isClosed() {
 		return nil, transportFailure(op, nil, errors.New("transport session closed"))
 	}
 	if alive := s.reuseExistingMaster(ctx, entry); alive != nil {
 		return alive, nil
+	}
+	// The slot and cancellation can be ready together; an expired caller
+	// must not start a master whose request it can no longer send.
+	if err := ctx.Err(); err != nil {
+		return nil, transportFailure(op, nil, err)
 	}
 	master, err := s.startMaster(ctx, t, knownHosts, sshPath, op)
 	if err != nil {
@@ -311,20 +324,31 @@ func (s *Session) ensureMaster(ctx context.Context, entry *masterEntry, t Target
 		s.stopMaster(context.WithoutCancel(ctx), master)
 		return nil, transportFailure(op, nil, errors.New("transport session closed"))
 	}
+	entry.mu.Lock()
 	entry.master = master
+	entry.mu.Unlock()
 	return master, nil
 }
 
+func (e *masterEntry) takeMaster() *masterHandle {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	master := e.master
+	e.master = nil
+	return master
+}
+
 func (s *Session) reuseExistingMaster(ctx context.Context, entry *masterEntry) *masterHandle {
+	entry.mu.Lock()
 	master := entry.master
+	entry.mu.Unlock()
 	if master == nil {
 		return nil
 	}
 	if !master.exited() && isControlSocketValid(s.currentSocketDir(), master.socketPath) {
 		return master
 	}
-	entry.master = nil
-	s.stopMaster(context.WithoutCancel(ctx), master)
+	s.invalidateMaster(ctx, entry, master)
 	return nil
 }
 
@@ -358,6 +382,9 @@ func (s *Session) startMaster(ctx context.Context, t Target, knownHosts, sshPath
 		return nil, err
 	}
 	s.markForkAfterAuthUnsupported()
+	if err := ctx.Err(); err != nil {
+		return nil, transportFailure(op, nil, err)
+	}
 	master, _, _, err = s.launchMaster(ctx, t, knownHosts, sshPath, op, false)
 	return master, err
 }
