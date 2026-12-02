@@ -198,3 +198,31 @@ func TestDeadcodeFailsClosedOnIncompleteRecords(t *testing.T) {
 		t.Fatalf("empty valid report rejected: %v, %v", got, err)
 	}
 }
+
+func TestReadBaselineReasonedEntriesEnforceCountAndReason(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "valid.json")
+	if err := os.WriteFile(valid, []byte(`{"k":{"count":1,"reason":"interface mirror"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := readBaseline(valid)
+	if err != nil || counts["k"] != 1 {
+		t.Fatalf("readBaseline(valid) = %v, %v", counts, err)
+	}
+	if got := additions([]finding{{Key: "k"}, {Key: "k"}}, counts); len(got) != 1 {
+		t.Fatalf("extra matching finding escaped reasoned count cap: %v", got)
+	}
+	for _, bad := range []string{
+		`{"k":{"count":1,"reason":"   "}}`,
+		`{"k":{"count":0,"reason":"zero"}}`,
+		`{"k":{"count":1,"reason":"ok","extra":true}}`,
+	} {
+		path := filepath.Join(dir, "bad.json")
+		if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readBaseline(path); err == nil {
+			t.Fatalf("invalid reasoned baseline accepted: %s", bad)
+		}
+	}
+}

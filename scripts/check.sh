@@ -17,7 +17,7 @@ pinned_tool() {
   printf '%s\n' "$bin"
 }
 
-golangci() {
+golangci_bin() {
   local bin="${GOLANGCI_LINT_BIN:-}" version
   if [[ -z $bin ]]; then
     if command -v golangci-lint > /dev/null && version=$(golangci-lint version 2>/dev/null) && [[ $version == *'version 2.14.0 '* ]]; then
@@ -30,6 +30,12 @@ golangci() {
     echo 'golangci-lint v2.14.0 is required. Run mise install.' >&2
     return 1
   fi
+  printf '%s\n' "$bin"
+}
+
+golangci() {
+  local bin
+  bin=$(golangci_bin) || return
   "$bin" "$@"
 }
 
@@ -44,7 +50,7 @@ duplicates() {
     --output.json.path="$BRINE_CHECK_OUTPUT/duplicates.json" \
     --output.text.path="$BRINE_CHECK_OUTPUT/duplicates.txt" ./...
   go run ./tools/checkgate duplicates --input "$BRINE_CHECK_OUTPUT/duplicates.json" \
-    --allow tools/baselines/duplicates-allowlist.json --baseline tools/baselines/duplicates.json
+    --baseline tools/baselines/duplicates.json
 }
 
 deadcode() {
@@ -58,10 +64,11 @@ deadcode() {
 }
 
 unused() {
-  GOOS=linux GOARCH=amd64 golangci run --config .golangci-unused.yml ./...
-  GOOS=darwin GOARCH=arm64 golangci run --config .golangci-unused.yml ./...
-  local config="$PWD/.golangci-unused.yml"
-  (cd tools/webtransport-experiment && GOOS=linux GOARCH=amd64 golangci run --config "$config" ./...)
+  local bin config="$PWD/.golangci-unused.yml"
+  bin=$(golangci_bin) || return
+  GOOS=linux GOARCH=amd64 "$bin" run --config .golangci-unused.yml ./...
+  GOOS=darwin GOARCH=arm64 "$bin" run --config .golangci-unused.yml ./...
+  (cd tools/webtransport-experiment && GOOS=linux GOARCH=amd64 "$bin" run --config "$config" ./...)
 }
 
 lint() {

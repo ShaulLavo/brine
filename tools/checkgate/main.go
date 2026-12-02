@@ -115,22 +115,51 @@ func run(args []string) error {
 	return nil
 }
 
+func parseBaselineCount(raw json.RawMessage) (int, error) {
+	var count int
+	if err := json.Unmarshal(raw, &count); err == nil {
+		if count <= 0 {
+			return 0, errors.New("baseline counts must be positive")
+		}
+		return count, nil
+	}
+	var entry struct {
+		Count  int    `json:"count"`
+		Reason string `json:"reason"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&entry); err != nil {
+		return 0, err
+	}
+	if entry.Count <= 0 {
+		return 0, errors.New("baseline counts must be positive")
+	}
+	if strings.TrimSpace(entry.Reason) == "" {
+		return 0, errors.New("reasoned baseline entries require a non-empty reason")
+	}
+	return entry.Count, nil
+}
+
 func readBaseline(path string) (map[string]int, error) {
 	data, err := os.ReadFile(path) // #nosec G304 G703 -- Explicit operator-selected baseline file.
 	if err != nil {
 		return nil, err
 	}
-	var counts map[string]int
-	if err := json.Unmarshal(data, &counts); err != nil {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
-	if counts == nil {
+	if raw == nil {
 		return nil, errors.New("baseline must be an object")
 	}
-	for _, count := range counts {
-		if count <= 0 {
-			return nil, errors.New("baseline counts must be positive")
+	counts := make(map[string]int, len(raw))
+	for key, value := range raw {
+		count, err := parseBaselineCount(value)
+		if err != nil {
+			return nil, fmt.Errorf("baseline %q: %w", key, err)
 		}
+		counts[key] = count
 	}
 	return counts, nil
 }
