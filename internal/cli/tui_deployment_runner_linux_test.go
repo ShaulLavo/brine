@@ -18,7 +18,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/transport"
-	"github.com/charmbracelet/x/ansi"
 )
 
 type deploymentEngineSession struct {
@@ -296,10 +295,7 @@ func (s *deploymentEngineSession) wait(t *testing.T, text string) {
 	timer := time.NewTimer(testHangCap)
 	defer timer.Stop()
 	for {
-		s.output.output.mu.Lock()
-		found := strings.Contains(ansi.Strip(s.output.output.buf.String()), text)
-		s.output.output.mu.Unlock()
-		if found {
+		if s.output.output.shown(text) {
 			return
 		}
 		select {

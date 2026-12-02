@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/charmbracelet/x/vt"
 )
 
 // These tests run the real RunTUI: Bubble Tea, its input reader and renderer,
@@ -64,15 +65,41 @@ func pipe(t *testing.T) (*os.File, *os.File) {
 }
 
 // lockedBuffer collects renderer output written from Bubble Tea's goroutines.
+// Besides the raw bytes it keeps the text of every distinct screen the output
+// drew. The renderer redraws only changed cells, with cursor moves, inserts
+// and repeats, so text on screen need not appear contiguously in the bytes.
 type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	term    *vt.Emulator
+	last    string
+	screens strings.Builder
 }
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.term == nil {
+		b.term = vt.NewEmulator(80, 24)
+		// The emulator answers terminal queries on its input pipe; drain it so
+		// those answers never block Write.
+		go func() { _, _ = io.Copy(io.Discard, b.term) }()
+	}
+	// The renderer relies on the terminal's newline translation (ONLCR).
+	_, _ = b.term.Write(bytes.ReplaceAll(p, []byte("\n"), []byte("\r\n")))
+	if screen := b.term.String(); screen != b.last {
+		b.last = screen
+		b.screens.WriteString(screen)
+		b.screens.WriteByte('\n')
+	}
 	return b.buf.Write(p)
+}
+
+// shown reports whether text appeared on any screen drawn so far.
+func (b *lockedBuffer) shown(text string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.Contains(b.screens.String(), text)
 }
 
 func requireIOFailure(t *testing.T, err, cause error) {
@@ -294,10 +321,7 @@ func waitForOutput(t *testing.T, out *lockedBuffer, text string) {
 	t.Helper()
 	deadline := time.Now().Add(testHangCap)
 	for time.Now().Before(deadline) {
-		out.mu.Lock()
-		found := strings.Contains(out.buf.String(), text)
-		out.mu.Unlock()
-		if found {
+		if out.shown(text) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)

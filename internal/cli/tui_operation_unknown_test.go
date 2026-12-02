@@ -67,10 +67,7 @@ func checkTUIUnknownOperation(t *testing.T, mode string) {
 	if final.observe.Bound || final.observe.Cursor != 0 || calls.Load() != 1 {
 		t.Fatalf("unexpected validated page or request: %+v, calls %d", final.observe, calls.Load())
 	}
-	output.mu.Lock()
-	screen := output.buf.String()
-	output.mu.Unlock()
-	if strings.Contains(screen, "Accepted.") || strings.Contains(diagnostics.String(), "still running") {
+	if output.shown("Accepted.") || strings.Contains(diagnostics.String(), "still running") {
 		t.Errorf("unvalidated direct ID claims acceptance/running; Bound=false, state=%q; exit=%q", final.observe.Operation.State, diagnostics.String())
 	}
 	for _, expected := range []string{"Operation state was not obtained", "--after-cursor 0", "--operation op-direct", "--target fixture", lifecycleSelection.command("tui", "--operation", "op-direct")} {
