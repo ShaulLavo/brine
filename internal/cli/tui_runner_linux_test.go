@@ -8,16 +8,21 @@ import (
 	"os"
 	"syscall"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"golang.org/x/sys/unix"
 )
 
 // openTestPTY returns a pseudo-terminal pair sized 80x24. The test process
-// does not take it as its controlling terminal.
+// does not take it as its controlling terminal. The master is opened
+// non-blocking so os.NewFile registers it with the runtime poller: Close then
+// wakes a collector parked in Read and releases the descriptor at once, which
+// hangs up the slave. A blocking master would leave that Read parked, and its
+// close postponed, until the slave wrote again or closed.
 func openTestPTY(t *testing.T) (*os.File, *os.File) {
 	t.Helper()
-	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		t.Skip("PTY unavailable", err)
 	}
@@ -55,6 +60,25 @@ func collect(master *os.File) *lockedBuffer {
 		}
 	}()
 	return out
+}
+
+// The collector drains every byte and parks in Read while the slave stays
+// open; closing the master must still end it.
+func TestOpenTestPTYMasterCloseStopsParkedCollector(t *testing.T) {
+	master, slave := openTestPTY(t)
+	collected, joined := collectDiagnosisPTY(t, master)
+	if _, err := slave.WriteString("drained\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitForOutput(t, collected, "drained")
+	if err := master.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-joined:
+	case <-time.After(testHangCap):
+		t.Fatal("closing the master left the collector blocked in Read")
+	}
 }
 
 func noFallback(t *testing.T) func() (*os.File, error) {

@@ -44,7 +44,7 @@ func await(t *testing.T, done <-chan runOutcome) runOutcome {
 			t.Fatalf("runner returned %T, not the final TUI model", outcome.final)
 		}
 		return outcome
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("RunTUI did not end")
 	}
 	return runOutcome{}
@@ -256,7 +256,7 @@ func TestRunTUIRejectsUninterruptibleBorrowedInput(t *testing.T) {
 		_ = writer.Close()
 		select {
 		case <-tracked.ended:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testHangCap):
 			t.Fatal("borrowed pipe read did not drain after test cleanup")
 		}
 		t.Fatalf("unsupported borrowed input was read and outlived admission: %v", outcome.err)
@@ -264,7 +264,7 @@ func TestRunTUIRejectsUninterruptibleBorrowedInput(t *testing.T) {
 		if result.Classify(outcome.err).Code() != result.TUITerminalRequired {
 			t.Fatalf("unsupported input returned %v", outcome.err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("unsupported input was neither refused nor read")
 	}
 	if err := writer.Close(); err != nil {
@@ -282,9 +282,14 @@ func writeKeys(t *testing.T, output io.Writer, keys string) {
 	}
 }
 
+// testHangCap is how long a test waits for an outcome before it fails. It only
+// turns a hang into a failure and is not a speed budget: it must hold on a
+// loaded machine and under -race. Speed belongs in benchmarks.
+const testHangCap = 2 * time.Minute
+
 func waitForOutput(t *testing.T, out *lockedBuffer, text string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testHangCap)
 	for time.Now().Before(deadline) {
 		out.mu.Lock()
 		found := strings.Contains(out.buf.String(), text)

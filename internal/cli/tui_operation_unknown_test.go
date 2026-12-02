@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ShaulLavo/brine/internal/dispatch"
@@ -27,7 +26,7 @@ func checkTUIUnknownOperation(t *testing.T, mode string) {
 	input, keys := pipe(t)
 	output := &lockedBuffer{}
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
 	defer cancel()
 	started, canceled := make(chan string, 1), make(chan string, 1)
 	var calls atomic.Int32

@@ -58,7 +58,7 @@ func testPendingApplyRunner(t *testing.T, ending string) {
 	guardedInput := &applyInput{File: input}
 	output := &applyOutput{short: ending == "short write"}
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
 	defer cancel()
 	started, canceled := make(chan string, 1), make(chan string, 1)
 	host := &lifecycleWireHost{t: t, action: actionRestart, final: "succeeded"}
@@ -92,7 +92,7 @@ func testPendingApplyRunner(t *testing.T, ending string) {
 	var err error
 	select {
 	case err = <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("pending acceptance blocked terminal cleanup")
 	}
 	receive(t, canceled, "apply")

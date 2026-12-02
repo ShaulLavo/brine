@@ -267,7 +267,7 @@ func receive(t *testing.T, ch chan string, want string) {
 		if got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatalf("timed out waiting for %q", want)
 	}
 }

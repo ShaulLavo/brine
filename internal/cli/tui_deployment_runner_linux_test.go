@@ -36,7 +36,7 @@ func startDeploymentEngineSession(t *testing.T, f *deploymentEngineFixture, entr
 	t.Helper()
 	input, keys := pipe(t)
 	s := &deploymentEngineSession{input: &applyInput{File: input}, keys: keys, output: &applyOutput{}, final: make(chan tuiModel, 1), changes: make(chan struct{}, 1)}
-	ctx, cancel := context.WithTimeout(f.ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(f.ctx, testHangCap)
 	s.cancel = cancel
 	deps := f.dependencies()
 	deps.Context, deps.Stdin, deps.Stdout, deps.Stderr = ctx, input, deploymentEngineOutput{s}, &s.diagnostics
@@ -273,7 +273,7 @@ func deploymentEngineReceive[T any](t *testing.T, values <-chan T) T {
 	select {
 	case value := <-values:
 		return value
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("request was not observed")
 	}
 	var zero T
@@ -293,7 +293,7 @@ func (w deploymentEngineOutput) Write(p []byte) (int, error) {
 
 func (s *deploymentEngineSession) wait(t *testing.T, text string) {
 	t.Helper()
-	timer := time.NewTimer(5 * time.Second)
+	timer := time.NewTimer(testHangCap)
 	defer timer.Stop()
 	for {
 		s.output.output.mu.Lock()
@@ -315,7 +315,7 @@ func deploymentEngineFinal(t *testing.T, models <-chan tuiModel) tuiModel {
 	select {
 	case model := <-models:
 		return model
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("runner did not return its final model")
 	}
 	return tuiModel{}

@@ -153,7 +153,7 @@ func testDirectTerminalFailure(t *testing.T) {
 func testDirectTerminalRunner(t *testing.T, ending string) {
 	t.Helper()
 	input, keys := pipe(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
 	defer cancel()
 	started, canceled := make(chan string, 1), make(chan string, 1)
 	output := &lockedBuffer{}
@@ -222,7 +222,7 @@ func awaitEntryCommand(t *testing.T, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("entry command did not end")
 	}
 	return nil
@@ -235,7 +235,7 @@ func startEntryCommand(t *testing.T, deps Dependencies, args []string, cancel co
 		cancel()
 		select {
 		case <-finished:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testHangCap):
 			t.Error("entry command cleanup did not join")
 		}
 	})
@@ -256,7 +256,7 @@ func runDirectOperationEntry(t *testing.T, state ops.State) {
 	t.Helper()
 	input, keys := pipe(t)
 	output := &lockedBuffer{}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
 	defer cancel()
 	client := callFunc(func(_ context.Context, _ transport.Target, req dispatch.Request) (result.Envelope, error) {
 		if req.Op != "operation" {

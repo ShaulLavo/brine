@@ -36,7 +36,7 @@ func checkInitRunner(t *testing.T, ending string) {
 		}
 	})
 	var diagnostics bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
 	t.Cleanup(cancel)
 	deps := initNoHostDependencies(t, output, &diagnostics)
 	deps.Context, deps.Stdin = ctx, input
@@ -135,7 +135,7 @@ func awaitInitCommand(t *testing.T, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(6 * time.Second):
+	case <-time.After(testHangCap):
 		t.Fatal("init runner did not end")
 	}
 	return nil
@@ -173,7 +173,7 @@ func checkInitPTYApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
 	t.Cleanup(cancel)
 	output := collectInitPTY(t, master, slave)
 	var diagnostics bytes.Buffer
@@ -212,7 +212,7 @@ func collectInitPTY(t *testing.T, master, slave *os.File) *lockedBuffer {
 		_ = slave.Close()
 		select {
 		case <-done:
-		case <-time.After(time.Second):
+		case <-time.After(testHangCap):
 			t.Error("PTY reader did not stop")
 		}
 		_ = master.Close()
@@ -231,7 +231,7 @@ func cleanupInitRunner(t *testing.T, cancel context.CancelFunc, keys *os.File, d
 	}
 	select {
 	case <-done:
-	case <-time.After(6 * time.Second):
+	case <-time.After(testHangCap):
 		t.Error("init command outlived cleanup")
 	}
 }
