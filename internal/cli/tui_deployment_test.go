@@ -311,7 +311,7 @@ func testDeploymentEntryRunner(t *testing.T) {
 func runDeploymentEntry(t *testing.T, failure string) {
 	t.Helper()
 	input, keys := pipe(t)
-	output := &lockedBuffer{}
+	output := newTUIOutput(t)
 	var diagnostics bytes.Buffer
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

@@ -46,9 +46,29 @@ func openTestPTY(t *testing.T) (*os.File, *os.File) {
 	return master, slave
 }
 
+// newPTYScreen renders a PTY master's output at the PTY's own size. The bytes
+// already passed the slave's line discipline, so they go through unchanged.
+func newPTYScreen(t *testing.T, master *os.File) *lockedBuffer {
+	t.Helper()
+	raw, err := master.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var size *unix.Winsize
+	// Control, unlike Fd, leaves the master in the runtime poller.
+	if ctlErr := raw.Control(func(fd uintptr) { size, err = unix.IoctlGetWinsize(int(fd), unix.TIOCGWINSZ) }); ctlErr != nil {
+		t.Fatal(ctlErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newScreenBuffer(t, int(size.Col), int(size.Row), false)
+}
+
 // collect copies terminal output until the master is closed or hung up.
-func collect(master *os.File) *lockedBuffer {
-	out := &lockedBuffer{}
+func collect(t *testing.T, master *os.File) *lockedBuffer {
+	t.Helper()
+	out := newPTYScreen(t, master)
 	go func() {
 		buf := make([]byte, 4096)
 		for {
@@ -101,7 +121,7 @@ func TestRunTUITerminalStdinKeepsRawModeAndDescriptor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := collect(master)
+	out := collect(t, master)
 	terminal := tuiTerminal{stdin: slave, openTTY: noFallback(t)}
 	done := runSession(context.Background(), fixtureHost(), func(ctx context.Context, m tea.Model) (tea.Model, error) {
 		return terminal.run(ctx, m, nil, slave)
@@ -127,7 +147,7 @@ func TestRunTUITerminalStdinKeepsRawModeAndDescriptor(t *testing.T) {
 
 func TestRunTUITerminalHangupEndsSession(t *testing.T) {
 	master, slave := openTestPTY(t)
-	collect(master)
+	collect(t, master)
 	host := newBlockingHost()
 	terminal := tuiTerminal{stdin: slave, openTTY: noFallback(t)}
 	done := runSession(context.Background(), host, func(ctx context.Context, m tea.Model) (tea.Model, error) {
@@ -155,7 +175,7 @@ func TestRunTUIWrappedInputKeepsRawMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := collect(master)
+	out := collect(t, master)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := runSession(ctx, fixtureHost(), func(ctx context.Context, m tea.Model) (tea.Model, error) {
@@ -197,7 +217,7 @@ func TestRunTUIWrappedOutputKeepsWindowSize(t *testing.T) {
 	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 30, Col: 100}); err != nil {
 		t.Fatal(err)
 	}
-	out := collect(master)
+	out := collect(t, master)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := runSession(ctx, fixtureHost(), func(ctx context.Context, m tea.Model) (tea.Model, error) {

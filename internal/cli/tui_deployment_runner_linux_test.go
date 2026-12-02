@@ -34,7 +34,7 @@ type deploymentEngineSession struct {
 func startDeploymentEngineSession(t *testing.T, f *deploymentEngineFixture, entry tuiEntry, client OperationClient) *deploymentEngineSession {
 	t.Helper()
 	input, keys := pipe(t)
-	s := &deploymentEngineSession{input: &applyInput{File: input}, keys: keys, output: &applyOutput{}, final: make(chan tuiModel, 1), changes: make(chan struct{}, 1)}
+	s := &deploymentEngineSession{input: &applyInput{File: input}, keys: keys, output: &applyOutput{output: newTUIOutput(t)}, final: make(chan tuiModel, 1), changes: make(chan struct{}, 1)}
 	ctx, cancel := context.WithCancel(f.ctx)
 	s.cancel = cancel
 	deps := f.dependencies()
@@ -295,7 +295,7 @@ func (s *deploymentEngineSession) wait(t *testing.T, text string) {
 	timer := time.NewTimer(testHangCap)
 	defer timer.Stop()
 	for {
-		if s.output.output.shown(text) {
+		if s.output.output.shown(t, text) {
 			return
 		}
 		select {

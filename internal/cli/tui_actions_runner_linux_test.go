@@ -18,7 +18,7 @@ import (
 )
 
 type applyOutput struct {
-	output lockedBuffer
+	output *lockedBuffer
 	fail   atomic.Bool
 	short  bool
 }
@@ -56,7 +56,7 @@ func testPendingApplyRunner(t *testing.T, ending string) {
 	t.Helper()
 	input, keys := pipe(t)
 	guardedInput := &applyInput{File: input}
-	output := &applyOutput{short: ending == "short write"}
+	output := &applyOutput{output: newTUIOutput(t), short: ending == "short write"}
 	var diagnostics bytes.Buffer
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -83,9 +83,9 @@ func testPendingApplyRunner(t *testing.T, ending string) {
 	go func() {
 		done <- Execute(deps, []string{"tui", "--target", "fixture", "--config-dir", lifecycleSelection.configDir})
 	}()
-	waitForOutput(t, &output.output, "fixture-api")
+	waitForOutput(t, output.output, "fixture-api")
 	writeKeys(t, keys, "\rp\r")
-	waitForOutput(t, &output.output, "a apply")
+	waitForOutput(t, output.output, "a apply")
 	writeKeys(t, keys, "ay")
 	receive(t, started, "apply")
 	endPendingRunner(t, ending, keys, guardedInput, output, cancel)

@@ -29,7 +29,7 @@ func checkInitRunner(t *testing.T, ending string) {
 	dir := t.TempDir()
 	input, keys := pipe(t)
 	guardedInput := &applyInput{File: input}
-	output := &applyOutput{short: ending == "short write"}
+	output := &applyOutput{output: newTUIOutput(t), short: ending == "short write"}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Log(outputText(output))
@@ -66,7 +66,7 @@ func checkInitRunner(t *testing.T, ending string) {
 	if ending == "tiny" {
 		endInitTiny(t, keys)
 	} else {
-		waitForOutput(t, &output.output, "a create")
+		waitForOutput(t, output.output, "a create")
 		endInitRunner(t, ending, keys, guardedInput, output, cancel)
 	}
 	err := awaitInitCommand(t, done)
@@ -110,7 +110,7 @@ func endInitRunner(t *testing.T, ending string, keys *os.File, input *applyInput
 	switch ending {
 	case "approve", "approved runner failure":
 		writeKeys(t, keys, "a")
-		waitForOutput(t, &output.output, "Confirm: create")
+		waitForOutput(t, output.output, "Confirm: create")
 		writeKeys(t, keys, "y")
 	case "cancel":
 		writeKeys(t, keys, "q")
@@ -217,7 +217,7 @@ func checkInitPTYApproval(t *testing.T) {
 
 func collectInitPTY(t *testing.T, master, slave *os.File) *lockedBuffer {
 	t.Helper()
-	out := &lockedBuffer{}
+	out := newPTYScreen(t, master)
 	done := make(chan struct{})
 	go func() { _, _ = io.Copy(out, master); close(done) }()
 	t.Cleanup(func() {

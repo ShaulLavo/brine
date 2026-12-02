@@ -813,7 +813,7 @@ func TestRealSSHDMultiRPCTUISessionReuse(t *testing.T) {
 	t.Setenv("TMPDIR", srv.sockParent)
 
 	master, slave := openTestPTY(t)
-	out := collect(master)
+	out := collect(t, master)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
