@@ -50,14 +50,14 @@ func checkInitRunner(t *testing.T, ending string) {
 		if tiny, ok := final.(initTinyModel); ok {
 			final = tiny.initModel
 		}
-		if ending == "approved runner failure" {
-			if m, ok := final.(initModel); err != nil || !ok || m.phase != initApproved {
-				t.Errorf("runner ended unapproved before the injected failure: %T, %v", final, err)
-				return final, err
-			}
-			return final, errInjectedInitRunner
+		if ending != "approved runner failure" {
+			return final, err
 		}
-		return final, err
+		if m, ok := final.(initModel); err != nil || !ok || m.phase != initApproved {
+			t.Errorf("runner ended unapproved before the injected failure: %T, %v", final, err)
+			return final, err
+		}
+		return final, errInjectedInitRunner
 	}
 	done := make(chan error, 1)
 	finished := false
