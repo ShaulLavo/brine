@@ -77,9 +77,6 @@ func readinessControlError(ctx context.Context, value readiness.Control, err err
 		value.State = "missing"
 	case errors.As(err, &schema):
 		value.State = "schema_unsupported"
-		if schema.Version >= 0 && schema.Version < store.SchemaVersion {
-			value.State = "schema_upgrade_required"
-		}
 	}
 	return value, nil
 }

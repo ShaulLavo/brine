@@ -12,6 +12,7 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -94,6 +95,24 @@ func TestCoherentDeploymentReviewDetectsRevisionAndActiveWork(t *testing.T) {
 	}
 	if _, err := ro.BeginDeploymentStateReview(ctx, "hello", nil); err != nil {
 		t.Fatalf("expected quiet scope after failed ops, got %v", err)
+	}
+}
+
+func TestCoherentReviewAllowsHistoricalRestoreTestRecovery(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	op, _, err := s.CreateRestoreTestOperation(ctx, "requester", "restore-key", ops.RestoreTaskInput{App: "hello", Database: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(ctx, op.ID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteTask(ctx, op.ID, ops.RecoveryRequired, ops.TaskOutcome{Error: result.RecoveryRequired}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BeginDeploymentStateReview(ctx, op.App, nil); err != nil {
+		t.Fatalf("historical restore drill blocked deployment review: %v", err)
 	}
 }
 

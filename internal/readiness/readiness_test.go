@@ -51,8 +51,8 @@ func ruleCases() []ruleCase {
 		{"control_store_unhealthy", func(r *Report) { r.Facts.Control = Known(Control{State: "current", QuickCheck: Known(false)}) }, func(r *Report) {
 			r.Facts.Control = Known(Control{State: "current", QuickCheck: Unknown[bool]("probe_timeout")})
 		}},
-		{"control_store_upgrade_required", func(r *Report) {
-			r.Facts.Control = Known(Control{State: "schema_upgrade_required", QuickCheck: Unknown[bool]("store_unavailable")})
+		{"control_store_schema_unsupported", func(r *Report) {
+			r.Facts.Control = Known(Control{State: "schema_unsupported", QuickCheck: Unknown[bool]("store_unavailable")})
 		}, func(r *Report) { r.Facts.Control = Unknown[Control]("store_unavailable") }},
 		{"registry_unreachable", func(r *Report) { r.Registries = []Registry{{Host: "registry.example.com", Reachable: Known(false)}} }, func(r *Report) {
 			r.Registries = []Registry{{Host: "registry.example.com", Reachable: Unknown[bool]("probe_timeout")}}

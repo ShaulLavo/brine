@@ -61,9 +61,6 @@ func previewControlState(err error) (string, error) {
 	case errors.Is(err, os.ErrNotExist):
 		return "database_missing", nil
 	case errors.As(err, &schema):
-		if schema.Version >= 0 && schema.Version < store.SchemaVersion {
-			return "schema_upgrade_required", nil
-		}
 		return "schema_unsupported", nil
 	default:
 		return "", err

@@ -768,7 +768,7 @@ A deployment writes intent and operation state durably *before* changing files, 
 
 `internal/store.Open(stateDir)` opens `control.db` in an existing private runner state directory. The Linux-only store refuses a symlink database or lock file. Before opening SQLite, the store securely opens or creates the database, WAL and shared-memory files without following symlinks, verifies effective-user ownership, and enforces mode 0600. It also verifies state-directory ownership and enforces mode 0700. Foreign-owned files or directories refuse. The pinned pure-Go driver is `modernc.org/sqlite` v1.60.1, so Linux amd64 and arm64 builds need no cgo. Each connection enables WAL, `synchronous=FULL`, foreign keys and a 5000-ms busy timeout. The pool holds one connection. Immediate transactions serialize local writes across processes; no transaction performs runtime, network or filesystem-adapter operations.
 
-Schema version 2 includes plans, typed operations (`deploy`, `secret_set`, `reconcile`), ordered events, immutable releases and current/previous release pointers. Its forward migration rebuilds the operation/event foreign key together, retaining event bytes and sequences. Planless reconciliation receipts retain `kind=reconcile`, empty app/reference fields and a NULL plan reference; secret assignments use `kind=secret_set`, app/reference identity and a NULL plan reference. The migration checks foreign keys inside its transaction and restores enforcement before returning. Existing v1 rows become `kind=deploy`, with app identity read from their retained plan. The version update and table rebuild commit in one transaction. Operation identity is immutable in SQLite. Migrations, including their version update, commit together. A database from a newer schema refuses to open. Plans store canonical plan bytes, their content digest, exact normalized desired bytes with literal app settings, and `DesiredHash`. Secrets remain immutable version references, never resolved secret values. Save/load mismatches return `store.IntegrityError`; incompatible content at an existing ID refuses replacement.
+The control store holds plans, typed operations, ordered events, immutable releases and current/previous release pointers. Planless reconciliation receipts have `kind=reconcile`, empty app/reference fields and a NULL plan reference. Secret assignments have `kind=secret_set`, app/reference identity and a NULL plan reference. SQLite enforces immutable operation identity. Brine opens only the schema version its binary supports. Plans store canonical plan bytes, their content digest, exact normalized desired bytes with literal app settings, and `DesiredHash`. Plans store immutable secret version references. Save/load mismatches return `store.IntegrityError`. An existing plan ID can only be reused with matching content.
 
 The shared `internal/ops` package owns `State`, `Operation`, `Event` and `Release`; `internal/store` exports aliases. Every method takes `context.Context` first. `SavePlan(ctx, plan, desired)` returns a plan ID. `LoadPlan(ctx, id)` returns `plan.Plan`, verified `policy.Desired` and an error. `CreateOperation(ctx, ops.Intent, requester, idempotencyKey)` returns an operation, an existing flag and an error. The requester comes from trusted host code. An idempotency key is unique per requester and cannot be rebound to another operation kind, deployment plan or app-scoped secret reference.
 
@@ -1572,7 +1572,7 @@ The fixed findings are `os_unsupported`, `runtime_version_mismatch`,
 `cgroup_unsupported`, `rootless_helper_missing`, `user_session_missing`,
 `disk_below_reserve`, `policy_invalid`, `policy_denies_deploy`, `caddy_inactive`,
 `caddy_admin_exposed`, `proxy_conflict`, `catch_all_site`, `control_store_missing`,
-`control_store_unhealthy`, `control_store_upgrade_required`,
+`control_store_unhealthy`, `control_store_schema_unsupported`,
 `registry_unreachable`, `domain_unresolved`, `domain_elsewhere`, `tls_untrusted`,
 and `backup_stale`. Each includes severity, a fixed message and next operations.
 
@@ -1587,7 +1587,7 @@ that allows no deployment registries or domains are separate facts.
 
 The control store is read through `OpenSnapshotReadOnly`, including WAL, without
 opening live SQLite files or acquiring or creating a live lock. Its states are
-`missing`, `current`, `schema_upgrade_required`, `schema_unsupported` and
+`missing`, `current`, `schema_unsupported` and
 `preview_unavailable`. The exact same isolated Store runs one bounded
 `PRAGMA quick_check(1)`. Only the exact positive result proves SQLite structural
 health. It does not validate all retained authority or history. Readiness never

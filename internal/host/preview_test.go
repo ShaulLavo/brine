@@ -94,7 +94,7 @@ func assertPreviewNeverInitializesDatabase(t *testing.T, fixture string) {
 		want = "database_missing"
 	}
 	if fixture == "old" || fixture == "v1" {
-		want = "schema_upgrade_required"
+		want = "schema_unsupported"
 	}
 	if report.ControlState != want {
 		t.Fatalf("report %#v want %s", report, want)

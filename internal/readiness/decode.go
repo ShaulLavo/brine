@@ -80,7 +80,7 @@ func validFacts(f Facts) bool {
 		return false
 	}
 	return validValue(f.Control, func(c Control) bool {
-		return slices.Contains([]string{"missing", "current", "schema_upgrade_required", "schema_unsupported", "preview_unavailable"}, c.State) && validFact(c.QuickCheck) && (c.State == "current" || c.QuickCheck.Value == nil)
+		return slices.Contains([]string{"missing", "current", "schema_unsupported", "preview_unavailable"}, c.State) && validFact(c.QuickCheck) && (c.State == "current" || c.QuickCheck.Value == nil)
 	})
 }
 func validDomainFact(d Domain) bool {
