@@ -49,6 +49,12 @@ func run(args []string) error {
 	if *baseline == "" || flags.NArg() != 0 {
 		return errors.New("a baseline path and no positional arguments are required")
 	}
+	if *allow != "" && args[0] != "deadcode" {
+		return errors.New("--allow is only supported for deadcode")
+	}
+	if *write && args[0] == "duplicates" {
+		return errors.New("duplicates baselines require a reason per entry; --write-baseline is unsupported")
+	}
 	var findings []finding
 	var err error
 	if args[0] == "rules" {
@@ -100,7 +106,7 @@ func run(args []string) error {
 		}
 		return os.WriteFile(*baseline, append(data, '\n'), 0600) // #nosec G703 -- Only the explicit baseline-maintenance flag writes this operator-selected file.
 	}
-	counts, err := readBaseline(*baseline)
+	counts, err := readBaseline(*baseline, args[0] == "duplicates")
 	if err != nil {
 		return err
 	}
@@ -115,13 +121,12 @@ func run(args []string) error {
 	return nil
 }
 
-func parseBaselineCount(raw json.RawMessage) (int, error) {
-	var count int
-	if err := json.Unmarshal(raw, &count); err == nil {
-		if count <= 0 {
-			return 0, errors.New("baseline counts must be positive")
+func parseBaselineCount(raw json.RawMessage, requireReason bool) (int, error) {
+	if !requireReason {
+		var count int
+		if err := json.Unmarshal(raw, &count); err == nil {
+			return positiveCount(count)
 		}
-		return count, nil
 	}
 	var entry struct {
 		Count  int    `json:"count"`
@@ -132,16 +137,23 @@ func parseBaselineCount(raw json.RawMessage) (int, error) {
 	if err := dec.Decode(&entry); err != nil {
 		return 0, err
 	}
-	if entry.Count <= 0 {
-		return 0, errors.New("baseline counts must be positive")
+	if dec.More() {
+		return 0, errors.New("unexpected trailing tokens in baseline entry")
 	}
 	if strings.TrimSpace(entry.Reason) == "" {
 		return 0, errors.New("reasoned baseline entries require a non-empty reason")
 	}
-	return entry.Count, nil
+	return positiveCount(entry.Count)
 }
 
-func readBaseline(path string) (map[string]int, error) {
+func positiveCount(count int) (int, error) {
+	if count <= 0 {
+		return 0, errors.New("baseline counts must be positive")
+	}
+	return count, nil
+}
+
+func readBaseline(path string, requireReason bool) (map[string]int, error) {
 	data, err := os.ReadFile(path) // #nosec G304 G703 -- Explicit operator-selected baseline file.
 	if err != nil {
 		return nil, err
@@ -155,7 +167,7 @@ func readBaseline(path string) (map[string]int, error) {
 	}
 	counts := make(map[string]int, len(raw))
 	for key, value := range raw {
-		count, err := parseBaselineCount(value)
+		count, err := parseBaselineCount(value, requireReason)
 		if err != nil {
 			return nil, fmt.Errorf("baseline %q: %w", key, err)
 		}
