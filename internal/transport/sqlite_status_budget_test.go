@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/dispatch"
@@ -44,8 +45,10 @@ func (r *sqliteStatusBudgetRunner) SQLiteBackupStatus(ctx context.Context, _ dis
 	return sqlitestatus.Compose(now, sqlitestatus.Facts{App: "example", Database: "main", DatabaseID: strings.Repeat("a", 32), BindingID: strings.Repeat("b", 32), EpochID: strings.Repeat("c", 32), Credential: sqlitestatus.Credential{State: "missing"}}, sqlitestatus.Observations{Service: sqlitestatus.Service{State: "unknown", ObservedAt: now}, Remote: restore.RemoteProbe{State: restore.RemoteNotChecked, ObservedAt: now}, Watermark: sqlitestatus.Watermark{State: "not_checked", ObservedAt: now}}), nil
 }
 func TestSQLiteStatusBudgetOnActualClientAndDispatch(t *testing.T) {
+	// The fake clock moves only while every goroutine waits, so deadlines are
+	// exact and the parent deadline cannot pass before the host runs.
 	for _, cancelParent := range []bool{false, true} {
-		sqliteStatusTransportCase(t, cancelParent)
+		synctest.Test(t, func(t *testing.T) { sqliteStatusTransportCase(t, cancelParent) })
 	}
 }
 func sqliteStatusTransportCase(t *testing.T, cancelParent bool) {
@@ -78,10 +81,10 @@ func sqliteStatusTransportCase(t *testing.T, cancelParent bool) {
 	if err != nil || !response.OK {
 		t.Fatal(err)
 	}
-	if runner.hostDeadline.Before(started.Add(dispatch.SQLiteBackupStatusTimeout)) || runner.hostDeadline.After(started.Add(dispatch.SQLiteBackupStatusTimeout+time.Second)) {
+	if !runner.hostDeadline.Equal(started.Add(dispatch.SQLiteBackupStatusTimeout)) {
 		t.Fatal("status dispatch uses standard timeout")
 	}
-	if runner.clientDeadline.Before(started.Add(dispatch.CallTimeout("sqlite_backup_status"))) || runner.clientDeadline.After(started.Add(dispatch.CallTimeout("sqlite_backup_status")+time.Second)) {
+	if !runner.clientDeadline.Equal(started.Add(dispatch.CallTimeout("sqlite_backup_status"))) {
 		t.Fatal("client omitted shared operation budget")
 	}
 	if dispatch.OperationTimeout("sqlite_backup_status") != time.Minute || dispatch.CallTimeout("sqlite_backup_status") != dispatch.RequestTimeout+time.Minute+dispatch.ReviewCleanupTimeout+dispatch.SSHConnectTimeout || dispatch.CallTimeout("status") != dispatch.RequestTimeout {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -20,7 +21,13 @@ func (r *delayedRequestReader) Read(data []byte) (int, error) {
 	return r.Reader.Read(data)
 }
 
+// The fake clock moves only while every goroutine waits, so the deadline must
+// be exactly the budget from the call's start however slowly the machine runs.
 func TestStandardHostBudgetIncludesRequestRead(t *testing.T) {
+	synctest.Test(t, standardHostBudgetCase)
+}
+
+func standardHostBudgetCase(t *testing.T) {
 	request := []byte(`{"schema_version":1,"op":"ping","request_id":"test","args":{}}` + "\n")
 	reader := &delayedRequestReader{Reader: bytes.NewReader(request), delay: 200 * time.Millisecond}
 	server := NewServer("fixture", nil)
@@ -31,7 +38,7 @@ func TestStandardHostBudgetIncludesRequestRead(t *testing.T) {
 	}
 	started := time.Now()
 	response, err := server.Handle(t.Context(), reader)
-	if err != nil || !response.OK || deadline.Before(started.Add(RequestTimeout)) || deadline.After(started.Add(RequestTimeout+100*time.Millisecond)) {
+	if err != nil || !response.OK || !deadline.Equal(started.Add(RequestTimeout)) {
 		t.Fatal("standard host deadline restarted after request read", err)
 	}
 }
