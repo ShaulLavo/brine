@@ -65,6 +65,7 @@ func sqliteStatusTransportCase(t *testing.T, cancelParent bool) {
 	}
 	started := time.Now()
 	response, err := client.Call(ctx, validTarget(), dispatch.Request{SchemaVersion: 1, Op: "sqlite_backup_status", RequestID: "budget", Args: json.RawMessage(`{"app":"example","database":"main"}`)})
+	finished := time.Now()
 	cancel()
 	if runner.calls != 1 {
 		t.Fatal("status retried")
@@ -78,13 +79,19 @@ func sqliteStatusTransportCase(t *testing.T, cancelParent bool) {
 	if err != nil || !response.OK {
 		t.Fatal(err)
 	}
-	if runner.hostDeadline.Before(started.Add(dispatch.SQLiteBackupStatusTimeout)) || runner.hostDeadline.After(started.Add(dispatch.SQLiteBackupStatusTimeout+time.Second)) {
+	if !deadlineWithin(runner.hostDeadline, started, finished, dispatch.SQLiteBackupStatusTimeout) {
 		t.Fatal("status dispatch uses standard timeout")
 	}
-	if runner.clientDeadline.Before(started.Add(dispatch.CallTimeout("sqlite_backup_status"))) || runner.clientDeadline.After(started.Add(dispatch.CallTimeout("sqlite_backup_status")+time.Second)) {
+	if !deadlineWithin(runner.clientDeadline, started, finished, dispatch.CallTimeout("sqlite_backup_status")) {
 		t.Fatal("client omitted shared operation budget")
 	}
 	if dispatch.OperationTimeout("sqlite_backup_status") != time.Minute || dispatch.CallTimeout("sqlite_backup_status") != dispatch.RequestTimeout+time.Minute+dispatch.ReviewCleanupTimeout+dispatch.SSHConnectTimeout || dispatch.CallTimeout("status") != dispatch.RequestTimeout {
 		t.Fatal("unrelated operation deadline changed")
 	}
+}
+
+// deadlineWithin reports whether a deadline was set to budget from some moment
+// during the call, which holds however slowly the machine runs.
+func deadlineWithin(deadline, started, finished time.Time, budget time.Duration) bool {
+	return !deadline.Before(started.Add(budget)) && !deadline.After(finished.Add(budget))
 }

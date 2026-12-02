@@ -11,10 +11,14 @@ import (
 
 type delayedRequestReader struct {
 	io.Reader
-	delay time.Duration
+	delay   time.Duration
+	started time.Time
 }
 
 func (r *delayedRequestReader) Read(data []byte) (int, error) {
+	if r.started.IsZero() {
+		r.started = time.Now()
+	}
 	time.Sleep(r.delay)
 	r.delay = 0
 	return r.Reader.Read(data)
@@ -31,7 +35,9 @@ func TestStandardHostBudgetIncludesRequestRead(t *testing.T) {
 	}
 	started := time.Now()
 	response, err := server.Handle(t.Context(), reader)
-	if err != nil || !response.OK || deadline.Before(started.Add(RequestTimeout)) || deadline.After(started.Add(RequestTimeout+100*time.Millisecond)) {
+	// The host takes its start before reading, so a deadline set after the
+	// delayed read would land past the read's start plus the budget.
+	if err != nil || !response.OK || deadline.Before(started.Add(RequestTimeout)) || deadline.After(reader.started.Add(RequestTimeout)) {
 		t.Fatal("standard host deadline restarted after request read", err)
 	}
 }

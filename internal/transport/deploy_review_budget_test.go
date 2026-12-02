@@ -86,13 +86,14 @@ func deployReviewBudgetCase(t *testing.T, op string, args any) {
 	client := Client{KnownHostsDir: dir, Runner: runner, LookPath: func(string) (string, error) { return "/fixture/ssh", nil }}
 	started := time.Now()
 	response, err := client.Call(t.Context(), validTarget(), dispatch.Request{SchemaVersion: 1, Op: op, RequestID: "budget", Args: raw})
+	finished := time.Now()
 	if err != nil || !response.OK {
 		t.Fatal(op, err, response.Error)
 	}
-	if runner.hostDeadline.Before(started.Add(dispatch.PlanWorkTimeout)) || runner.hostDeadline.After(started.Add(dispatch.PlanWorkTimeout+time.Second)) {
+	if !deadlineWithin(runner.hostDeadline, started, finished, dispatch.PlanWorkTimeout) {
 		t.Fatal("review dispatch uses the standard request deadline", op)
 	}
-	if runner.clientDeadline.Before(started.Add(dispatch.CallTimeout(op))) || runner.clientDeadline.After(started.Add(dispatch.CallTimeout(op)+time.Second)) {
+	if !deadlineWithin(runner.clientDeadline, started, finished, dispatch.CallTimeout(op)) {
 		t.Fatal("client omitted the planning call budget", op)
 	}
 	if dispatch.CallTimeout(op) <= dispatch.PlanWorkTimeout+dispatch.SSHConnectTimeout {
