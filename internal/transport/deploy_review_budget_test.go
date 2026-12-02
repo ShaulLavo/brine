@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/localexec"
+	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/spec"
 )
 
@@ -22,7 +24,8 @@ type deployReviewBudgetRunner struct {
 
 func (r *deployReviewBudgetRunner) RunInput(ctx context.Context, c localexec.Command) (localexec.Output, error) {
 	r.clientDeadline, _ = ctx.Deadline()
-	server := dispatch.NewServer("fixture", nil)
+	// data_prepare_plan is a metadata plan, so the fixture host authorizes it like an enrolled runner.
+	server := dispatch.NewServer("fixture", nil).WithJobs(nil, func(context.Context, dispatch.Class) error { return nil })
 	server.Planner = r
 	response, err := server.Handle(ctx, bytes.NewReader(c.Stdin))
 	raw, marshalErr := json.Marshal(response)
@@ -36,6 +39,11 @@ func (r *deployReviewBudgetRunner) Plan(context.Context, spec.App) (dispatch.Pla
 	return dispatch.Planned{}, os.ErrInvalid
 }
 
+func (r *deployReviewBudgetRunner) PlanDataPreparation(ctx context.Context, _ spec.App) (dispatch.Planned, error) {
+	r.hostDeadline, _ = ctx.Deadline()
+	return dispatch.Planned{PlanID: "sha256:" + strings.Repeat("d", 64), Kind: "create", Conflicts: []plan.Diagnostic{}, SchemaArtifacts: []data.SchemaArtifact{}}, nil
+}
+
 func (r *deployReviewBudgetRunner) DeploymentState(ctx context.Context, _ spec.App) (dispatch.DeploymentState, error) {
 	r.hostDeadline, _ = ctx.Deadline()
 	return dispatch.DeploymentState{ReviewHash: "sha256:" + strings.Repeat("a", 64), Databases: []dispatch.DeploymentDatabase{}}, nil
@@ -46,9 +54,10 @@ func (r *deployReviewBudgetRunner) DeploymentCheckpoint(ctx context.Context, _ s
 	return dispatch.DeploymentCheckpoint{PlanID: args.PlanID, ReviewHash: "sha256:" + strings.Repeat("b", 64)}, nil
 }
 
-// Deployment review and resume checkpoints collect inventory, resolve the image
-// and read data facts like planning, so both ends must grant the planning budget.
-func TestDeploymentReviewUsesPlanningBudgetOnClientAndDispatch(t *testing.T) {
+// Deployment review, resume checkpoints and data preparation planning collect
+// inventory, resolve the image and read data facts like planning, so both ends
+// must grant the planning budget.
+func TestDeploymentPlanningUsesPlanningBudgetOnClientAndDispatch(t *testing.T) {
 	text, err := os.ReadFile("../spec/testdata/valid-minimal.toml")
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +66,7 @@ func TestDeploymentReviewUsesPlanningBudgetOnClientAndDispatch(t *testing.T) {
 	for op, args := range map[string]any{
 		"deploy_state":      dispatch.PlanArgs{Spec: string(text)},
 		"deploy_checkpoint": dispatch.DeploymentCheckpointArgs{Spec: string(text), PlanID: planID, Step: "release"},
+		"data_prepare_plan": dispatch.PlanArgs{Spec: string(text)},
 	} {
 		t.Run(op, func(t *testing.T) { deployReviewBudgetCase(t, op, args) })
 	}
