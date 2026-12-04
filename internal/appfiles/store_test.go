@@ -26,7 +26,7 @@ func measure(t *testing.T, home, app string) map[string]string {
 	}
 	out := map[string]string{}
 	for _, entry := range entries {
-		content, err := os.ReadFile(filepath.Join(home, Directory, app, entry.Name()))
+		content, err := os.ReadFile(filepath.Join(home, Directory, app, entry.Name())) // #nosec G304 -- Test-owned temporary store.
 		if err != nil {
 			t.Fatal(err)
 		}
