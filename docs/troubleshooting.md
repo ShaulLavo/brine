@@ -100,7 +100,7 @@ Run `brine doctor` for local dependencies only. SSH is required and Git is optio
 
 **Symptom:** `spec_invalid`, exit 2, from `validate`, `plan`, `deploy` or another command that reads `brine.toml`.
 
-The error names the field, a reason code and the expected shape. With `--json`, read `.error.details.field`, `.error.details.reason` and `.error.details.problem`. For example, `domains` with `spec.required` means the file has no `domains` array; add `domains = ["app.example.com"]`. `spec.unknown_field` reports `$.[unknown]` instead of the name, so look for a misspelled or unsupported key. Fix the file and run `brine validate` again. The [configuration reference](reference/configuration.md#app-definition-brinetoml) lists every field.
+The error names the field, a reason code and the expected shape. With `--json`, read `.error.details.field`, `.error.details.reason` and `.error.details.problem`. For example, `domains` with `spec.required` means the file has no `domains` array; add `domains = ["app.example.com"]`. `spec.unknown_field` never shows the key itself: a top-level key reports `$.[unknown]`, and a key inside a known table keeps that prefix, such as `$.health.[unknown]`. Look for a misspelled or unsupported key in that place. Fix the file and run `brine validate` again. The [configuration reference](reference/configuration.md#app-definition-brinetoml) lists every field.
 
 ## `plan` says to choose a target
 

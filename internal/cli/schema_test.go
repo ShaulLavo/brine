@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,6 +97,43 @@ func TestSchemaExportAndConnectedPlanDigest(t *testing.T) {
 }
 
 func TestClientSchemaRefusalShowsLineWithoutSQL(t *testing.T) {
+	filename := invalidSchemaSpec(t)
+	for _, args := range [][]string{{"data", "schema", filename, "--database", "main"}, {"plan", filename, "--target", "fixture", "--json"}, {"data", "prepare", filename, "--target", "fixture"}} {
+		var out, diagnostics bytes.Buffer
+		deps := testDependencies(t, &out, &diagnostics)
+		if err := Execute(deps, args); result.ExitCode(err) != 2 {
+			t.Fatalf("not refused: %v", err)
+		}
+		if !strings.Contains(diagnostics.String(), "schema line 3:") || strings.Contains(out.String()+diagnostics.String(), "planted_private_sql") {
+			t.Fatalf("unsafe or missing diagnostic: %s %s", out.String(), diagnostics.String())
+		}
+	}
+}
+
+func TestClientSchemaRefusalKeepsExitWhenDiagnosticWriteFails(t *testing.T) {
+	filename := invalidSchemaSpec(t)
+	commands := [][]string{
+		{"data", "schema", filename, "--database", "main", "--json"},
+		{"plan", filename, "--target", "fixture", "--json"},
+		{"deploy", filename, "--target", "fixture", "--json"},
+		{"data", "prepare", filename, "--target", "fixture", "--json"},
+		{"validate", filename, "--policy", offlineExamples + "policy.toml", "--json"},
+	}
+	for _, args := range commands {
+		var out bytes.Buffer
+		deps := testDependencies(t, &out, failingWriter{errors.New("stderr closed")})
+		err := Execute(deps, args)
+		if result.ExitCode(err) != 2 || result.Classify(err).Code() != result.InvalidUsage {
+			t.Fatalf("%v: diagnostic write failure replaced the refusal: %v", args, err)
+		}
+		if !strings.Contains(out.String(), `"code":"invalid_usage"`) {
+			t.Fatalf("%v: envelope %s", args, out.String())
+		}
+	}
+}
+
+func invalidSchemaSpec(t *testing.T) string {
+	t.Helper()
 	raw, err := os.ReadFile("../spec/testdata/valid-minimal.toml")
 	if err != nil {
 		t.Fatal(err)
@@ -109,14 +147,5 @@ func TestClientSchemaRefusalShowsLineWithoutSQL(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "schema.sql"), []byte("-- header\n\nINSERT INTO planted_private_sql VALUES(1);"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"data", "schema", filename, "--database", "main"}, {"plan", filename, "--target", "fixture", "--json"}, {"data", "prepare", filename, "--target", "fixture"}} {
-		var out, diagnostics bytes.Buffer
-		deps := testDependencies(t, &out, &diagnostics)
-		if err := Execute(deps, args); result.ExitCode(err) != 2 {
-			t.Fatalf("not refused: %v", err)
-		}
-		if !strings.Contains(diagnostics.String(), "schema line 3:") || strings.Contains(out.String()+diagnostics.String(), "planted_private_sql") {
-			t.Fatalf("unsafe or missing diagnostic: %s %s", out.String(), diagnostics.String())
-		}
-	}
+	return filename
 }
