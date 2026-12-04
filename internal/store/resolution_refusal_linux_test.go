@@ -214,3 +214,68 @@ func TestLaunchUnknownStaysDiagnosedWithoutAnExecutionOutcome(t *testing.T) {
 		t.Fatalf("records %+v error %v", records, err)
 	}
 }
+
+type launchOutcome struct{ err error }
+
+func (l launchOutcome) Launch(context.Context, systemd.OperationID) error { return l.err }
+
+// A resolution adopts its source's steps before launch. A successor that never
+// entered run-op reports only its own launch observation, not the copied step.
+func TestResolutionLaunchDiagnosisIgnoresAdoptedSourceSteps(t *testing.T) {
+	cases := []struct {
+		name  string
+		err   error
+		state ops.State
+		code  string
+	}{
+		{"launch_unknown", &localexec.Error{Kind: localexec.UnknownOutcome}, ops.LaunchUnknown, "launch_unknown"},
+		{"launch_failed", errors.New("launch refused"), ops.Failed, "launch_failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := openTest(t)
+			in := fixture(t)
+			p, err := plan.Build(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.SavePlan(ctx, p, in.Desired); err != nil {
+				t.Fatal(err)
+			}
+			source, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: p.Hash}, "adopted", "source")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, state := range []ops.State{ops.Preflight, ops.Preparing} {
+				if err := s.SetOperationState(ctx, source.ID, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, payload := range []string{`{"step":"pull_image","outcome":"intent"}`, `{"step":"pull_image","outcome":"unknown","code":"interrupted"}`} {
+				if _, err := s.AppendEvent(ctx, source.ID, ops.Event{Kind: "step", Payload: []byte(payload)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.SetOperationState(ctx, source.ID, ops.RecoveryRequired); err != nil {
+				t.Fatal(err)
+			}
+			service := jobs.Service{Store: s, Requester: "adopted", Launcher: launchOutcome{tc.err}}
+			accepted, _ := service.Resolve(ctx, source.ID, "successor")
+			if accepted.OperationID == "" && tc.state == ops.LaunchUnknown {
+				t.Fatal("resolution not accepted")
+			}
+			records, err := s.RecentOperations(ctx, p.App, 2)
+			if err != nil || len(records) != 2 {
+				t.Fatalf("records %+v error %v", records, err)
+			}
+			successor := records[0]
+			if successor.Operation.Kind != ops.Resolve || successor.Operation.State != tc.state || successor.FailureCode != tc.code {
+				t.Fatalf("successor %+v", successor)
+			}
+			if records[1].Operation.ID != source.ID || records[1].FailureCode != "interrupted" {
+				t.Fatalf("source %+v", records[1])
+			}
+		})
+	}
+}
