@@ -36,7 +36,9 @@ golangci_bin() {
 golangci() {
   local bin
   bin=$(golangci_bin) || return
-  "$bin" "$@"
+  # New-issue filtering reads git diff hunks. Pin CI's default algorithm so a
+  # personal diff.algorithm (for example histogram) cannot hide new findings.
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.algorithm GIT_CONFIG_VALUE_0=myers "$bin" "$@"
 }
 
 rules() {
