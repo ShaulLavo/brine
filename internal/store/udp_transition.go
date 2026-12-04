@@ -391,19 +391,23 @@ func verifyUDPCommit(ctx context.Context, tx *sql.Tx, op string, p plan.Plan, re
 	return nil
 }
 
-func guardUDPFamilySettled(ctx context.Context, tx *sql.Tx, id string) error {
-	var planID string
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(plan_id,'') FROM operations WHERE id=?", id).Scan(&planID); err != nil {
-		return err
-	}
-	if planID == "" {
+// guardUDPFamilySettled refuses a terminal edge while the run's resolution
+// family still holds a staged or releasing reservation. A run that never left
+// queued or launch_unknown staged nothing; its ancestors keep their
+// reservations for their own resolution, so only its own are checked.
+func guardUDPFamilySettled(ctx context.Context, tx *sql.Tx, op Operation) error {
+	if op.PlanID == "" {
 		return nil
 	}
-	family, err := udpFamily(ctx, tx, id, planID)
-	if err != nil {
-		return err
+	owners := []string{op.ID}
+	if op.State != ops.Queued && op.State != ops.LaunchUnknown {
+		family, err := udpFamily(ctx, tx, op.ID, op.PlanID)
+		if err != nil {
+			return err
+		}
+		owners = family
 	}
-	for _, owner := range family {
+	for _, owner := range owners {
 		var held bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM udp_reservations WHERE owner=? AND state IN ('staged','releasing'))", owner).Scan(&held); err != nil {
 			return err
