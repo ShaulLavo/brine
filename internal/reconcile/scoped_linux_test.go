@@ -179,7 +179,11 @@ func TestApplyStillRecoversItsOwnAppBesideLiveForeignWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Release()
+	defer func() {
+		if err := lock.Release(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	r := Reconciler{Store: s, Systemd: runningUnits(foreignRunning.ID)}
 	report, err := r.RecoverAppUnderLock(ctx, lock, self)

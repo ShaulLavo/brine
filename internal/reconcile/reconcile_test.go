@@ -57,7 +57,7 @@ func fixture(t testing.TB) (*store.Store, ops.Operation, string) {
 func appPlan(t testing.TB, name string) (plan.Plan, policy.Desired) {
 	t.Helper()
 	read := func(path string) []byte {
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) // #nosec G304 -- fixed repository testdata paths.
 		if err != nil {
 			t.Fatal(err)
 		}
