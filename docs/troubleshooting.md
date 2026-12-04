@@ -30,6 +30,16 @@ Brine stopped because it could not prove what state the server is in. It never s
 
 `recovery_required` is terminal for that operation. A successful resolve creates a successor and keeps the original record.
 
+## An apply failed with `host_recovery_pending`
+
+**Symptom:** an applied operation ends `failed` with failure code `host_recovery_pending`, and its events list `recovery_blocker` entries.
+
+Another app, or a host-wide job, has an interrupted operation. An apply recovers only its own app, so it stopped before changing anything. Each `recovery_blocker` event names a blocking operation and its app.
+
+1. Run `brine reconcile --target NAME --dry-run` to see what recovery would do.
+2. Run `brine reconcile --target NAME` to settle it.
+3. Apply again with a new idempotency key. The refused key returns the same failed operation.
+
 ## `plan` succeeded but the plan is a conflict
 
 **Symptom:** exit 0, `kind` is `conflict`, and `conflicts` lists codes such as `runtime_unavailable` or `unknown_facts`.

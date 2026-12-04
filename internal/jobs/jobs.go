@@ -195,8 +195,16 @@ func failureEvent(code string) ops.Event {
 	return ops.Event{Kind: "failure", Payload: data}
 }
 
+func recoveryBlockerEvent(blocker ops.RecoveryBlockerPayload) ops.Event {
+	data, _ := json.Marshal(blocker)
+	return ops.Event{Kind: "recovery_blocker", Payload: data}
+}
+
+// Reconciler settles the running operation's own app under the held host lock.
+// It returns *ops.RecoveryPendingError, changing nothing, when another app's or
+// a host-wide operation needs the explicit reconcile command.
 type Reconciler interface {
-	ReconcileUnderLock(context.Context, ops.Lock, string, bool) error
+	RecoverAppUnderLock(context.Context, ops.Lock, ops.Operation) error
 }
 
 type Runner struct {
@@ -243,7 +251,12 @@ func (r Runner) Run(ctx context.Context, id string) (err error) {
 	}
 	defer func() { err = errors.Join(err, lock.Release()) }()
 	if r.Reconciler != nil {
-		if err := r.Reconciler.ReconcileUnderLock(ctx, lock, id, false); err != nil {
+		err := r.Reconciler.RecoverAppUnderLock(ctx, lock, op)
+		var pending *ops.RecoveryPendingError
+		if errors.As(err, &pending) {
+			return r.refuseRecoveryPending(ctx, id, pending)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -322,6 +335,46 @@ func (r Runner) lockUnavailable(ctx context.Context, id string, cause error) err
 		}
 	}
 	return errors.Join(result.New(result.InternalError, cause), eventErr, stateErr)
+}
+
+// refuseRecoveryPending names each blocker in the journal and fails the run
+// before any effect. Another app's interrupted work is never settled here.
+func (r Runner) refuseRecoveryPending(ctx context.Context, id string, pending *ops.RecoveryPendingError) error {
+	journal, cancel := context.WithTimeout(context.WithoutCancel(ctx), JournalTimeout)
+	defer cancel()
+	refused := result.New(result.HostRecoveryPending, pending)
+	current, err := r.Store.GetOperation(journal, id)
+	if err != nil {
+		return errors.Join(refused, err)
+	}
+	if current.State != ops.Queued && current.State != ops.LaunchUnknown {
+		return errors.Join(refused, result.New(result.Conflict, nil))
+	}
+	var eventErr error
+	for _, blocker := range pending.Blockers[:min(len(pending.Blockers), ops.MaxRecoveryBlockers)] {
+		_, appendErr := r.Store.AppendEvent(journal, id, recoveryBlockerEvent(blocker))
+		eventErr = errors.Join(eventErr, appendErr)
+	}
+	_, appendErr := r.Store.AppendEvent(journal, id, failureEvent("host_recovery_pending"))
+	return errors.Join(refused, eventErr, appendErr, r.failLaunchState(journal, id, current.State))
+}
+
+// failLaunchState fails a run that has not started effects. Launch reporting
+// may record launch_unknown concurrently; any other state belongs to another
+// writer and is kept.
+func (r Runner) failLaunchState(ctx context.Context, id string, from ops.State) error {
+	err := r.Store.TransitionOperation(ctx, id, from, ops.Failed)
+	if from != ops.Queued || !errors.Is(err, ops.ErrStateConflict) {
+		return err
+	}
+	current, readErr := r.Store.GetOperation(ctx, id)
+	if readErr != nil {
+		return errors.Join(err, readErr)
+	}
+	if current.State != ops.LaunchUnknown {
+		return nil
+	}
+	return r.Store.TransitionOperation(ctx, id, ops.LaunchUnknown, ops.Failed)
 }
 
 func (r Runner) fail(ctx context.Context, id, code string, state ops.State, cause error) error {

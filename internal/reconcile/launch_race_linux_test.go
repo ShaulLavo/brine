@@ -166,7 +166,7 @@ func TestApplyLaunchDoesNotWaitForRunningDeploy(t *testing.T) {
 	}
 	defer launch.Release()
 	reconciler := Reconciler{Store: s, Systemd: absentRunner()}
-	report, err := reconciler.ReconcileUnderLock(ctx, lock, op.ID, false)
+	report, err := reconciler.RecoverAppUnderLock(ctx, lock, op)
 	if err != nil || len(report.Outcomes) != 1 || report.Outcomes[0].Action != "unchanged" {
 		t.Fatalf("report %+v error %v", report, err)
 	}
@@ -177,7 +177,7 @@ func TestApplyLaunchDoesNotWaitForRunningDeploy(t *testing.T) {
 	if err := s.TransitionOperation(ctx, accepted.OperationID, ops.Queued, ops.LaunchUnknown); err != nil {
 		t.Fatal(err)
 	}
-	report, err = reconciler.ReconcileUnderLock(ctx, lock, op.ID, false)
+	report, err = reconciler.RecoverAppUnderLock(ctx, lock, op)
 	if err != nil || len(report.Outcomes) != 1 || report.Outcomes[0].Action != "unchanged" || report.Outcomes[0].After != ops.LaunchUnknown {
 		t.Fatalf("launch-unknown report %+v error %v", report, err)
 	}

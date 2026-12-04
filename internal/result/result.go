@@ -28,6 +28,7 @@ const (
 	ArchiveMultiEpochUnsupported Code = "archive_multi_epoch_unsupported"
 	ContinueUnavailable          Code = "continue_unavailable"
 	PlanStale                    Code = "plan_stale"
+	HostRecoveryPending          Code = "host_recovery_pending"
 	RemovalBoundsRequired        Code = "removal_bounds_required"
 	PersistentArchiveRequired    Code = "persistent_archive_required"
 	AppNotFound                  Code = "app_not_found"
@@ -77,6 +78,7 @@ type description struct {
 
 var descriptions = map[Code]description{
 	RemovalPreparationRequired:     {StateConflict, "Removal needs a current SQLite preparation for every written database. Run brine restore prepare, or inspect and resolve the existing preparation, then plan removal again.", false},
+	HostRecoveryPending:            {StateConflict, "Another app or a host-wide operation needs recovery. Run brine reconcile, then apply again with a new idempotency key.", false},
 	UDPReleaseRequired:             {StateConflict, "Apply a reviewed release without UDP before preparing or removing this app.", false},
 	ArchiveMultiEpochUnsupported:   {Policy, "SQLite removal does not support multiple replica epochs.", false},
 	ContinueUnavailable:            {Recovery, "This archive preparation cannot continue. Inspect it and use brine archive sqlite resolve with --abandon when safe.", false},

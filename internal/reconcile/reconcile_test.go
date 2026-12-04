@@ -29,34 +29,7 @@ import (
 
 func fixture(t testing.TB) (*store.Store, ops.Operation, string) {
 	t.Helper()
-	read := func(path string) []byte {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	snapshot, err := target.Decode(read("../target/testdata/ready-arm64.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pol, err := policy.Parse(bytes.ReplaceAll(read("../policy/testdata/operator.toml"), []byte("Registry.Example.com:5000"), []byte("ghcr.io")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	app, err := spec.Parse(bytes.ReplaceAll(read("../spec/testdata/valid-minimal.toml"), []byte("example/hello"), []byte("team/hello")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	desired, err := policy.Normalize(app, pol)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := plan.Input{Desired: desired, Snapshot: snapshot, Image: plan.Image{Digest: strings.Split(string(desired.Image), "@")[1], Platform: target.Platform{OS: "linux", Arch: snapshot.Arch}, ManifestDigest: target.Known("sha256:" + strings.Repeat("b", 64))}, State: plan.BrineState{Target: snapshot.Identity, Generation: *snapshot.Generation.Value, Releases: []plan.CurrentRelease{}}}
-	p, err := plan.Build(input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p, desired := appPlan(t, "hello")
 	dir := filepath.Join(t.TempDir(), "state")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -78,6 +51,42 @@ func fixture(t testing.TB) (*store.Store, ops.Operation, string) {
 		t.Fatal(err)
 	}
 	return s, op, dir
+}
+
+// appPlan builds the fixture deploy plan for the named app.
+func appPlan(t testing.TB, name string) (plan.Plan, policy.Desired) {
+	t.Helper()
+	read := func(path string) []byte {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	snapshot, err := target.Decode(read("../target/testdata/ready-arm64.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := policy.Parse(bytes.ReplaceAll(read("../policy/testdata/operator.toml"), []byte("Registry.Example.com:5000"), []byte("ghcr.io")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := bytes.ReplaceAll(read("../spec/testdata/valid-minimal.toml"), []byte("example/hello"), []byte("team/hello"))
+	source = bytes.ReplaceAll(source, []byte(`"hello`), []byte(`"`+name))
+	app, err := spec.Parse(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, err := policy.Normalize(app, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := plan.Input{Desired: desired, Snapshot: snapshot, Image: plan.Image{Digest: strings.Split(string(desired.Image), "@")[1], Platform: target.Platform{OS: "linux", Arch: snapshot.Arch}, ManifestDigest: target.Known("sha256:" + strings.Repeat("b", 64))}, State: plan.BrineState{Target: snapshot.Identity, Generation: *snapshot.Generation.Value, Releases: []plan.CurrentRelease{}}}
+	p, err := plan.Build(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, desired
 }
 
 func absentRunner() *systemd.Fake {
@@ -255,7 +264,7 @@ func TestRefusesHeldLockAndAllowsCallerOwnedLock(t *testing.T) {
 	if current.State != ops.Queued {
 		t.Fatal("changed without lock")
 	}
-	report, err := r.ReconcileUnderLock(ctx, lock, op.ID, false)
+	report, err := r.RecoverAppUnderLock(ctx, lock, op)
 	if err != nil || len(report.Outcomes) != 0 {
 		t.Fatalf("report %+v error %v", report, err)
 	}

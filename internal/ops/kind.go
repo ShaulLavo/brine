@@ -134,6 +134,13 @@ func ValidateOperationEvent(op Operation, e Event) error {
 			}
 			return nil
 		}
+		if e.Kind == "recovery_blocker" {
+			var p RecoveryBlockerPayload
+			if json.Unmarshal(e.Payload, &p) != nil || p.OperationID == op.ID || p.App == op.App {
+				return ErrInvalidEvent
+			}
+			return nil
+		}
 		if op.Kind == Resolve && op.PlanID == "" && e.Kind == "step" {
 			return ErrInvalidEvent
 		}

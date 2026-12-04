@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -105,6 +106,11 @@ func eventText(event ops.Event, loc *time.Location) string {
 		var payload ops.FailurePayload
 		if json.Unmarshal(event.Payload, &payload) == nil {
 			text += "  " + payload.Code
+		}
+	case "recovery_blocker":
+		var payload ops.RecoveryBlockerPayload
+		if json.Unmarshal(event.Payload, &payload) == nil {
+			text += "  " + payload.OperationID + "  " + cmp.Or(payload.App, "host")
 		}
 	case "launch":
 		var payload ops.LaunchPayload

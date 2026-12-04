@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/ShaulLavo/brine/internal/ops"
@@ -11,6 +12,9 @@ import (
 func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, complete bool) string {
 	if op.State == ops.LaunchUnknown {
 		return fmt.Sprintf("Operation %s launch outcome is not known; do not relaunch. Inspect launch uncertainty with: %s", op.ID, f.command("reconcile", "--dry-run"))
+	}
+	if op.State == ops.Failed && hostRecoveryPending(events) {
+		return "Another app or a host-wide job needs recovery, so this operation changed nothing. Preview host recovery with: " + f.command("reconcile", "--dry-run")
 	}
 	if op.State != ops.RecoveryRequired {
 		return ""
@@ -81,4 +85,11 @@ func resolutionPrefixSupported(op ops.Operation, events []ops.Event) bool {
 		}
 	}
 	return false
+}
+
+func hostRecoveryPending(events []ops.Event) bool {
+	return slices.ContainsFunc(events, func(event ops.Event) bool {
+		var failure ops.FailurePayload
+		return event.Kind == "failure" && json.Unmarshal(event.Payload, &failure) == nil && failure.Code == "host_recovery_pending"
+	})
 }

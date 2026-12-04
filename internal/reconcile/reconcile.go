@@ -136,28 +136,90 @@ func (r Reconciler) acquireLocks(ctx context.Context) (ops.Lock, ops.Lock, error
 	}
 }
 
-// ReconcileUnderLock is for run-op after acquiring its host lock and before
-// loading or executing its own operation. excludeID is that trusted runner's ID.
+// RecoverAppUnderLock is for run-op after acquiring its host lock and before
+// loading or executing its own operation self. It settles only self's app's
+// other unfinished operations. When another app's or a host-wide operation
+// needs recovery, it changes nothing and returns *ops.RecoveryPendingError:
+// host-wide recovery belongs to the explicit reconcile command (D15).
 // The caller retains and releases the lock; this method never launches a job.
 // Queued/launch-unknown records are deferred. Taking their launch fence while
 // already holding the host lock would reverse the required lock order.
-func (r Reconciler) ReconcileUnderLock(ctx context.Context, lock ops.Lock, excludeID string, dry bool) (Report, error) {
-	return r.reconcileUnderLocks(ctx, lock, nil, excludeID, dry, false, false)
-}
-
-func (r Reconciler) reconcileUnderLocks(ctx context.Context, lock, launch ops.Lock, excludeID string, dry, launchOnly, skipLaunch bool) (Report, error) {
-	report := Report{DryRun: dry, Outcomes: []Outcome{}}
-	if (!dry && lock == nil) || r.Store == nil || r.Systemd == nil {
+func (r Reconciler) RecoverAppUnderLock(ctx context.Context, lock ops.Lock, self ops.Operation) (Report, error) {
+	report := Report{Outcomes: []Outcome{}}
+	if lock == nil || r.Store == nil || r.Systemd == nil {
 		return report, errors.New("reconcile: lock and dependencies required")
 	}
 	unfinished, err := r.Store.ListUnfinished(ctx)
 	if err != nil {
 		return report, err
 	}
+	own := []ops.Operation{}
+	foreign := []ops.Operation{}
 	for _, listed := range unfinished {
-		if listed.ID == excludeID {
+		if listed.ID == self.ID {
 			continue
 		}
+		if listed.App == self.App {
+			own = append(own, listed)
+			continue
+		}
+		foreign = append(foreign, listed)
+	}
+	blockers, err := r.blockers(ctx, foreign)
+	if err != nil {
+		return report, err
+	}
+	if len(blockers) != 0 {
+		return report, &ops.RecoveryPendingError{Blockers: blockers}
+	}
+	return r.settle(ctx, lock, nil, own, false, false, false)
+}
+
+// blockers lists foreign operations a host-wide reconcile would change now.
+// Queued and launch-unknown records wait behind the held lock or for the
+// launch fence, and live units are still running; neither blocks.
+func (r Reconciler) blockers(ctx context.Context, foreign []ops.Operation) ([]ops.RecoveryBlockerPayload, error) {
+	blockers := []ops.RecoveryBlockerPayload{}
+	for _, listed := range foreign {
+		op, err := r.Store.GetOperation(ctx, listed.ID)
+		if err != nil {
+			return nil, err
+		}
+		if op.State.IsTerminal() || op.State == ops.Queued || op.State == ops.LaunchUnknown {
+			continue
+		}
+		out, _, settled, err := r.assessUnit(ctx, op)
+		if err != nil {
+			return nil, err
+		}
+		if settled && (out.Action == "running" || out.Action == "unchanged") {
+			continue
+		}
+		blockers = append(blockers, ops.RecoveryBlockerPayload{OperationID: op.ID, App: op.App})
+	}
+	return blockers, nil
+}
+
+func (r Reconciler) reconcileUnderLocks(ctx context.Context, lock, launch ops.Lock, excludeID string, dry, launchOnly, skipLaunch bool) (Report, error) {
+	if (!dry && lock == nil) || r.Store == nil || r.Systemd == nil {
+		return Report{DryRun: dry, Outcomes: []Outcome{}}, errors.New("reconcile: lock and dependencies required")
+	}
+	unfinished, err := r.Store.ListUnfinished(ctx)
+	if err != nil {
+		return Report{DryRun: dry, Outcomes: []Outcome{}}, err
+	}
+	selected := make([]ops.Operation, 0, len(unfinished))
+	for _, listed := range unfinished {
+		if listed.ID != excludeID {
+			selected = append(selected, listed)
+		}
+	}
+	return r.settle(ctx, lock, launch, selected, dry, launchOnly, skipLaunch)
+}
+
+func (r Reconciler) settle(ctx context.Context, lock, launch ops.Lock, unfinished []ops.Operation, dry, launchOnly, skipLaunch bool) (Report, error) {
+	report := Report{DryRun: dry, Outcomes: []Outcome{}}
+	for _, listed := range unfinished {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
@@ -259,23 +321,27 @@ type continuation struct {
 	assessment apply.Recovery
 }
 
-func (r Reconciler) inspect(ctx context.Context, op ops.Operation) (Outcome, *continuation, error) {
-	out := Outcome{OperationID: op.ID, Before: op.State, After: ops.RecoveryRequired, Action: "recovery_required", Code: "recovery_required"}
+// assessUnit probes the operation's transient unit. settled reports that the
+// returned outcome is final without reading the journal: the operation is
+// running, deferred, or its unit is not provably dead. unitFailed reports a
+// unit systemd shows as failed.
+func (r Reconciler) assessUnit(ctx context.Context, op ops.Operation) (out Outcome, unitFailed, settled bool, err error) {
+	out = Outcome{OperationID: op.ID, Before: op.State, After: ops.RecoveryRequired, Action: "recovery_required", Code: "recovery_required"}
 	// Synchronous secret assignments are not detached deployment jobs and have
 	// no plan. Never replay them through systemd or the deployment executor.
 	if op.Kind == ops.SecretSet {
 		if op.State == ops.Queued {
 			out.After, out.Action, out.Code = op.State, "unchanged", ""
 		}
-		return out, nil, nil
+		return out, false, true, nil
 	}
 	id, err := systemd.ParseOperationID(op.ID)
 	if err != nil {
-		return out, nil, err
+		return out, false, true, err
 	}
 	unit, err := systemd.ParseUnit("brine-op-" + id.String() + ".service")
 	if err != nil {
-		return out, nil, err
+		return out, false, true, err
 	}
 	bound := r.ProbeTimeout
 	if bound <= 0 {
@@ -289,15 +355,21 @@ func (r Reconciler) inspect(ctx context.Context, op ops.Operation) (Outcome, *co
 	absent := errors.As(showErr, &missing) && missing.Kind == localexec.NotFound
 	if pendingErr == nil && pending || showErr == nil && (properties.ActiveState == "active" && properties.SubState == "running" || properties.ActiveState == "activating" || properties.ActiveState == "deactivating" || pendingErr == nil && pending) {
 		out.After, out.Action, out.Code = op.State, "running", ""
-		return out, nil, nil
+		return out, false, true, nil
 	}
 	dead := absent || showErr == nil && pendingErr == nil && !pending && (properties.ActiveState == "inactive" && properties.SubState == "dead" || properties.ActiveState == "failed" && properties.SubState == "failed" || properties.ActiveState == "active" && properties.SubState == "exited")
 	if op.Kind.IsTask() && op.State == ops.Preflight && (!dead || pendingErr != nil) {
 		out.After, out.Action, out.Code = op.State, "unchanged", ""
-		return out, nil, nil
+		return out, false, true, nil
 	}
-	if !dead {
-		return out, nil, nil
+	unitFailed = showErr == nil && properties.ActiveState == "failed"
+	return out, unitFailed, !dead, nil
+}
+
+func (r Reconciler) inspect(ctx context.Context, op ops.Operation) (Outcome, *continuation, error) {
+	out, unitFailed, settled, err := r.assessUnit(ctx, op)
+	if err != nil || settled {
+		return out, nil, err
 	}
 	if op.Kind.IsTask() && op.State == ops.Preflight {
 		if op.Kind == ops.RestoreTest {
@@ -344,7 +416,7 @@ func (r Reconciler) inspect(ctx context.Context, op ops.Operation) (Outcome, *co
 	}
 	if (op.State == ops.Queued || op.State == ops.LaunchUnknown) && !steps {
 		// Collected or absent transient units cannot disprove an uncertain launch.
-		if showErr == nil && properties.ActiveState == "failed" {
+		if unitFailed {
 			out.After, out.Action, out.Code = ops.Failed, "failed", "executor_failed"
 		}
 		return out, nil, nil
