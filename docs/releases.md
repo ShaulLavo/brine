@@ -38,7 +38,7 @@ export GOTOOLCHAIN=local
 export GOCACHE=/work/cache/go-build
 export GOMODCACHE=/work/cache/go/pkg/mod
 export TMPDIR=/work/tmp
-export BRINE_RELEASE_TAG=v0.1.75-dev
+export BRINE_RELEASE_TAG=v0.1.76-dev
 bash scripts/build-release.sh /work/tmp/brine-release-first
 bash scripts/build-release.sh /work/tmp/brine-release-second
 bun scripts/release.ts compare /work/tmp/brine-release-first /work/tmp/brine-release-second
