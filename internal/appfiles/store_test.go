@@ -388,3 +388,62 @@ func TestInspectObservesEachEntryOnItsOwn(t *testing.T) {
 		t.Fatal("publish removed a directory")
 	}
 }
+
+// A group-writable store or app directory lets another user replace a bind
+// source even when the entry is 0444: inspection reports it unsealed and
+// publish makes both directories private again.
+func TestPublishMakesExistingDirectoriesPrivate(t *testing.T) {
+	for _, open := range []string{Directory, Directory + "/relay"} {
+		t.Run(open, func(t *testing.T) {
+			home := t.TempDir()
+			s := Store{Home: home}
+			a := file("alpha")
+			if err := s.Publish(t.Context(), "relay", []policy.File{a}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(home, open), 0o775); err != nil { //nolint:gosec // The fixture is the group-writable directory under test.
+				t.Fatal(err)
+			}
+			name := strings.TrimPrefix(a.SHA256, "sha256:")
+			if got := measure(t, home, "relay")[name]; got.Sealed || got.Digest != "" {
+				t.Fatalf("entry in a group-writable directory measured %+v", got)
+			}
+			if err := s.Publish(t.Context(), "relay", []policy.File{a}); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{Directory, Directory + "/relay"} {
+				if info, err := os.Lstat(filepath.Join(home, p)); err != nil || info.Mode().Perm() != 0o700 {
+					t.Fatalf("%s after publish: %v %v", p, info, err)
+				}
+			}
+			if got := measure(t, home, "relay")[name]; !got.Sealed || got.Digest != a.SHA256 {
+				t.Fatalf("entry after publish %+v", got)
+			}
+		})
+	}
+}
+
+// Both directories are precreated 0775 before the first publish.
+func TestFirstPublishIntoPrecreatedGroupWritableDirectories(t *testing.T) {
+	home := t.TempDir()
+	for _, p := range []string{Directory, Directory + "/relay"} {
+		if err := os.MkdirAll(filepath.Join(home, p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(home, p), 0o775); err != nil { //nolint:gosec // The fixture is the group-writable directory under test.
+			t.Fatal(err)
+		}
+	}
+	a := file("alpha")
+	if err := (Store{Home: home}).Publish(t.Context(), "relay", []policy.File{a}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{Directory, Directory + "/relay"} {
+		if info, err := os.Lstat(filepath.Join(home, p)); err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("%s after publish: %v %v", p, info, err)
+		}
+	}
+	if got := measure(t, home, "relay")[strings.TrimPrefix(a.SHA256, "sha256:")]; !got.Sealed {
+		t.Fatalf("entry %+v", got)
+	}
+}

@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"strings"
@@ -40,18 +41,24 @@ func TestPlanCarriesDeliveredFileBytes(t *testing.T) {
 		"byte array":    strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `[123,34,112,111,114,116,34,58,56,55,56,55,125]`, 1),
 		"unpadded":      strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `"eyJwb3J0Ijo4Nzg3fQ"`, 1),
 		"url base64":    strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `"eyJwb3J0Ijo4Nzg3fQ-_"`, 1),
-		"line feed": strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `"eyJwb3J0
-Ijo4Nzg3fQ=="`, 1),
-		"carriage": strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `"eyJwb3J0
-Ijo4Nzg3fQ=="`, 1),
-		"padding bits": strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `"eyJwb3J0Ijo4Nzg3fR=="`, 1),
+		"line feed":     strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `"eyJwb3J0\nIjo4Nzg3fQ=="`, 1),
+		"carriage":      strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `"eyJwb3J0\r\nIjo4Nzg3fQ=="`, 1),
+		"padding bits":  strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `"eyJwb3J0Ijo4Nzg3fR=="`, 1),
 	} {
 		if refused == string(wire) {
 			t.Fatalf("%s: replacement did not apply", name)
 		}
+		// Each fixture is valid JSON, so the refusal comes from the decoder.
+		if !json.Valid([]byte(refused)) {
+			t.Fatalf("%s: fixture is not JSON", name)
+		}
 		if _, err := decodePlan([]byte(refused)); err == nil {
 			t.Fatalf("%s: accepted", name)
 		}
+	}
+	// Go's base64 decoder skips line breaks; only the canonical check refuses them.
+	if _, err := base64.StdEncoding.DecodeString("eyJwb3J0\r\nIjo4Nzg3fQ=="); err != nil {
+		t.Fatalf("fixture no longer exercises skipped line breaks: %v", err)
 	}
 }
 

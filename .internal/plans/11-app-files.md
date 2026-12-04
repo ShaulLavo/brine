@@ -103,6 +103,11 @@ source = "relay.json"                    # relative to the directory holding bri
   65532 a file whose mode reads 0444. Publication clears the access ACL of every entry it
   writes and the default ACL of the store and app directories. An entry with an access ACL
   is not sealed.
+- Directories: a 0444 entry is only safe if nobody else can replace it, so the store and
+  app directories must be runner-owned and 0700. Every publish enforces that through the
+  open descriptors (fchmod, and a refusal when another user owns either directory).
+  Inspection reports entries in a non-private directory as unsealed, so `status` shows
+  drift until the next publish repairs it.
 - The store is a reserved runner path, like the state directory and Podman storage. No
   persistent root may equal, contain or sit inside it.
 - An existing entry is reread on every publish. It is kept only when sealed (a regular,

@@ -31,10 +31,10 @@ const (
 	HostRoot  = "/home/brine/" + Directory
 )
 
-// ownedDepth is how many trailing components of Directory, plus the app
-// directory, Brine owns. Their default ACLs are cleared so entries never
-// inherit an ACL.
-const ownedDepth = 1
+// firstOwned indexes the first path component Brine owns: the store
+// directory itself, then each app directory below it. Owned directories must
+// be runner-owned and private, with no default ACL.
+var firstOwned = strings.Count(Directory, "/")
 
 var (
 	appPattern    = regexp.MustCompile(`^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -82,7 +82,7 @@ func (s Store) Publish(ctx context.Context, app string, files []policy.File) err
 	if !appPattern.MatchString(app) {
 		return ErrInvalid
 	}
-	directory, err := s.walk(append(strings.Split(Directory, "/"), app), true)
+	directory, _, err := s.walk(append(strings.Split(Directory, "/"), app), true)
 	if err != nil {
 		return err
 	}
@@ -143,7 +143,8 @@ func writeTemporary(directory *os.Root, name string, content []byte) error {
 
 // Entry is one measured store entry. Sealed reports the state Publish leaves:
 // a regular file with one link, owned by this process's user, mode 0444 and
-// no access ACL, so any container uid can read it and none can write it.
+// no access ACL, in private runner-owned store and app directories, so any
+// container uid can read it and nobody else can write or replace it.
 // Digest is the SHA-256 of a sealed entry's content and empty otherwise.
 // Unreadable reports an entry whose state could not be observed.
 type Entry struct {
@@ -212,13 +213,14 @@ func sealedMetadata(info fs.FileInfo) bool {
 }
 
 // Inspect measures every content-addressed entry of app, sorted by name, each
-// on its own: one bad entry never hides another. A missing store is empty.
+// on its own: one bad entry never hides another. Entries in a store or app
+// directory that is not private are unsealed. A missing store is empty.
 // Other names are not store entries and are skipped.
 func (s Store) Inspect(ctx context.Context, app string) ([]Entry, error) {
 	if !appPattern.MatchString(app) {
 		return nil, ErrInvalid
 	}
-	directory, err := s.walk(append(strings.Split(Directory, "/"), app), false)
+	directory, private, err := s.walk(append(strings.Split(Directory, "/"), app), false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return []Entry{}, nil
 	}
@@ -238,9 +240,14 @@ func (s Store) Inspect(ctx context.Context, app string) ([]Entry, error) {
 		if !entryPattern.MatchString(name) {
 			continue
 		}
-		if entry, found := readEntry(directory, name); found {
-			entries = append(entries, entry)
+		entry, found := readEntry(directory, name)
+		if !found {
+			continue
 		}
+		if !private && entry.Sealed {
+			entry.Digest, entry.Sealed = "", false
+		}
+		entries = append(entries, entry)
 	}
 	return entries, nil
 }
@@ -253,7 +260,7 @@ func (s Store) Prune(ctx context.Context, app string, keep []string) error {
 	if !appPattern.MatchString(app) {
 		return ErrInvalid
 	}
-	directory, err := s.walk(append(strings.Split(Directory, "/"), app), false)
+	directory, _, err := s.walk(append(strings.Split(Directory, "/"), app), false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -273,7 +280,7 @@ func (s Store) Remove(ctx context.Context, app string) error {
 	if !appPattern.MatchString(app) {
 		return ErrInvalid
 	}
-	store, err := s.walk(strings.Split(Directory, "/"), false)
+	store, _, err := s.walk(strings.Split(Directory, "/"), false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -293,11 +300,11 @@ func (s Store) Remove(ctx context.Context, app string) error {
 	if err != nil {
 		return err
 	}
-	err = store.Remove(app)
+	err = removeDirectory(store, app)
 	if err == nil {
 		return s.sync(store)
 	}
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) || errors.Is(err, syscall.ENOTDIR) {
 		return nil
 	}
 	return err
@@ -367,28 +374,32 @@ func readDirectory(directory *os.Root) ([]string, error) {
 // directory, never a symlink. With create, a missing component is made 0700,
 // and every parent is synced after its child exists, new or not, so a retry
 // re-establishes durability that a failed earlier attempt left unproven.
-// The Brine-owned components lose any default ACL.
-func (s Store) walk(components []string, create bool) (*os.Root, error) {
+// Owned components are then made private (see secureDirectory). private
+// reports whether every owned component is runner-owned with mode 0700.
+func (s Store) walk(components []string, create bool) (*os.Root, bool, error) {
 	current, err := os.OpenRoot(s.Home)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	private := true
 	for i, component := range components {
 		next, err := s.step(current, component, create)
 		_ = current.Close()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		current = next
-		if create && i >= len(components)-1-ownedDepth {
-			err = clearDefaultACL(current)
+		if i < firstOwned {
+			continue
 		}
+		owned, err := ownedDirectory(current, create)
 		if err != nil {
 			_ = current.Close()
-			return nil, err
+			return nil, false, err
 		}
+		private = private && owned
 	}
-	return current, nil
+	return current, private, nil
 }
 
 func (s Store) step(parent *os.Root, name string, create bool) (*os.Root, error) {
@@ -443,13 +454,38 @@ func (s Store) sync(directory *os.Root) error {
 	return dir.Sync()
 }
 
-func clearDefaultACL(directory *os.Root) error {
+// ownedDirectory reports whether directory is runner-owned with mode 0700.
+// With secure, a group- or world-accessible mode is reset to 0700 and any
+// default ACL is cleared, through the open descriptor; a directory owned by
+// another user is refused, since its owner could replace any bind source.
+func ownedDirectory(directory *os.Root, secure bool) (bool, error) {
 	dir, err := directory.Open(".")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = dir.Close() }()
-	return clearACL(dir, defaultACL)
+	info, err := dir.Stat()
+	if err != nil {
+		return false, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	runner := ok && int(st.Uid) == os.Geteuid()
+	private := runner && info.Mode().Perm() == 0o700
+	if !secure || private && !hasDefaultACL(dir) {
+		return private, nil
+	}
+	if !runner {
+		return false, ErrInvalid
+	}
+	if err := dir.Chmod(0o700); err != nil {
+		return false, err
+	}
+	return true, clearACL(dir, defaultACL)
+}
+
+func hasDefaultACL(dir *os.File) bool {
+	acl, err := hasACL(dir, defaultACL)
+	return acl || err != nil
 }
 
 func digest(content []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(content)) }

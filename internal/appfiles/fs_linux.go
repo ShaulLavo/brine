@@ -47,3 +47,14 @@ func control(f *os.File, fn func(fd int) error) error {
 	}
 	return result
 }
+
+// removeDirectory removes the empty directory name relative to the verified
+// parent descriptor. AT_REMOVEDIR never unlinks a file or symlink swapped in.
+func removeDirectory(parent *os.Root, name string) error {
+	dir, err := parent.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return control(dir, func(fd int) error { return unix.Unlinkat(fd, name, unix.AT_REMOVEDIR) })
+}

@@ -13,3 +13,5 @@ const (
 func clearACL(*os.File, string) error { return nil }
 
 func hasACL(*os.File, string) (bool, error) { return false, nil }
+
+func removeDirectory(parent *os.Root, name string) error { return parent.Remove(name) }

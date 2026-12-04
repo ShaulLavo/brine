@@ -417,6 +417,9 @@ func (s Snapshot) validateShape() error {
 var fileEntryPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func validFileHash(f File) error {
+	if f.Sealed && f.Unreadable {
+		return fmt.Errorf("file entry is both sealed and unreadable")
+	}
 	if f.Sealed {
 		return validHash(f.Hash)
 	}
