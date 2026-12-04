@@ -85,12 +85,18 @@ func (s *Store) AppNames(ctx context.Context) ([]string, error) {
 	}
 	return names, rows.Err()
 }
+
+// RecentOperations reports each operation's latest execution failure. A launch
+// observation can be journaled after a short-lived run already settled, so it
+// is reported only when no execution outcome exists. A resolution's journal
+// starts with the steps it adopted from its source at creation; its own events
+// begin with the first launch, state or failure event.
 func (s *Store) RecentOperations(ctx context.Context, app string, limit int) ([]ops.OperationRecord, error) {
 	if limit < 1 || limit > 10 {
 		return nil, ErrInvalid
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT o.id,COALESCE(o.plan_id,''),o.requester,o.idempotency_key,o.state,o.created_at,o.updated_at,o.kind,o.app,o.secret_ref,COALESCE(o.recovery_of,''),
- COALESCE((SELECT json_object('kind',kind,'payload',json(CAST(payload AS TEXT))) FROM events e WHERE e.operation_id=o.id AND (e.kind='failure' OR (e.kind='step' AND json_extract(CAST(e.payload AS TEXT),'$.outcome') IN ('failed','unknown') AND json_extract(CAST(e.payload AS TEXT),'$.code') IS NOT NULL)) ORDER BY seq DESC LIMIT 1),'')
+ COALESCE((SELECT json_object('kind',kind,'payload',json(CAST(payload AS TEXT))) FROM events e WHERE e.operation_id=o.id AND (e.kind='failure' OR (e.kind='step' AND json_extract(CAST(e.payload AS TEXT),'$.outcome') IN ('failed','unknown') AND json_extract(CAST(e.payload AS TEXT),'$.code') IS NOT NULL)) AND (o.kind<>'resolve' OR e.seq>=(SELECT COALESCE(MIN(b.seq),9223372036854775807) FROM events b WHERE b.operation_id=o.id AND b.kind NOT IN ('resolution','step','secret_version'))) ORDER BY (e.kind='failure' AND json_extract(CAST(e.payload AS TEXT),'$.code') IN ('launch_unknown','launch_failed')),seq DESC LIMIT 1),'')
  FROM operations o WHERE o.app=? ORDER BY julianday(o.updated_at) DESC,o.updated_at DESC,o.id DESC LIMIT ?`, app, limit)
 	if err != nil {
 		return nil, err

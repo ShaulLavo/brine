@@ -313,21 +313,21 @@ type fakeLaunchLock struct {
 
 func (l *fakeLaunchLock) Release() error { l.once.Do(func() { l.token <- struct{}{} }); return nil }
 
-type reconcileFunc func(context.Context, ops.Lock, string, bool) error
+type reconcileFunc func(context.Context, ops.Lock, ops.Operation) error
 
-func (f reconcileFunc) ReconcileUnderLock(ctx context.Context, lock ops.Lock, id string, dry bool) error {
-	return f(ctx, lock, id, dry)
+func (f reconcileFunc) RecoverAppUnderLock(ctx context.Context, lock ops.Lock, self ops.Operation) error {
+	return f(ctx, lock, self)
 }
 
 func TestRunnerReconcilesUnderLockBeforeExecution(t *testing.T) {
 	for _, refuse := range []bool{false, true} {
-		s := &fakeStore{operation: ops.Operation{Kind: ops.Deploy, ID: "op1", PlanID: "sha256:" + strings.Repeat("a", 64), State: ops.Queued}}
+		s := &fakeStore{operation: ops.Operation{Kind: ops.Deploy, ID: "op1", App: "web", PlanID: "sha256:" + strings.Repeat("a", 64), State: ops.Queued}}
 		called, executed := false, false
 		blocked := errors.New("reconcile refused")
-		r := Runner{Store: s, Reconciler: reconcileFunc(func(_ context.Context, lock ops.Lock, id string, dry bool) error {
+		r := Runner{Store: s, Reconciler: reconcileFunc(func(_ context.Context, lock ops.Lock, self ops.Operation) error {
 			called = true
-			if !s.locked || lock == nil || id != "op1" || dry {
-				t.Fatal("reconciliation must share the held lock and exclude the current operation")
+			if !s.locked || lock == nil || self.ID != "op1" || self.App != "web" {
+				t.Fatal("reconciliation must share the held lock and scope to the current operation's app")
 			}
 			if refuse {
 				return blocked
@@ -345,6 +345,49 @@ func TestRunnerReconcilesUnderLockBeforeExecution(t *testing.T) {
 		if !called || s.locked || executed == refuse || (refuse && !errors.Is(err, blocked)) || (!refuse && err != nil) {
 			t.Fatalf("called=%v executed=%v locked=%v error=%v", called, executed, s.locked, err)
 		}
+	}
+}
+
+func TestRunnerRefusesPendingHostRecoveryBeforeEffects(t *testing.T) {
+	for _, from := range []ops.State{ops.Queued, ops.LaunchUnknown} {
+		s := &fakeStore{operation: ops.Operation{Kind: ops.Deploy, ID: "op1", App: "web", PlanID: "sha256:" + strings.Repeat("a", 64), State: from}}
+		pending := &ops.RecoveryPendingError{Blockers: []ops.RecoveryBlockerPayload{{OperationID: "op2", App: "maple"}, {OperationID: "op3", App: ""}}}
+		r := Runner{Store: s, Reconciler: reconcileFunc(func(context.Context, ops.Lock, ops.Operation) error { return pending }), Executor: execFunc(func(context.Context, string, plan.Plan, policy.Desired) error {
+			t.Fatal("executed despite pending host recovery")
+			return nil
+		})}
+		err := r.Run(context.Background(), "op1")
+		if result.Classify(err).Code() != result.HostRecoveryPending || !errors.Is(err, pending) {
+			t.Fatalf("error %v", err)
+		}
+		if s.operation.State != ops.Failed || s.locked {
+			t.Fatalf("state %s locked %v", s.operation.State, s.locked)
+		}
+		kinds := []string{}
+		for _, event := range s.events {
+			kinds = append(kinds, event.Kind+":"+string(event.Payload))
+		}
+		want := []string{`recovery_blocker:{"operation_id":"op2","app":"maple"}`, `recovery_blocker:{"operation_id":"op3","app":""}`, `failure:{"code":"host_recovery_pending"}`}
+		if strings.Join(kinds, "|") != strings.Join(want, "|") {
+			t.Fatalf("events %v", kinds)
+		}
+	}
+}
+
+func TestRunnerPendingRefusalFollowsConcurrentLaunchUnknown(t *testing.T) {
+	s := &fakeStore{operation: ops.Operation{Kind: ops.Deploy, ID: "op1", App: "web", PlanID: "sha256:" + strings.Repeat("a", 64), State: ops.Queued}}
+	raced := false
+	s.beforeTransition = func() {
+		if !raced {
+			raced = true
+			s.operation.State = ops.LaunchUnknown
+		}
+	}
+	pending := &ops.RecoveryPendingError{Blockers: []ops.RecoveryBlockerPayload{{OperationID: "op2", App: "maple"}}}
+	r := Runner{Store: s, Reconciler: reconcileFunc(func(context.Context, ops.Lock, ops.Operation) error { return pending }), Executor: execFunc(func(context.Context, string, plan.Plan, policy.Desired) error { return nil })}
+	err := r.Run(context.Background(), "op1")
+	if result.Classify(err).Code() != result.HostRecoveryPending || s.operation.State != ops.Failed {
+		t.Fatalf("state %s error %v", s.operation.State, err)
 	}
 }
 

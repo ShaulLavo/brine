@@ -383,3 +383,44 @@ it. The host keeps a per-app, content-addressed cache of the control database's 
 entries read-only. Files never hold secrets: a PEM private key is refused, and key material for
 the planned TLS delivery (P08-11) uses a secret-backed source on the same declaration instead.
 This is not a host path mount, and apps still get no writable or arbitrary mounts.
+
+## D16. A deploy recovers only its own app
+
+Every `host run-op` for a deploy or resolve takes the host lock and settles
+interrupted operations before it runs. That recovery covers only operations
+whose `app` matches the running operation's app. If another app, or a
+host-wide operation such as an interrupted `reconcile` job, needs recovery,
+the run changes nothing on the host and leaves every other operation as it
+was. On its own operation it records
+one `recovery_blocker` event per blocking operation (at most 32), with its
+operation ID and app (empty for a host-wide operation), then a `failure` event
+with code `host_recovery_pending`, and ends `failed`. The run-op exit uses the
+`host_recovery_pending` result code.
+
+Host-wide recovery belongs to `brine reconcile`, which the operator or an
+agent runs on purpose for the whole host. An apply for one app must not resume
+or roll back another app's deployment. Its requester may not own that app,
+and the other app's owner gets no chance to inspect the interrupted state
+first. Refusing keeps the blast radius to the app being deployed. It also
+keeps the existing lock order: the refusal happens under the host lock and
+never takes the launch fence.
+
+Foreign operations that are `queued` or `launch_unknown`, and foreign units
+systemd still reports as running, do not block. Queued runs wait behind the
+held host lock; launch-unknown records need the launch fence that only
+`brine reconcile` takes, as before. Blocking on them would make two apps'
+concurrent applies refuse each other.
+
+No caller relied on an apply recovering another app. `brine reconcile` and
+the detached recovery job still settle every unfinished operation. After a
+refusal, run `brine reconcile --target NAME --dry-run`, then
+`brine reconcile --target NAME`. Once that operation succeeds, retry with a new
+idempotency key: apply the plan again (or a fresh plan if it is stale), or, for
+a refused resolution, resolve the original source operation again. Reusing the
+refused key returns the same failed operation. A refused run never started, so
+it holds no UDP reservation, and its resolution source keeps its own for that
+retry.
+
+Prior art: Kubernetes controllers reconcile only the objects they own and
+leave foreign objects to their owners; systemd `start` of one unit never
+resets another failed unit (`reset-failed` is explicit).

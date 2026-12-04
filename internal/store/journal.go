@@ -202,7 +202,7 @@ func transitionOperationTx(ctx context.Context, tx *sql.Tx, id OpID, expected *S
 		return &TransitionError{op.State, state}
 	}
 	if (op.Kind == ops.Deploy || op.Kind == ops.Resolve) && (state == ops.Succeeded || state == ops.Failed || state == ops.RolledBack) {
-		if err := guardUDPFamilySettled(ctx, tx, id); err != nil {
+		if err := guardUDPFamilySettled(ctx, tx, op); err != nil {
 			return err
 		}
 	}

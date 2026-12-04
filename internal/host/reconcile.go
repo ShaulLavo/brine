@@ -124,8 +124,8 @@ func (i operationInventory) CollectPlan(ctx context.Context, app string) (target
 // host lock and needs successful settlement, not a second presentation.
 type runnerReconciler struct{ reconciler reconcile.Reconciler }
 
-func (r runnerReconciler) ReconcileUnderLock(ctx context.Context, lock ops.Lock, id string, dry bool) error {
-	_, err := r.reconciler.ReconcileUnderLock(ctx, lock, id, dry)
+func (r runnerReconciler) RecoverAppUnderLock(ctx context.Context, lock ops.Lock, self ops.Operation) error {
+	_, err := r.reconciler.RecoverAppUnderLock(ctx, lock, self)
 	return err
 }
 

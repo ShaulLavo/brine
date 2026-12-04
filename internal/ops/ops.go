@@ -100,6 +100,23 @@ type StepPayload struct {
 type FailurePayload struct {
 	Code string `json:"code"`
 }
+
+// RecoveryBlockerPayload names one unfinished operation outside an app-scoped
+// run's app. App is empty for a host-wide operation.
+type RecoveryBlockerPayload struct {
+	OperationID string `json:"operation_id"`
+	App         string `json:"app"`
+}
+
+// MaxRecoveryBlockers bounds the blocker events one refused run journals.
+const MaxRecoveryBlockers = 32
+
+// RecoveryPendingError refuses an app-scoped run because another app's or a
+// host-wide operation needs recovery. Only the explicit reconcile settles them.
+type RecoveryPendingError struct{ Blockers []RecoveryBlockerPayload }
+
+func (*RecoveryPendingError) Error() string { return "host recovery pending" }
+
 type ResolutionPayload struct {
 	OperationID string `json:"operation_id"`
 }
@@ -154,6 +171,11 @@ func ValidateEvent(e Event) error {
 		if decode(&p, "operation_id") != nil || !operationID.MatchString(p.OperationID) {
 			return ErrInvalidEvent
 		}
+	case "recovery_blocker":
+		var p RecoveryBlockerPayload
+		if decode(&p, "operation_id", "app") != nil || !operationID.MatchString(p.OperationID) || p.App != "" && !appName.MatchString(p.App) {
+			return ErrInvalidEvent
+		}
 	case "secret_version":
 		var p SecretVersionPayload
 		if decode(&p, "name", "outcome") != nil || !ValidSecretVersionName(p.Name) || !outcome(p.Outcome) {
@@ -184,7 +206,7 @@ func ValidateEvent(e Event) error {
 		}
 	case "failure":
 		var p FailurePayload
-		if decode(&p, "code") != nil || !slices.Contains([]string{"launch_failed", "launch_unknown", "executor_failed", "executor_incomplete", "recovery_required", "interrupted", "stale_plan", "lock_unavailable"}, p.Code) {
+		if decode(&p, "code") != nil || !slices.Contains([]string{"launch_failed", "launch_unknown", "executor_failed", "executor_incomplete", "recovery_required", "interrupted", "stale_plan", "lock_unavailable", "host_recovery_pending"}, p.Code) {
 			return ErrInvalidEvent
 		}
 	case "launch":

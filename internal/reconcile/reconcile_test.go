@@ -29,8 +29,39 @@ import (
 
 func fixture(t testing.TB) (*store.Store, ops.Operation, string) {
 	t.Helper()
+	p, desired := appPlan(t, "hello")
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.OpenReadWrite(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	id, err := s.SavePlan(context.Background(), p, desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, _, err := s.CreateOperation(context.Background(), ops.Intent{Kind: ops.Deploy, PlanID: id}, "fixture-requester", "fixture-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, op, dir
+}
+
+// appPlan builds the fixture deploy plan for the named app.
+func appPlan(t testing.TB, name string) (plan.Plan, policy.Desired) {
+	t.Helper()
 	read := func(path string) []byte {
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) // #nosec G304 -- fixed repository testdata paths.
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -44,7 +75,9 @@ func fixture(t testing.TB) (*store.Store, ops.Operation, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app, err := spec.Parse(bytes.ReplaceAll(read("../spec/testdata/valid-minimal.toml"), []byte("example/hello"), []byte("team/hello")))
+	source := bytes.ReplaceAll(read("../spec/testdata/valid-minimal.toml"), []byte("example/hello"), []byte("team/hello"))
+	source = bytes.ReplaceAll(source, []byte(`"hello`), []byte(`"`+name))
+	app, err := spec.Parse(source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,27 +90,7 @@ func fixture(t testing.TB) (*store.Store, ops.Operation, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Initialize(t.Context(), dir); err != nil {
-		t.Fatal(err)
-	}
-	s, err := store.OpenReadWrite(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	id, err := s.SavePlan(context.Background(), p, desired)
-	if err != nil {
-		t.Fatal(err)
-	}
-	op, _, err := s.CreateOperation(context.Background(), ops.Intent{Kind: ops.Deploy, PlanID: id}, "fixture-requester", "fixture-key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s, op, dir
+	return p, desired
 }
 
 func absentRunner() *systemd.Fake {
@@ -255,7 +268,7 @@ func TestRefusesHeldLockAndAllowsCallerOwnedLock(t *testing.T) {
 	if current.State != ops.Queued {
 		t.Fatal("changed without lock")
 	}
-	report, err := r.ReconcileUnderLock(ctx, lock, op.ID, false)
+	report, err := r.RecoverAppUnderLock(ctx, lock, op)
 	if err != nil || len(report.Outcomes) != 0 {
 		t.Fatalf("report %+v error %v", report, err)
 	}
