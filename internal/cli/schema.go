@@ -23,7 +23,7 @@ func newSchemaCmd(modes *machineModes) *cobra.Command {
 		}
 		app, err := parseClientSpec(cmd.Context(), args[0], raw, cmd.ErrOrStderr())
 		if err != nil {
-			return result.New(result.InvalidUsage, err)
+			return err
 		}
 		for _, initializer := range app.Initializers {
 			if string(initializer.Definition.Database) != database {
@@ -65,5 +65,18 @@ func parseClientSpec(ctx context.Context, filename string, raw []byte, diagnosti
 			return spec.App{}, writeErr
 		}
 	}
-	return app, err
+	return app, specRefusal(err)
+}
+
+// specRefusal keeps the parser's field, reason and problem on a refused spec.
+// The parser owns those strings; other parse failures stay invalid usage.
+func specRefusal(err error) error {
+	if err == nil {
+		return nil
+	}
+	var refused *spec.Error
+	if !errors.As(err, &refused) {
+		return result.New(result.InvalidUsage, err)
+	}
+	return result.SpecError(err, result.SpecDiagnostics{Field: refused.Field, Reason: refused.Code, Problem: refused.Message})
 }

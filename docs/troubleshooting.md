@@ -96,6 +96,12 @@ For a `recovery_required` SQLite removal, use `brine archive sqlite inspect ARCH
 
 Run `brine doctor` for local dependencies only. SSH is required and Git is optional. Use `brine doctor --target NAME` for a bounded read-only host readiness report. A successful response means the report was collected. Read `host.ready` and the unknown reasons before acting. Neither command changes the host.
 
+## The app spec is invalid
+
+**Symptom:** `spec_invalid`, exit 2, from `validate`, `plan`, `deploy` or another command that reads `brine.toml`.
+
+The error names the field, a reason code and the expected shape. With `--json`, read `.error.details.field`, `.error.details.reason` and `.error.details.problem`. For example, `domains` with `spec.required` means the file has no `domains` array; add `domains = ["app.example.com"]`. `spec.unknown_field` reports `$.[unknown]` instead of the name, so look for a misspelled or unsupported key. Fix the file and run `brine validate` again. The [configuration reference](reference/configuration.md#app-definition-brinetoml) lists every field.
+
 ## `plan` says to choose a target
 
 **Symptom:** `offline_required`, exit 2.

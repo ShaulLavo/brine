@@ -25,7 +25,7 @@ func readTUIDeploymentInput(ctx context.Context, path string) (tuiDeploymentInpu
 	}
 	app, err := spec.Parse(raw)
 	if err != nil {
-		return tuiDeploymentInput{}, result.New(result.InvalidUsage, err)
+		return tuiDeploymentInput{}, specRefusal(err)
 	}
 	if len(app.Databases) != 0 || app.UDP != nil {
 		return tuiDeploymentInput{}, result.New(result.InvalidUsage, nil)

@@ -269,7 +269,7 @@ SQLite behavior on physical hardware remain unverified; no hardware drill has ru
 
 ### Local validation and offline planning
 
-`validate` and `plan --offline` read only local regular files. Neither performs network, SSH, subprocess, runtime, proxy or control-database operations. Both require exactly one app path and a nonempty explicit `--policy`. Specs and policies are bounded to 1 MiB each; snapshots and committed-state files to 16 MiB each. Invalid arguments, unreadable inputs, invalid specs, malformed snapshots and malformed committed state return `invalid_usage` with exit 2. Policy decode or enforcement refusals return `policy_refused` with exit 4. Diagnostics never echo input values or paths.
+`validate` and `plan --offline` read only local regular files. Neither performs network, SSH, subprocess, runtime, proxy or control-database operations. Both require exactly one app path and a nonempty explicit `--policy`. Specs and policies are bounded to 1 MiB each; snapshots and committed-state files to 16 MiB each. Invalid arguments, unreadable inputs, malformed snapshots and malformed committed state return `invalid_usage` with exit 2. A refused spec returns `spec_invalid` with exit 2 and the field it names. Policy decode or enforcement refusals return `policy_refused` with exit 4. Diagnostics never echo input values or paths.
 
 `validate` human output summarizes the normalized name, digest-pinned image, domains, container port, policy version and environment/secret counts. Its machine `data` is the normalized desired configuration, with `environment` replaced by a sorted array of names, never literal values. Health/resource defaults, policy hash/version, app port range and secret references remain visible.
 
@@ -337,6 +337,12 @@ Example usage failure:
 {"schema_version":1,"command":"brine","ok":false,"data":null,"error":{"code":"invalid_usage","message":"Invalid command or arguments. Use --help for usage.","retryable":false}}
 ~~~
 
+A refused `brine.toml` returns `spec_invalid` with `error.details`: the spec `field` path, a stable `reason` code such as `spec.required` or `spec.invalid_type`, and a fixed `problem` naming the expected shape. The parser owns all three strings; spec values and unknown field names never appear in them. Human output prints the same three values on stderr. Other unreadable inputs, such as a missing file, stay `invalid_usage`.
+
+~~~json
+{"schema_version":1,"command":"brine plan","ok":false,"data":null,"error":{"code":"spec_invalid","message":"The app spec is invalid; error.details names the field and the problem.","retryable":false,"details":{"field":"domains","reason":"spec.required","problem":"required array of ASCII DNS domain strings is missing"}}}
+~~~
+
 A response that accepts a background operation says **accepted**, not **deployed**. Ctrl-C disconnects the observer, not the server-side operation.
 
 ### Local client doctor
@@ -395,6 +401,7 @@ Human output identifies the local scope and shows each tool's requirement and ve
 | `rollback_no_op` | 5 | false | The rollback target is already current or requires no changes. |
 | `internal_error` | 1 | false | The operation failed. |
 | `invalid_usage` | 2 | false | Invalid command or arguments. Use --help for usage. |
+| `spec_invalid` | 2 | false | The app spec is invalid; error.details names the field and the problem. |
 | `dependency_missing` | 3 | false | A required dependency is missing or incompatible. |
 | `policy_refused` | 4 | false | The operation was refused by policy. |
 | `policy_registry_denied` | 4 | false | The image registry or repository is not allowed by operator policy. |

@@ -794,7 +794,7 @@ func TestRealSSHDResponseCapAndShellRefusal(t *testing.T) {
 		t.Fatalf("oversize response not rejected with TransportFailure: %v", err)
 	}
 	envelope := result.Failure("brine ping", err)
-	if envelope.Error == nil || envelope.Error.Details == nil || envelope.Error.Details.Reason != "output_limit" {
+	if envelope.Error == nil || transportDetails(envelope.Error).Reason != "output_limit" {
 		t.Fatalf("expected output_limit diagnostic, got %+v", envelope.Error)
 	}
 

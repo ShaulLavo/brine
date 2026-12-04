@@ -2,6 +2,7 @@ package result
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -66,5 +67,26 @@ func TestDocumentedErrorCodes(t *testing.T) {
 	}
 	if !strings.Contains(string(contract), "| `schema_version` | integer | Always `"+strconv.Itoa(SchemaVersion)+"` for this contract. |") {
 		t.Fatal("schema version drift")
+	}
+}
+
+func TestFailureDetailsMatchErrorKind(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"plain", New(InvalidUsage, nil), `{"code":"invalid_usage","message":"Invalid command or arguments. Use --help for usage.","retryable":false}`},
+		{"spec", SpecError(nil, SpecDiagnostics{Field: "domains", Reason: "spec.required", Problem: "required array of ASCII DNS domain strings is missing"}), `{"code":"spec_invalid","message":"The app spec is invalid; error.details names the field and the problem.","retryable":false,"details":{"field":"domains","reason":"spec.required","problem":"required array of ASCII DNS domain strings is missing"}}`},
+		{"transport", TransportError(nil, TransportDiagnostics{Operation: "plan", Reason: "output_limit"}), `{"code":"transport_failure","message":"The SSH transport failed; reconcile before retrying any mutation.","retryable":false,"details":{"operation":"plan","reason":"output_limit"}}`},
+	}
+	for _, tt := range tests {
+		raw, err := json.Marshal(Failure("brine plan", tt.err).Error)
+		if err != nil || string(raw) != tt.want {
+			t.Fatalf("%s: got %s %v", tt.name, raw, err)
+		}
+	}
+	if got := SpecError(nil, SpecDiagnostics{Field: "name", Reason: "spec.invalid_type", Problem: "expected a string"}).Error(); got != "The app spec is invalid at name: expected a string (spec.invalid_type)." {
+		t.Fatalf("human spec error %q", got)
 	}
 }

@@ -211,7 +211,7 @@ func unknownPath(key toml.Key) string {
 
 func text(value any, field string) (string, error) {
 	if value == nil {
-		return "", refusal("spec.required", field, "required field is missing")
+		return "", refusal("spec.required", field, "required string is missing")
 	}
 	s, ok := value.(string)
 	if !ok {
@@ -221,7 +221,7 @@ func text(value any, field string) (string, error) {
 }
 func integer(value any, field string) (int64, error) {
 	if value == nil {
-		return 0, refusal("spec.required", field, "required field is missing")
+		return 0, refusal("spec.required", field, "required integer is missing")
 	}
 	n, ok := value.(int64)
 	if !ok {
@@ -252,7 +252,7 @@ func validate(raw rawApp) (App, error) {
 		return app, err
 	}
 	if raw.Domains == nil {
-		return app, refusal("spec.required", "domains", "required field is missing")
+		return app, refusal("spec.required", "domains", "required array of ASCII DNS domain strings is missing")
 	}
 	domains, ok := raw.Domains.([]any)
 	if !ok {

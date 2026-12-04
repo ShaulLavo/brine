@@ -81,7 +81,7 @@ func newPlanCmd(machine *bool, version string, deps Dependencies) *cobra.Command
 				}
 				app, err := parseClientSpec(cmd.Context(), args[0], raw, cmd.ErrOrStderr())
 				if err != nil {
-					return result.New(result.InvalidUsage, err)
+					return err
 				}
 				request, err := dispatch.NewPlanArgs(string(raw), app)
 				if err != nil {
@@ -226,7 +226,7 @@ func readDesired(ctx context.Context, specPath, policyPath string, diagnostics i
 	}
 	app, err := parseClientSpec(ctx, specPath, raw, diagnostics)
 	if err != nil {
-		return policy.Desired{}, result.New(result.InvalidUsage, err)
+		return policy.Desired{}, err
 	}
 	raw, err = readOfflineInput(policyPath, 1<<20)
 	if err != nil {

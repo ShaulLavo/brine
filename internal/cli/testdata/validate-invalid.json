@@ -1,1 +1,1 @@
-{"schema_version":1,"command":"brine validate","ok":false,"data":null,"error":{"code":"invalid_usage","message":"Invalid command or arguments. Use --help for usage.","retryable":false}}
+{"schema_version":1,"command":"brine validate","ok":false,"data":null,"error":{"code":"spec_invalid","message":"The app spec is invalid; error.details names the field and the problem.","retryable":false,"details":{"field":"$.[unknown]","reason":"spec.unknown_field","problem":"unsupported field"}}}

@@ -65,7 +65,7 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 		}
 		app, err := parseClientSpec(cmd.Context(), args[0], raw, cmd.ErrOrStderr())
 		if err != nil {
-			return result.New(result.InvalidUsage, err)
+			return err
 		}
 		request, err := dispatch.NewPlanArgs(string(raw), app)
 		if err != nil {

@@ -313,9 +313,17 @@ func TestTransportFailureReasons(t *testing.T) {
 		t.Run(test.reason, func(t *testing.T) {
 			err := transportFailure("operation", []byte("private diagnostic"), test.cause)
 			envelope := result.Failure("brine status", err)
-			if envelope.Error.Code != result.TransportFailure || envelope.Error.Details == nil || envelope.Error.Details.Reason != test.reason || envelope.Error.Details.SSHStderrTail != "[redacted]" {
+			if envelope.Error.Code != result.TransportFailure || transportDetails(envelope.Error).Reason != test.reason || transportDetails(envelope.Error).SSHStderrTail != "[redacted]" {
 				t.Fatal(envelope.Error)
 			}
 		})
 	}
+}
+
+func transportDetails(failure *result.MachineError) result.TransportDiagnostics {
+	details, ok := failure.Details.(*result.TransportDiagnostics)
+	if !ok || details == nil {
+		return result.TransportDiagnostics{}
+	}
+	return *details
 }
