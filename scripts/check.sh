@@ -39,7 +39,9 @@ golangci() {
   # New-issue filtering reads git diff hunks. Pin CI's default algorithm so a
   # personal diff.algorithm (for example histogram) cannot hide new findings.
   # Append to any caller-supplied environment config instead of replacing it.
-  local n=${GIT_CONFIG_COUNT:-0}
+  # Git parses the count as a decimal number but names entries without padding, so
+  # normalize it (01 becomes 1) before building the next key.
+  local n=$((10#${GIT_CONFIG_COUNT:-0}))
   env GIT_CONFIG_COUNT=$((n + 1)) "GIT_CONFIG_KEY_$n=diff.algorithm" "GIT_CONFIG_VALUE_$n=myers" "$bin" "$@"
 }
 
