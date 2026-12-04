@@ -52,7 +52,8 @@ func (x *execution) lifecycle(ctx context.Context, completed map[string]bool) er
 		if x.inspectWriter(ctx) == writerRunning {
 			return nil
 		}
-		return x.executor.Systemd.Start(ctx, x.service)
+		// Starting is the repair path for store drift: republish from the release.
+		return x.startService(ctx, x.desired)
 	}); err != nil {
 		return x.lifecycleFailure(ctx, err)
 	}

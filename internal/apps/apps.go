@@ -321,6 +321,13 @@ func CompareDrift(s target.Snapshot, r plan.CurrentRelease) Drift {
 			slices.SortFunc(liveSecrets, func(a, b target.Secret) int { return strings.Compare(a.Name, b.Name) })
 		}
 		check("secrets", a.Secrets.Status == target.KnownStatus, containsSecrets(liveSecrets, secrets))
+		if len(r.Desired.Files) > 0 {
+			observable, present := false, false
+			if a.Files != nil && a.Files.Status == target.KnownStatus && a.Files.Value != nil {
+				observable, present = filesPresent(*a.Files.Value, r.Desired.Files)
+			}
+			check("files", observable, present)
+		}
 	}
 	routeMatches := false
 	if s.CaddyConfig.Value != nil {
@@ -380,4 +387,28 @@ func observedPortMatches(s target.Snapshot, r plan.CurrentRelease) bool {
 		}
 	}
 	return false
+}
+
+// filesPresent checks each delivered digest of the release on its own entry.
+// A missing, unsealed or different entry proves drift, even when another
+// entry is unreadable; unreadable required entries without proven drift leave
+// the result unobservable. Other entries, such as the previous release's, are
+// ignored.
+func filesPresent(observed []target.File, files []policy.File) (observable, present bool) {
+	measured := map[string]target.File{}
+	for _, f := range observed {
+		measured[f.Name] = f
+	}
+	unreadable := false
+	for _, f := range files {
+		entry, ok := measured[strings.TrimPrefix(f.SHA256, "sha256:")]
+		if ok && entry.Unreadable {
+			unreadable = true
+			continue
+		}
+		if !ok || !entry.Sealed || entry.Hash != f.SHA256 {
+			return true, false
+		}
+	}
+	return !unreadable, !unreadable
 }

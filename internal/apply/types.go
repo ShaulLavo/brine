@@ -74,6 +74,14 @@ type Units interface {
 	Install(context.Context, quadlet.Unit, string) error
 	Rollback(context.Context, string, string, string) error
 }
+
+// Files publishes delivered app files from verified desired input. The store
+// is a cache of control state: Publish verifies and repairs entries. Unit
+// removal owns deleting an app's files.
+type Files interface {
+	Publish(context.Context, string, []policy.File) error
+	Prune(context.Context, string, []string) error
+}
 type Routes interface {
 	Publish(context.Context, caddy.State, plan.Plan, policy.Desired) (caddy.Result, error)
 	Restore(context.Context, caddy.State, caddy.State) error

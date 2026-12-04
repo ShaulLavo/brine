@@ -28,6 +28,7 @@ type change struct {
 	Reference          string            `json:"reference,omitempty"`
 	ContainerPort      uint16            `json:"container_port,omitempty"`
 	EnvironmentKeys    []string          `json:"environment_keys,omitempty"`
+	Files              []policy.File     `json:"files,omitempty"`
 	Domains            []string          `json:"domains,omitempty"`
 	PreviousGeneration uint64            `json:"previous_generation,omitempty"`
 	NextGeneration     uint64            `json:"next_generation,omitempty"`
@@ -115,6 +116,7 @@ func project(p plan.Plan) presentation {
 				out.ContainerPort = uint16(c.Quadlet.Desired.ContainerPort)
 				out.EnvironmentKeys = slices.Clone(c.Quadlet.EnvironmentKeys)
 				slices.Sort(out.EnvironmentKeys)
+				out.Files = policy.WithoutContent(c.Quadlet.Desired.Files)
 			}
 		case plan.StageCaddy:
 			if c.Caddy != nil {
@@ -348,6 +350,9 @@ func renderDiff(v presentation, add func(string)) {
 			add("~ env " + key + ": changed (value hidden)")
 		}
 	}
+	for _, f := range d.Files {
+		renderValue("file "+f.Path, &plan.ValueChange[string]{From: f.From, To: f.To}, func(digest string) string { return shortDigest(digest, v) }, add)
+	}
 	for _, s := range d.Secrets {
 		renderValue("secret "+s.Environment, &plan.ValueChange[plan.SecretVersion]{From: s.From, To: s.To}, func(s plan.SecretVersion) string { return string(s.Reference) + " [" + s.VersionName + "]" }, add)
 	}
@@ -390,6 +395,8 @@ func canonicalDiff(input *plan.ConfigurationDiff) *plan.ConfigurationDiff {
 		slices.Sort(v.Changed)
 		d.Environment = &v
 	}
+	d.Files = slices.Clone(input.Files)
+	slices.SortFunc(d.Files, func(a, b plan.FileChange) int { return strings.Compare(a.Path, b.Path) })
 	d.Secrets = slices.Clone(input.Secrets)
 	if d.Secrets == nil {
 		d.Secrets = []plan.SecretChange{}

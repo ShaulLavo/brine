@@ -16,6 +16,7 @@ Brine is pre-1.0 and experimental. It has one maintainer, no release and no tag.
 | Enrollment, restricted dispatcher, operator permissions | Implemented. |
 | Detached deploy, status, logs, diagnose, reconcile, resolve | Implemented. |
 | Config and secret changes, start, stop, restart, rollback | Implemented. |
+| Delivered read-only config files (`[[files]]`) | Implemented with local tests. No physical drill yet. |
 | App removal | Stateless removal and prepared SQLite archive removal are implemented. SQLite removal retains data for thirty days, starts no service, and refuses unsupported engines or missing preparation. Physical archive-removal acceptance remains open. |
 | SQLite databases, Litestream backups, isolated restore tests, reviewed first initialization | Implemented. Backup status and fenced preparation support committed replicas and qualified allocated or initialized sources before their first release. Prospective declaration-plan refresh and physical acceptance remain open. |
 | Migrations for an existing database schema | Not implemented. |

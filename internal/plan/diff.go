@@ -34,6 +34,13 @@ type SecretVersion struct {
 	VersionName string               `json:"version_name"`
 }
 
+// FileChange records delivered file digests by container path, never content.
+type FileChange struct {
+	Path string  `json:"path"`
+	From *string `json:"from"`
+	To   *string `json:"to"`
+}
+
 type SecretChange struct {
 	Environment string         `json:"environment"`
 	From        *SecretVersion `json:"from"`
@@ -53,6 +60,7 @@ type ConfigurationDiff struct {
 	Resources       *ValueChange[policy.Resources]        `json:"resources,omitempty"`
 	Health          *ValueChange[policy.Health]           `json:"health,omitempty"`
 	Environment     *EnvironmentChange                    `json:"environment,omitempty"`
+	Files           []FileChange                          `json:"files,omitempty"`
 	Secrets         []SecretChange                        `json:"secrets"`
 }
 
@@ -138,6 +146,7 @@ func configurationDiff(next policy.Desired, image Image, port target.Port, secre
 	if len(env.Added)+len(env.Removed)+len(env.Changed) > 0 {
 		d.Environment = env
 	}
+	d.Files = fileChanges(old.Files, next.Files)
 	prior := map[string]SecretVersion{}
 	desired := map[string]SecretVersion{}
 	for _, s := range oldSecrets {
@@ -167,4 +176,30 @@ func configurationDiff(next policy.Desired, image Image, port target.Port, secre
 		return nil
 	}
 	return d
+}
+
+func fileChanges(old, next []policy.File) []FileChange {
+	before := map[string]string{}
+	for _, f := range old {
+		before[f.Path] = f.SHA256
+	}
+	var changes []FileChange
+	for _, f := range next {
+		to := f.SHA256
+		from, ok := before[f.Path]
+		delete(before, f.Path)
+		if ok && from == to {
+			continue
+		}
+		c := FileChange{Path: f.Path, To: &to}
+		if ok {
+			c.From = &from
+		}
+		changes = append(changes, c)
+	}
+	for path, digest := range before {
+		changes = append(changes, FileChange{Path: path, From: &digest})
+	}
+	slices.SortFunc(changes, func(a, b FileChange) int { return strings.Compare(a.Path, b.Path) })
+	return changes
 }

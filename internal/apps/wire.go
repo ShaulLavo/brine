@@ -44,7 +44,7 @@ func DecodeReport(raw []byte) (Report, error) {
 		}
 		for _, field := range a.Drift.Fields {
 			switch field {
-			case "app", "image", "port", "units", "secrets", "caddy", "domains", "udp":
+			case "app", "image", "port", "units", "secrets", "files", "caddy", "domains", "udp":
 			default:
 				return Report{}, strictjson.ErrObject
 			}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ShaulLavo/brine/internal/appfiles"
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/localexec"
@@ -134,8 +135,10 @@ func (f DataFacts) Collect(ctx context.Context, desired policy.Desired) (target.
 	return target.Known(facts), nil
 }
 
+// PersistentExcludedRoots are runner paths Brine owns. A persistent root may not
+// equal, contain or sit inside any of them.
 func PersistentExcludedRoots(home, stateDir string) []string {
-	return []string{stateDir, filepath.Join(home, ".config/containers"), filepath.Join(home, ".config/systemd"), filepath.Join(home, ".local/share/containers")}
+	return []string{stateDir, filepath.Join(home, ".config/containers"), filepath.Join(home, ".config/systemd"), filepath.Join(home, ".local/share/containers"), filepath.Join(home, appfiles.Directory)}
 }
 
 // InspectPreparationRoots reads policy-authorized ancestry and capacity without

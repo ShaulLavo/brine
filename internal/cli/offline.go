@@ -37,6 +37,9 @@ func newValidateCmd(machine *bool) *cobra.Command {
 				for _, env := range desired.Environment {
 					keys = append(keys, env.Name)
 				}
+				if len(desired.Files) > 0 {
+					desired.Files = policy.WithoutContent(desired.Files)
+				}
 				projection := struct {
 					policy.Desired
 					Environment []string `json:"environment"`
@@ -51,7 +54,7 @@ func newValidateCmd(machine *bool) *cobra.Command {
 }
 
 func printValidatedApp(output io.Writer, desired policy.Desired) error {
-	_, err := fmt.Fprintf(output, "Valid app %s\nImage: %s\nDomains: %s\nContainer port: %d\nPolicy: %s\nEnvironment: %d keys (values hidden), secrets: %d references\n", desired.Name, desired.Image, joinDomains(desired), desired.ContainerPort, desired.PolicyVersion, len(desired.Environment), len(desired.Secrets))
+	_, err := fmt.Fprintf(output, "Valid app %s\nImage: %s\nDomains: %s\nContainer port: %d\nPolicy: %s\nEnvironment: %d keys (values hidden), secrets: %d references, files: %d\n", desired.Name, desired.Image, joinDomains(desired), desired.ContainerPort, desired.PolicyVersion, len(desired.Environment), len(desired.Secrets), len(desired.Files))
 	return err
 }
 

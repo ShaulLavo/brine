@@ -140,7 +140,7 @@ func (r Reconciler) acquireLocks(ctx context.Context) (ops.Lock, ops.Lock, error
 // loading or executing its own operation self. It settles only self's app's
 // other unfinished operations. When another app's or a host-wide operation
 // needs recovery, it changes nothing and returns *ops.RecoveryPendingError:
-// host-wide recovery belongs to the explicit reconcile command (D15).
+// host-wide recovery belongs to the explicit reconcile command (D16).
 // The caller retains and releases the lock; this method never launches a job.
 // Queued/launch-unknown records are deferred. Taking their launch fence while
 // already holding the host lock would reverse the required lock order.

@@ -50,7 +50,7 @@ Image: ghcr.io/team/hello@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Domains: hello.example.com
 Container port: 3000
 Policy: operator-1
-Environment: 1 keys (values hidden), secrets: 0 references
+Environment: 1 keys (values hidden), secrets: 0 references, files: 0
 ```
 
 Point the app at a domain the policy does not allow:

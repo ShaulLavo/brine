@@ -22,6 +22,7 @@ One file describes one app. `schema_version` is the only supported version, `1`.
 | `resources` | table | no | See [`[resources]`](#resources). |
 | `environment` | table of strings | no | See [`[environment]`](#environment-and-secrets). |
 | `secrets` | table of strings | no | See [`[environment]`](#environment-and-secrets). |
+| `files` | array of tables | no | See [`[[files]]`](#files). |
 | `runtime` | table | with databases | See [`[runtime]`](#runtime). |
 | `databases` | array of tables | no | See [`[[databases]]`](#databases). |
 | `schema_compatibility` | array of tables | no | See [`[[schema_compatibility]]`](#schema_compatibility). |
@@ -67,6 +68,26 @@ An omitted `[resources]` table resolves to the operator policy ceilings. Request
 - A secret reference matches `[a-zA-Z0-9][a-zA-Z0-9_-]{0,252}`. The operator policy must list it under `allowed_secrets` for the app.
 
 Set a secret value with `brine secret set APP NAME --target NAME`, which reads stdin.
+
+### `[[files]]`
+
+Each entry puts one small file into the container, read-only. Use it for a config file the image expects at a fixed path.
+
+```toml
+[[files]]
+path = "/etc/waffle-relay/relay.json"
+source = "relay.json"
+```
+
+| Key | Type | Rule |
+| --- | --- | --- |
+| `path` | string | Absolute, canonical container path of letters, digits, `.`, `_`, `@`, `+`, `-` and `/`. Not `/`, and not under `/proc`, `/sys`, `/dev` or `/run/secrets`. Not `/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf` or `/run/.containerenv`. It cannot repeat, nest inside or contain another file's path or a database `mount_path`. |
+| `source` | string | Path relative to the directory holding `brine.toml`. No `..`, no absolute path and no symlinks. Only the client reads it. |
+
+- At most 16 files, 64 KiB each and 128 KiB per app.
+- The file is mode 0444, so any container user can read it, including a distroless `nonroot` user. The app cannot change it.
+- The content is part of the plan and the release. Changing a byte is a new release that restarts the app, and `brine rollback` restores the exact earlier bytes. Plans show each file's path and SHA-256, never its content.
+- Files are public configuration. They are kept in the control database and in every plan. Never put a password, token or private key in one: use `[secrets]`. Brine refuses a file that contains a PEM private key.
 
 ### `[runtime]`
 
