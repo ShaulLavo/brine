@@ -37,3 +37,30 @@ func TestHostRecoveryPendingGuidanceNamesTheRetryForTheKind(t *testing.T) {
 		t.Fatalf("unrelated failure guidance %q", guidance)
 	}
 }
+
+func TestWorkerStartGuidanceNamesTheStageAndRetry(t *testing.T) {
+	failure, _ := json.Marshal(ops.FailurePayload{Code: ops.WorkerStartFailed, Stage: ops.StartRunnerStorage})
+	events := []ops.Event{{Kind: "launch", Payload: []byte(`{"outcome":"completed"}`)}, {Kind: "failure", Payload: failure}}
+	flags := operationFlags{target: "vps"}
+	cases := []struct {
+		name string
+		op   ops.Operation
+		want string
+	}{
+		{"deploy", ops.Operation{ID: "op1", Kind: ops.Deploy, App: "web", State: ops.Failed}, "apply the plan again with a new idempotency key"},
+		{"resolution", ops.Operation{ID: "op1", Kind: ops.Resolve, App: "web", RecoveryOf: "source1", State: ops.Failed}, "brine resolve source1 --target vps"},
+		{"reconcile", ops.Operation{ID: "op1", Kind: ops.Reconcile, State: ops.Failed}, "run: brine reconcile --target vps"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			guidance := recoveryGuidance(flags, tc.op, events, true)
+			if !strings.Contains(guidance, "stage runner_storage") || !strings.Contains(guidance, "brine doctor --target vps") || !strings.Contains(guidance, tc.want) {
+				t.Fatalf("guidance %q", guidance)
+			}
+		})
+	}
+	queued := ops.Operation{ID: "op1", Kind: ops.Deploy, App: "web", State: ops.Queued}
+	if guidance := recoveryGuidance(flags, queued, events, true); guidance != "" {
+		t.Fatalf("guidance before failure %q", guidance)
+	}
+}

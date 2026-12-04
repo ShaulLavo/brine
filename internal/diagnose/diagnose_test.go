@@ -27,6 +27,7 @@ func TestRules(t *testing.T) {
 		{"recovery_required", Report{Apps: []App{{Name: "demo", Operations: Known([]RecentOperation{{State: ops.RecoveryRequired}})}}}},
 		{"plan_stale", Report{Apps: []App{{Name: "demo", Operations: Known([]RecentOperation{{State: ops.Failed, FailureCode: "stale_plan"}})}}}},
 		{"host_recovery_pending", Report{Apps: []App{{Name: "demo", Operations: Known([]RecentOperation{{State: ops.Failed, FailureCode: "host_recovery_pending"}})}}}},
+		{"worker_start_failed", Report{Apps: []App{{Name: "demo", Operations: Known([]RecentOperation{{State: ops.Failed, FailureCode: ops.WorkerStartFailed, FailureStage: ops.StartRunnerStorage}})}}}},
 		{"health_failed", Report{Apps: []App{{Name: "demo", Health: Known(false)}}}},
 	}
 	for _, tt := range cases {

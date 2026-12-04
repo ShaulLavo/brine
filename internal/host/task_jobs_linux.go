@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/user"
 	"strconv"
@@ -90,29 +91,71 @@ func restoreTaskHandlerWithCheck(state *store.Store, check func(context.Context,
 type DetachedRunner struct{}
 
 func (DetachedRunner) Run(ctx context.Context, id string) error {
-	dir := "/home/brine/.local/state/brine"
-	state, err := openState(ctx, dir, stateReadOnly)
+	return detachedWorker{dir: "/home/brine/.local/state/brine", openState: openState, openRuntime: Open}.run(ctx, id)
+}
+
+// detachedWorker is one run-op process. systemd starts it before the launcher
+// journals the launch and closes its own store, so its first open can meet the
+// launcher's commit or close-time checkpoint; a mutating open waits on those
+// locks like any writer. The journal handle stays open until the runtime
+// exists, so a refused start is recorded instead of leaving the operation queued.
+type detachedWorker struct {
+	dir         string
+	openState   func(context.Context, string, stateMode) (*gatedStore, error)
+	openRuntime func(context.Context, string) (*Runtime, error)
+}
+
+func (w detachedWorker) run(ctx context.Context, id string) error {
+	state, err := w.openState(ctx, w.dir, stateMutating)
 	if err != nil {
 		return err
 	}
-	operation, readErr := state.GetOperation(ctx, id)
+	operation, err := state.GetOperation(ctx, id)
+	if err != nil {
+		return errors.Join(err, state.Close())
+	}
+	if operation.Kind == ops.RestoreTest {
+		_ = state.Close()
+		return runRestoreTest(ctx, w.dir, id)
+	}
+	runtime, err := w.openRuntime(ctx, "")
+	if err != nil {
+		refused := jobs.Runner{Store: state.Store}.FailStart(ctx, id, startStage(err), err)
+		return errors.Join(refused, state.Close())
+	}
+	defer func() { _ = runtime.Close() }()
 	_ = state.Close()
-	if readErr != nil {
-		return readErr
-	}
-	if operation.Kind != ops.RestoreTest {
-		runtime, err := Open(ctx, "")
-		if err != nil {
-			return err
-		}
-		defer func() { _ = runtime.Close() }()
-		return runtime.Runner.Run(ctx, id)
-	}
-	_, state, err = openMetadataJobs(ctx, dir, false)
+	return runtime.Runner.Run(ctx, id)
+}
+
+func runRestoreTest(ctx context.Context, dir, id string) error {
+	_, state, err := openMetadataJobs(ctx, dir, false)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = state.Close() }()
 	runner := jobs.Runner{Store: state.Store, TaskHandlers: map[ops.Kind]jobs.TaskHandler{ops.RestoreTest: restoreTaskHandler(state.Store, dir)}}
 	return runner.Run(ctx, id)
+}
+
+// startFailure tags the worker dependency that refused Open. The stage is a
+// fixed journal value; the cause stays in the error chain and never reaches it.
+type startFailure struct {
+	stage string
+	cause error
+}
+
+func (e *startFailure) Error() string { return "worker start refused at " + e.stage }
+func (e *startFailure) Unwrap() error { return e.cause }
+
+func refuseStart(stage string, cause error) error {
+	return result.New(result.DependencyMissing, &startFailure{stage: stage, cause: cause})
+}
+
+func startStage(err error) string {
+	var failure *startFailure
+	if errors.As(err, &failure) {
+		return failure.stage
+	}
+	return ops.StartRuntime
 }

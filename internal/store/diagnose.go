@@ -15,6 +15,10 @@ import (
 // SQLite may create or update WAL sidecars. Use OpenSnapshotReadOnly when the
 // live filesystem must remain unchanged.
 func OpenReadOnly(ctx context.Context, stateDir string) (*Store, error) {
+	return openReadOnly(ctx, stateDir, readerLockWait)
+}
+
+func openReadOnly(ctx context.Context, stateDir string, lockWait time.Duration) (*Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -36,7 +40,7 @@ func OpenReadOnly(ctx context.Context, stateDir string) (*Store, error) {
 	if err := classifyLiveSchemaWithoutSidecars(ctx, dir); err != nil {
 		return nil, err
 	}
-	db, err := openControlDB(dir, false)
+	db, err := openControlFile(filepath.Join(dir, controlFilename), false, lockWait)
 	if err != nil {
 		return nil, err
 	}
@@ -46,8 +50,11 @@ func OpenReadOnly(ctx context.Context, stateDir string) (*Store, error) {
 	return &Store{db: db, dir: dir, readOnly: true}, nil
 }
 
+// OpenReadWrite verifies the store read-only, then opens the writer. The
+// verification waits on SQLite locks as long as the writer does: a detached
+// worker starts while its launcher may still be checkpointing on close.
 func OpenReadWrite(ctx context.Context, stateDir string) (*Store, error) {
-	read, err := OpenReadOnly(ctx, stateDir)
+	read, err := openReadOnly(ctx, stateDir, writerLockWait)
 	if err != nil {
 		return nil, err
 	}
@@ -130,6 +137,7 @@ func (s *Store) RecentOperations(ctx context.Context, app string, limit int) ([]
 				return nil, &IntegrityError{}
 			}
 			record.FailureCode = p.Code
+			record.FailureStage = p.Stage
 		}
 		records = append(records, record)
 	}

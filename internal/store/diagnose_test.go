@@ -51,6 +51,22 @@ func TestDiagnosticReads(t *testing.T) {
 		t.Fatalf("mode changed %v %v", info, e)
 	}
 }
+func TestRecentOperationsReportWorkerStartStage(t *testing.T) {
+	s := openTest(t)
+	id := operation(t, s)
+	ctx := context.Background()
+	payload, _ := json.Marshal(ops.FailurePayload{Code: ops.WorkerStartFailed, Stage: ops.StartRunnerStorage})
+	if _, e := s.AppendEvent(ctx, id, ops.Event{Kind: "failure", Payload: payload}); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.TransitionOperation(ctx, id, ops.Queued, ops.Failed); e != nil {
+		t.Fatal(e)
+	}
+	records, e := s.RecentOperations(ctx, "hello", 10)
+	if e != nil || len(records) != 1 || records[0].FailureCode != ops.WorkerStartFailed || records[0].FailureStage != ops.StartRunnerStorage {
+		t.Fatalf("%+v %v", records, e)
+	}
+}
 func TestReadOnlyDoesNotInitializeState(t *testing.T) {
 	dir := stateDir(t)
 	if _, e := OpenReadOnly(context.Background(), dir); e == nil {

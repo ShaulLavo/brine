@@ -25,7 +25,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/quadlet"
 	"github.com/ShaulLavo/brine/internal/replication"
-	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/secrets"
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
@@ -39,8 +38,11 @@ func Open(ctx context.Context, authenticated string) (_ *Runtime, err error) {
 		return nil, err
 	}
 	session, err := localexec.NewSession(localexec.ExecRunner{}, runner.uid, runner.home, time.Minute)
-	if err != nil || validateRunnerStorage(ctx, session) != nil {
-		return nil, result.New(result.DependencyMissing, nil)
+	if err != nil {
+		return nil, refuseStart(ops.StartRuntime, err)
+	}
+	if err = validateRunnerStorage(ctx, session); err != nil {
+		return nil, refuseStart(ops.StartRunnerStorage, err)
 	}
 	pullSession, err := session.WithTimeout(podman.PullTimeout)
 	if err != nil {
@@ -49,7 +51,7 @@ func Open(ctx context.Context, authenticated string) (_ *Runtime, err error) {
 	stateDir := runner.stateDir
 	gated, err := openState(ctx, stateDir, stateMutating)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, refuseStart(ops.StartControlStore, err)
 	}
 	state := gated.Store
 	closers := []func() error{gated.Close}
@@ -61,7 +63,7 @@ func Open(ctx context.Context, authenticated string) (_ *Runtime, err error) {
 	loader := DiskPolicy{}
 	_, err = loader.Load(ctx)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, refuseStart(ops.StartPolicy, err)
 	}
 	key, err := readInventoryKey(ctx)
 	if err != nil {

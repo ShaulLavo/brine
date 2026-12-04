@@ -9,11 +9,23 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"time"
 )
 
 const (
 	controlFilename      = "control.db"
 	controlStageFilename = ".control.db.init"
+)
+
+// SQLite file-lock waits. A connection that closes last checkpoints the WAL
+// while holding the database file's exclusive lock, so every opener can meet a
+// short lock. Passive readers (status, diagnose, previews) give up quickly. A
+// mutating open, including the read-only verification that precedes its
+// writer, waits as long as that writer's own statements would.
+const (
+	readerLockWait = 100 * time.Millisecond
+	writerLockWait = 5 * time.Second
 )
 
 var (
@@ -273,7 +285,7 @@ func publishStagedBaseline(ctx context.Context, dir string) (retErr error) {
 }
 
 func stageBaselineSchema(ctx context.Context, stagePath string) error {
-	db, err := openControlFile(stagePath, true)
+	db, err := openControlFile(stagePath, true, writerLockWait)
 	if err != nil {
 		return err
 	}
@@ -434,10 +446,14 @@ func privateRegularFile(path string) error {
 }
 
 func openControlDB(dir string, write bool) (*sql.DB, error) {
-	return openControlFile(filepath.Join(dir, controlFilename), write)
+	wait := readerLockWait
+	if write {
+		wait = writerLockWait
+	}
+	return openControlFile(filepath.Join(dir, controlFilename), write, wait)
 }
 
-func openControlFile(path string, write bool) (*sql.DB, error) {
+func openControlFile(path string, write bool, lockWait time.Duration) (*sql.DB, error) {
 	u := url.URL{Scheme: "file", Path: path}
 	q := u.Query()
 	if write {
@@ -445,12 +461,11 @@ func openControlFile(path string, write bool) (*sql.DB, error) {
 		q.Set("_txlock", "immediate")
 		q.Add("_pragma", "synchronous(FULL)")
 		q.Add("_pragma", "foreign_keys(ON)")
-		q.Add("_pragma", "busy_timeout(5000)")
 	} else {
 		q.Set("mode", "ro")
 		q.Add("_pragma", "query_only(ON)")
-		q.Add("_pragma", "busy_timeout(100)")
 	}
+	q.Add("_pragma", "busy_timeout("+strconv.FormatInt(lockWait.Milliseconds(), 10)+")")
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {

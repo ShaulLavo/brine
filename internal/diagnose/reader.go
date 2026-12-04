@@ -314,7 +314,7 @@ func (r Reader) app(ctx context.Context, s target.Snapshot, name string, udpStat
 			}
 			out := []RecentOperation{}
 			for _, v := range records {
-				out = append(out, RecentOperation{ID: v.Operation.ID, State: v.Operation.State, FailureCode: v.FailureCode, UpdatedAt: v.Operation.UpdatedAt})
+				out = append(out, RecentOperation{ID: v.Operation.ID, State: v.Operation.State, FailureCode: v.FailureCode, FailureStage: v.FailureStage, UpdatedAt: v.Operation.UpdatedAt})
 			}
 			return out, nil
 		})

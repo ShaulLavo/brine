@@ -113,10 +113,11 @@ type Release struct {
 	CaddyGeneration uint64 `json:"caddy_generation"`
 }
 type RecentOperation struct {
-	ID          string    `json:"id"`
-	State       ops.State `json:"state"`
-	FailureCode string    `json:"failure_code,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID           string    `json:"id"`
+	State        ops.State `json:"state"`
+	FailureCode  string    `json:"failure_code,omitempty"`
+	FailureStage string    `json:"failure_stage,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 type App struct {
 	UDP              *apps.UDPStatus         `json:"udp,omitempty"`
@@ -210,7 +211,7 @@ func DecodeReport(raw []byte) (Report, error) {
 				return bad()
 			}
 			for _, op := range *a.Operations.Value {
-				if !ops.ValidState(op.State) || !jobs.ValidID(op.ID) || !validFailureCode(op.FailureCode) {
+				if !ops.ValidState(op.State) || !jobs.ValidID(op.ID) || !validFailure(op.FailureCode, op.FailureStage) {
 					return bad()
 				}
 			}
@@ -264,13 +265,16 @@ func validHost(h Host) bool {
 	return validFact(h.OS) && validFact(h.Arch) && validFact(h.Versions) && validFact(h.FreeDiskBytes) && validFact(h.MinimumFreeDiskBytes) && validFact(h.MemoryAvailableBytes) && validFact(h.Runner) && validFact(h.Linger) && validFact(h.SelectedGeneration) && validFact(h.LiveGeneration)
 }
 
-func validFailureCode(code string) bool {
+func validFailure(code, stage string) bool {
 	if code == "" {
-		return true
+		return stage == ""
 	}
-	payload, _ := json.Marshal(ops.FailurePayload{Code: code})
+	payload, _ := json.Marshal(ops.FailurePayload{Code: code, Stage: stage})
 	if ops.ValidateEvent(ops.Event{Kind: "failure", Payload: payload}) == nil {
 		return true
+	}
+	if stage != "" {
+		return false
 	}
 	payload, _ = json.Marshal(ops.StepPayload{Step: "preflight", Code: code, Outcome: "failed"})
 	return ops.ValidateEvent(ops.Event{Kind: "step", Payload: payload}) == nil

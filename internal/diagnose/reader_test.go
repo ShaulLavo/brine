@@ -603,3 +603,36 @@ func TestInjectedLogReaderReusesReportInventory(t *testing.T) {
 		t.Fatalf("inventory calls=%d report=%+v err=%v", i.calls, report, err)
 	}
 }
+
+// A worker that never started reports its stage; the client accepts exactly
+// the fixed stages and only on that failure code.
+func TestDecodeReportCarriesWorkerStartStage(t *testing.T) {
+	report, e := fixtureReader().Read(context.Background(), Request{App: "demo"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	encode := func(code, stage string) []byte {
+		copy := report
+		copy.Apps = append([]App{}, report.Apps...)
+		copy.Apps[0].Operations = Known([]RecentOperation{{ID: "op1", State: ops.Failed, FailureCode: code, FailureStage: stage, UpdatedAt: time.Unix(0, 0).UTC()}})
+		copy.Findings = Findings(copy)
+		raw, _ := json.Marshal(copy)
+		return raw
+	}
+	decoded, e := DecodeReport(encode(ops.WorkerStartFailed, ops.StartControlStore))
+	if e != nil {
+		t.Fatal(e)
+	}
+	found := false
+	for _, finding := range decoded.Findings {
+		found = found || finding.Code == "worker_start_failed" && finding.NextOperations[0] == "brine status --operation op1 --target NAME"
+	}
+	if !found || (*decoded.Apps[0].Operations.Value)[0].FailureStage != ops.StartControlStore {
+		t.Fatalf("worker start failure not reported: %+v", decoded)
+	}
+	for _, bad := range [][2]string{{ops.WorkerStartFailed, ""}, {ops.WorkerStartFailed, "database_locked"}, {"stale_plan", ops.StartPolicy}, {"", ops.StartPolicy}} {
+		if _, e := DecodeReport(encode(bad[0], bad[1])); e == nil {
+			t.Fatalf("accepted failure %q stage %q", bad[0], bad[1])
+		}
+	}
+}

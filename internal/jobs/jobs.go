@@ -195,6 +195,11 @@ func failureEvent(code string) ops.Event {
 	return ops.Event{Kind: "failure", Payload: data}
 }
 
+func startFailureEvent(stage string) ops.Event {
+	data, _ := json.Marshal(ops.FailurePayload{Code: ops.WorkerStartFailed, Stage: stage})
+	return ops.Event{Kind: "failure", Payload: data}
+}
+
 func recoveryBlockerEvent(blocker ops.RecoveryBlockerPayload) ops.Event {
 	data, _ := json.Marshal(blocker)
 	return ops.Event{Kind: "recovery_blocker", Payload: data}
@@ -375,6 +380,29 @@ func (r Runner) failLaunchState(ctx context.Context, id string, from ops.State) 
 		return nil
 	}
 	return r.Store.TransitionOperation(ctx, id, ops.LaunchUnknown, ops.Failed)
+}
+
+// FailStart records a detached worker that could not start its runner, so the
+// operation never stays queued without a reason. It journals a value-free
+// worker_start_failed event naming the refused stage and fails a queued or
+// launch-unknown deploy, resolution or reconcile record. Those kinds already
+// fail on that edge before effects; tasks keep their own completion records and
+// stay for reconcile. Any other state belongs to a runner that did start.
+func (r Runner) FailStart(ctx context.Context, id, stage string, cause error) error {
+	journal, cancel := context.WithTimeout(context.WithoutCancel(ctx), JournalTimeout)
+	defer cancel()
+	op, err := r.Store.GetOperation(journal, id)
+	if err != nil {
+		return errors.Join(cause, err)
+	}
+	if op.Kind != ops.Deploy && op.Kind != ops.Resolve && op.Kind != ops.Reconcile {
+		return cause
+	}
+	if op.State != ops.Queued && op.State != ops.LaunchUnknown {
+		return cause
+	}
+	_, eventErr := r.Store.AppendEvent(journal, id, startFailureEvent(stage))
+	return errors.Join(cause, eventErr, r.failLaunchState(journal, id, op.State))
 }
 
 func (r Runner) fail(ctx context.Context, id, code string, state ops.State, cause error) error {

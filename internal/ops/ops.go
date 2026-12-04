@@ -98,7 +98,34 @@ type StepPayload struct {
 	Outcome string `json:"outcome"`
 }
 type FailurePayload struct {
-	Code string `json:"code"`
+	Code  string `json:"code"`
+	Stage string `json:"stage,omitempty"`
+}
+
+// WorkerStartFailed is the failure code of a detached worker that exited
+// before its runner started. Its Stage names the dependency that refused.
+const WorkerStartFailed = "worker_start_failed"
+
+// Worker start stages are the fixed, value-free stages of a startup failure.
+const (
+	StartControlStore  = "control_store"
+	StartRunnerStorage = "runner_storage"
+	StartPolicy        = "policy"
+	StartRuntime       = "runtime"
+)
+
+var failureCodes = []string{"launch_failed", "launch_unknown", "executor_failed", "executor_incomplete", "recovery_required", "interrupted", "stale_plan", "lock_unavailable", "host_recovery_pending", WorkerStartFailed}
+var startStages = []string{StartControlStore, StartRunnerStorage, StartPolicy, StartRuntime}
+
+// validFailure allows a stage only on a worker start failure, which requires one.
+func validFailure(p FailurePayload) bool {
+	if !slices.Contains(failureCodes, p.Code) {
+		return false
+	}
+	if p.Code == WorkerStartFailed {
+		return slices.Contains(startStages, p.Stage)
+	}
+	return p.Stage == ""
 }
 
 // RecoveryBlockerPayload names one unfinished operation outside an app-scoped
@@ -206,7 +233,7 @@ func ValidateEvent(e Event) error {
 		}
 	case "failure":
 		var p FailurePayload
-		if decode(&p, "code") != nil || !slices.Contains([]string{"launch_failed", "launch_unknown", "executor_failed", "executor_incomplete", "recovery_required", "interrupted", "stale_plan", "lock_unavailable", "host_recovery_pending"}, p.Code) {
+		if decode(&p, "code") != nil && decode(&p, "code", "stage") != nil || !validFailure(p) {
 			return ErrInvalidEvent
 		}
 	case "launch":
@@ -236,6 +263,7 @@ func (*StateConflictError) Unwrap() error { return ErrStateConflict }
 
 // OperationRecord contains a bounded, value-free diagnostic summary.
 type OperationRecord struct {
-	Operation   Operation `json:"operation"`
-	FailureCode string    `json:"failure_code,omitempty"`
+	Operation    Operation `json:"operation"`
+	FailureCode  string    `json:"failure_code,omitempty"`
+	FailureStage string    `json:"failure_stage,omitempty"`
 }

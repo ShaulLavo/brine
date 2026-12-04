@@ -32,6 +32,9 @@ var appRules = []rule{
 	{"host_recovery_pending", "error", "The most recent operation stopped because another app or a host-wide job needs recovery. It changed nothing. Reconcile the host, then follow the operation status for the exact retry.", []string{"brine reconcile --target NAME --dry-run", "brine reconcile --target NAME", "brine status --operation ID --target NAME"}, func(_ Host, a App) bool {
 		return a.Operations.Value != nil && len(*a.Operations.Value) > 0 && (*a.Operations.Value)[0].FailureCode == "host_recovery_pending"
 	}},
+	{"worker_start_failed", "error", "The most recent operation's worker exited before it started, so it changed nothing. failure_stage names the host dependency that refused it: control_store, runner_storage, policy or runtime. Repair that dependency, then retry with a new idempotency key.", []string{"brine status --operation ID --target NAME", "brine doctor --target NAME"}, func(_ Host, a App) bool {
+		return a.Operations.Value != nil && len(*a.Operations.Value) > 0 && (*a.Operations.Value)[0].FailureCode == ops.WorkerStartFailed
+	}},
 	{"operation_failed", "warning", "The most recent app operation failed. Inspect its status and logs before retrying.", []string{"brine status --operation ID --target NAME", "brine logs APP --target NAME"}, func(_ Host, a App) bool { return latest(a, ops.Failed) }},
 	{"recovery_required", "error", "The most recent operation needs recovery. Inspect its recorded state; do not blindly retry.", []string{"brine status --operation ID --target NAME"}, func(_ Host, a App) bool { return latest(a, ops.RecoveryRequired) }},
 	{"plan_stale", "warning", "The most recent operation refused a stale plan. Make a fresh plan before applying.", []string{"brine plan --help"}, func(_ Host, a App) bool {
