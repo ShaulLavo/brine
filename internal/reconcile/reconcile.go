@@ -28,6 +28,7 @@ type Store interface {
 	LoadPlan(context.Context, string) (plan.Plan, policy.Desired, error)
 	AppendEvent(context.Context, string, ops.Event) (uint64, error)
 	TransitionOperation(context.Context, string, ops.State, ops.State) error
+	FailOperation(context.Context, string, ops.State, ops.State, ops.Event) error
 	CompleteTask(context.Context, string, ops.State, ops.TaskOutcome) error
 }
 type RunnerInspector interface {
@@ -271,19 +272,27 @@ func (r Reconciler) settle(ctx context.Context, lock, launch ops.Lock, unfinishe
 				if err := r.completeTaskRecovery(ctx, op, outcome); err != nil {
 					return report, err
 				}
-			} else {
-				payload, _ := json.Marshal(ops.FailurePayload{Code: outcome.Code})
-				if _, err := r.Store.AppendEvent(ctx, op.ID, ops.Event{Kind: "failure", Payload: payload}); err != nil {
-					return report, err
-				}
-				if err := r.Store.TransitionOperation(ctx, op.ID, op.State, outcome.After); err != nil {
-					return report, err
-				}
+			} else if err := r.settleFailure(ctx, op, &outcome); err != nil {
+				return report, err
 			}
 		}
 		report.Outcomes = append(report.Outcomes, outcome)
 	}
 	return report, nil
+}
+
+// settleFailure journals reconcile's failure code and terminal state in one
+// conditional write. A worker or launcher that moved the operation after it
+// was inspected wins: reconcile reports that state and adds no event.
+func (r Reconciler) settleFailure(ctx context.Context, op ops.Operation, outcome *Outcome) error {
+	payload, _ := json.Marshal(ops.FailurePayload{Code: outcome.Code})
+	err := r.Store.FailOperation(ctx, op.ID, op.State, outcome.After, ops.Event{Kind: "failure", Payload: payload})
+	var conflict *ops.StateConflictError
+	if !errors.As(err, &conflict) || conflict.Current == op.State {
+		return err
+	}
+	outcome.After, outcome.Action, outcome.Code = conflict.Current, "unchanged", ""
+	return nil
 }
 
 type sqliteRetireReconcileStore interface {

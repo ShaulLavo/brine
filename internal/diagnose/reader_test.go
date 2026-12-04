@@ -36,12 +36,16 @@ func (f fakeInventory) Collect(context.Context) (target.Snapshot, error) { retur
 type fakeStore struct {
 	names   []string
 	records []ops.OperationRecord
+	host    []ops.OperationRecord
 	release ops.Release
 	err     error
 }
 
 func (f fakeStore) AppNames(context.Context) ([]string, error) { return f.names, f.err }
-func (f fakeStore) RecentOperations(context.Context, string, int) ([]ops.OperationRecord, error) {
+func (f fakeStore) RecentOperations(_ context.Context, app string, _ int) ([]ops.OperationRecord, error) {
+	if app == "" {
+		return f.host, f.err
+	}
 	return f.records, f.err
 }
 func (f fakeStore) CurrentRelease(context.Context, string) (ops.Release, error) {
@@ -602,4 +606,64 @@ func TestInjectedLogReaderReusesReportInventory(t *testing.T) {
 	if err != nil || i.calls != 1 || len(report.Apps) != 1 || report.Apps[0].Logs.Value == nil || len(*report.Apps[0].Logs.Value) != 1 || report.Apps[0].UnitLogs.Value == nil {
 		t.Fatalf("inventory calls=%d report=%+v err=%v", i.calls, report, err)
 	}
+}
+
+// A worker that never started reports its stage; the client accepts exactly
+// the fixed stages and only on that failure code.
+func TestDecodeReportCarriesWorkerStartStage(t *testing.T) {
+	report, e := fixtureReader().Read(context.Background(), Request{App: "demo"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	encode := func(code, stage string) []byte {
+		copy := report
+		copy.Apps = append([]App{}, report.Apps...)
+		copy.Apps[0].Operations = Known([]RecentOperation{{ID: "op1", State: ops.Failed, FailureCode: code, FailureStage: stage, UpdatedAt: time.Unix(0, 0).UTC()}})
+		copy.Findings = Findings(copy)
+		raw, _ := json.Marshal(copy)
+		return raw
+	}
+	decoded, e := DecodeReport(encode(ops.WorkerStartFailed, ops.StartControlStore))
+	if e != nil {
+		t.Fatal(e)
+	}
+	found := false
+	for _, finding := range decoded.Findings {
+		found = found || finding.Code == "worker_start_failed" && finding.NextOperations[0] == "brine status --operation op1 --target NAME"
+	}
+	if !found || (*decoded.Apps[0].Operations.Value)[0].FailureStage != ops.StartControlStore {
+		t.Fatalf("worker start failure not reported: %+v", decoded)
+	}
+	for _, bad := range [][2]string{{ops.WorkerStartFailed, ""}, {ops.WorkerStartFailed, "database_locked"}, {"stale_plan", ops.StartPolicy}, {"", ops.StartPolicy}} {
+		if _, e := DecodeReport(encode(bad[0], bad[1])); e == nil {
+			t.Fatalf("accepted failure %q stage %q", bad[0], bad[1])
+		}
+	}
+}
+
+// A reconcile receipt has no app; its refused worker is a host finding.
+func TestHostWideWorkerStartFailureIsDiagnosed(t *testing.T) {
+	reader := fixtureReader()
+	store := reader.Store.(fakeStore)
+	store.host = []ops.OperationRecord{{Operation: ops.Operation{ID: "rec1", Kind: ops.Reconcile, State: ops.Failed, UpdatedAt: time.Unix(0, 0).UTC()}, FailureCode: ops.WorkerStartFailed, FailureStage: ops.StartPolicy}}
+	reader.Store = store
+	report, e := reader.Read(context.Background(), Request{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, _ := json.Marshal(report)
+	decoded, e := DecodeReport(raw)
+	if e != nil {
+		t.Fatal(e)
+	}
+	host := decoded.Host.Operations.Value
+	if host == nil || len(*host) != 1 || (*host)[0].FailureStage != ops.StartPolicy {
+		t.Fatalf("host operations %+v", decoded.Host.Operations)
+	}
+	for _, finding := range decoded.Findings {
+		if finding.Code == "worker_start_failed" && finding.App == "" && finding.NextOperations[0] == "brine status --operation rec1 --target NAME" {
+			return
+		}
+	}
+	t.Fatalf("no host worker_start_failed finding: %+v", decoded.Findings)
 }

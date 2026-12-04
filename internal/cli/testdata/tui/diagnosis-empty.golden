@@ -8,6 +8,7 @@ Diagnosis for target fixture                                                    
   host.live_generation: unknown (live_generation_unproven)                      │
   host.memory_available_bytes: unknown (probe_unavailable)                      │
   host.minimum_free_disk_bytes: unknown (policy_unavailable)                    │
+  host.operations: unknown (store_unavailable)                                  │
   host.os: unknown (inventory_unavailable)                                      │
   host.runner: unknown (inventory_unavailable)                                  │
   host.selected_generation: unknown (inventory_unavailable)                     │
@@ -16,7 +17,6 @@ Diagnosis for target fixture                                                    
                                                                                 │
 Findings                                                                        │
 No failure rule matched. Unknown facts are not evidence of health.              │
-                                                                                │
                                                                                 │
                                                                                 │
                                                                                 │
@@ -33,6 +33,7 @@ No failure rule matched. Unknown facts are not evidence of health.              
 "  host.live_generation: unknown (live_generation_unproven)"
 "  host.memory_available_bytes: unknown (probe_unavailable)"
 "  host.minimum_free_disk_bytes: unknown (policy_unavailable)"
+"  host.operations: unknown (store_unavailable)"
 "  host.os: unknown (inventory_unavailable)"
 "  host.runner: unknown (inventory_unavailable)"
 "  host.selected_generation: unknown (inventory_unavailable)"
@@ -41,7 +42,6 @@ No failure rule matched. Unknown facts are not evidence of health.              
 ""
 "Findings"
 "No failure rule matched. Unknown facts are not evidence of health."
-""
 ""
 ""
 ""
@@ -62,8 +62,8 @@ Diagnosis for target fixture                      │
 (probe_unavailable)                               │
   host.minimum_free_disk_bytes: unknown           │
 (policy_unavailable)                              │
+  host.operations: unknown (store_unavailable)    │
   host.os: unknown (inventory_unavailable)        │
-  host.runner: unknown (inventory_unavailable)    │
 ↑↓ scroll  x exit  esc back  r read               │
 == 50x16 color ==
 "\x1b[1;94mbrine · fixture › host › diagnosis\x1b[m"
@@ -79,8 +79,8 @@ Diagnosis for target fixture                      │
 "(probe_unavailable)"
 "  host.minimum_free_disk_bytes: unknown"
 "(policy_unavailable)"
+"  host.operations: unknown (store_unavailable)"
 "  host.os: unknown (inventory_unavailable)"
-"  host.runner: unknown (inventory_unavailable)"
 "\x1b[90m↑↓ scroll  x exit  esc back  r read\x1b[m"
 == 30x8 no color ==
 brine · fixture › host › diagn│

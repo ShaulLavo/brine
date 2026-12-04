@@ -88,6 +88,8 @@ type Host struct {
 	Linger               Fact[bool]      `json:"linger"`
 	SelectedGeneration   Fact[uint64]    `json:"selected_generation"`
 	LiveGeneration       Fact[uint64]    `json:"live_generation"`
+	// Operations are recent host-wide operations, which have no app.
+	Operations Fact[[]RecentOperation] `json:"operations"`
 }
 type Versions struct {
 	Systemd    Fact[string] `json:"systemd"`
@@ -113,10 +115,11 @@ type Release struct {
 	CaddyGeneration uint64 `json:"caddy_generation"`
 }
 type RecentOperation struct {
-	ID          string    `json:"id"`
-	State       ops.State `json:"state"`
-	FailureCode string    `json:"failure_code,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID           string    `json:"id"`
+	State        ops.State `json:"state"`
+	FailureCode  string    `json:"failure_code,omitempty"`
+	FailureStage string    `json:"failure_stage,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 type App struct {
 	UDP              *apps.UDPStatus         `json:"udp,omitempty"`
@@ -205,15 +208,8 @@ func DecodeReport(raw []byte) (Report, error) {
 				}
 			}
 		}
-		if a.Operations.Value != nil {
-			if *a.Operations.Value == nil || len(*a.Operations.Value) > MaxOperations {
-				return bad()
-			}
-			for _, op := range *a.Operations.Value {
-				if !ops.ValidState(op.State) || !jobs.ValidID(op.ID) || !validFailureCode(op.FailureCode) {
-					return bad()
-				}
-			}
+		if !validOperations(a.Operations) {
+			return bad()
 		}
 		for _, fact := range []*Fact[[]logs.Line]{&r.Apps[i].Logs, &r.Apps[i].UnitLogs} {
 			if fact.Value == nil {
@@ -261,16 +257,34 @@ func validHost(h Host) bool {
 			return false
 		}
 	}
-	return validFact(h.OS) && validFact(h.Arch) && validFact(h.Versions) && validFact(h.FreeDiskBytes) && validFact(h.MinimumFreeDiskBytes) && validFact(h.MemoryAvailableBytes) && validFact(h.Runner) && validFact(h.Linger) && validFact(h.SelectedGeneration) && validFact(h.LiveGeneration)
+	return validFact(h.OS) && validFact(h.Arch) && validFact(h.Versions) && validFact(h.FreeDiskBytes) && validFact(h.MinimumFreeDiskBytes) && validFact(h.MemoryAvailableBytes) && validFact(h.Runner) && validFact(h.Linger) && validFact(h.SelectedGeneration) && validFact(h.LiveGeneration) && validFact(h.Operations) && validOperations(h.Operations)
 }
 
-func validFailureCode(code string) bool {
-	if code == "" {
+func validOperations(f Fact[[]RecentOperation]) bool {
+	if f.Value == nil {
 		return true
 	}
-	payload, _ := json.Marshal(ops.FailurePayload{Code: code})
+	if *f.Value == nil || len(*f.Value) > MaxOperations {
+		return false
+	}
+	for _, op := range *f.Value {
+		if !ops.ValidState(op.State) || !jobs.ValidID(op.ID) || !validFailure(op.FailureCode, op.FailureStage) {
+			return false
+		}
+	}
+	return true
+}
+
+func validFailure(code, stage string) bool {
+	if code == "" {
+		return stage == ""
+	}
+	payload, _ := json.Marshal(ops.FailurePayload{Code: code, Stage: stage})
 	if ops.ValidateEvent(ops.Event{Kind: "failure", Payload: payload}) == nil {
 		return true
+	}
+	if stage != "" {
+		return false
 	}
 	payload, _ = json.Marshal(ops.StepPayload{Step: "preflight", Code: code, Outcome: "failed"})
 	return ops.ValidateEvent(ops.Event{Kind: "step", Payload: payload}) == nil

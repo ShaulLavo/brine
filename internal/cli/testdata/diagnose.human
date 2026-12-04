@@ -5,6 +5,7 @@ Diagnosis for target fixture
   host.live_generation: unknown (live_generation_unproven)
   host.memory_available_bytes: unknown (probe_unavailable)
   host.minimum_free_disk_bytes: 10
+  host.operations: []
   host.os: {"id":"debian","version":"13"}
   host.runner: "brine"
   host.selected_generation: 2

@@ -8,6 +8,7 @@ Diagnosis for target fixture                                                    
   host.live_generation: unknown (live_generation_unproven)                      │
   host.memory_available_bytes: unknown (probe_unavailable)                      │
   host.minimum_free_disk_bytes: 10                                              │
+  host.operations: []                                                           │
   host.os: {"id":"debian","version":"13"}                                       │
   host.runner: "brine"                                                          │
   host.selected_generation: 2                                                   │
@@ -19,7 +20,6 @@ nt","status":"unknown"},"passt":{"reason":"inventory_unknown","status":"unknown"
   app_names: ["demo"]                                                           │
                                                                                 │
 App demo                                                                        │
-  container_running: false                                                      │
 Last report is stale, read 12:04:31. Error: transport_invalid_response. The SSH │
 dispatcher response is invalid.                                                 │
 ↑↓ scroll  x exit  esc back  r read                                             │
@@ -33,6 +33,7 @@ dispatcher response is invalid.                                                 
 "  host.live_generation: unknown (live_generation_unproven)"
 "  host.memory_available_bytes: unknown (probe_unavailable)"
 "  host.minimum_free_disk_bytes: 10"
+"  host.operations: []"
 "  host.os: {\"id\":\"debian\",\"version\":\"13\"}"
 "  host.runner: \"brine\""
 "  host.selected_generation: 2"
@@ -44,7 +45,6 @@ dispatcher response is invalid.                                                 
 "  app_names: [\"demo\"]"
 ""
 "App demo"
-"  container_running: false"
 "\x1b[33mLast report is stale, read 12:04:31. Error: transport_invalid_response. The SSH\x1b[m"
 "\x1b[33mdispatcher response is invalid.\x1b[m"
 "\x1b[90m↑↓ scroll  x exit  esc back  r read\x1b[m"
@@ -60,7 +60,7 @@ Diagnosis for target fixture                      │
   host.memory_available_bytes: unknown            │
 (probe_unavailable)                               │
   host.minimum_free_disk_bytes: 10                │
-  host.os: {"id":"debian","version":"13"}         │
+  host.operations: []                             │
 Last report is stale, read 12:04:31. Error:       │
 transport_invalid_response. The SSH dispatcher    │
 response is invalid.                              │
@@ -77,7 +77,7 @@ response is invalid.                              │
 "  host.memory_available_bytes: unknown"
 "(probe_unavailable)"
 "  host.minimum_free_disk_bytes: 10"
-"  host.os: {\"id\":\"debian\",\"version\":\"13\"}"
+"  host.operations: []"
 "\x1b[33mLast report is stale, read 12:04:31. Error:\x1b[m"
 "\x1b[33mtransport_invalid_response. The SSH dispatcher\x1b[m"
 "\x1b[33mresponse is invalid.\x1b[m"

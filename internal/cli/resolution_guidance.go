@@ -16,6 +16,9 @@ func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, co
 	if op.State == ops.Failed && hostRecoveryPending(events) {
 		return hostRecoveryGuidance(f, op)
 	}
+	if stage := workerStartStage(events); op.State == ops.Failed && stage != "" {
+		return workerStartGuidance(f, op, stage)
+	}
 	if op.State != ops.RecoveryRequired {
 		return ""
 	}
@@ -92,6 +95,31 @@ func hostRecoveryPending(events []ops.Event) bool {
 		var failure ops.FailurePayload
 		return event.Kind == "failure" && json.Unmarshal(event.Payload, &failure) == nil && failure.Code == "host_recovery_pending"
 	})
+}
+
+// workerStartStage returns the refused stage of a worker that never started.
+func workerStartStage(events []ops.Event) string {
+	for _, event := range events {
+		var failure ops.FailurePayload
+		if event.Kind == "failure" && json.Unmarshal(event.Payload, &failure) == nil && failure.Code == ops.WorkerStartFailed {
+			return failure.Stage
+		}
+	}
+	return ""
+}
+
+// workerStartGuidance explains a worker that exited before its runner started.
+// Nothing changed, so the retry is the same request under a new key.
+func workerStartGuidance(f operationFlags, op ops.Operation, stage string) string {
+	refused := "The operation worker could not start (stage " + stage + "), so this operation changed nothing. Check target readiness with: " + f.command("doctor") + " Then "
+	switch op.Kind {
+	case ops.Reconcile:
+		return refused + "run: " + f.command("reconcile")
+	case ops.Resolve:
+		return refused + "retry the resolution with a new idempotency key: " + f.command("resolve", op.RecoveryOf)
+	default:
+		return refused + "apply the plan again with a new idempotency key."
+	}
 }
 
 // hostRecoveryGuidance names the retry for the refused operation's kind. A

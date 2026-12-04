@@ -31,7 +31,10 @@ func (diagnoseInventory) Collect(context.Context) (target.Snapshot, error) {
 type diagnoseStore struct{}
 
 func (diagnoseStore) AppNames(context.Context) ([]string, error) { return []string{"demo"}, nil }
-func (diagnoseStore) RecentOperations(context.Context, string, int) ([]ops.OperationRecord, error) {
+func (diagnoseStore) RecentOperations(_ context.Context, app string, _ int) ([]ops.OperationRecord, error) {
+	if app == "" {
+		return []ops.OperationRecord{}, nil
+	}
 	return []ops.OperationRecord{{Operation: ops.Operation{ID: "op-fixture", State: ops.Failed, UpdatedAt: time.Unix(0, 0).UTC()}, FailureCode: "stale_plan"}}, nil
 }
 func (diagnoseStore) CurrentRelease(context.Context, string) (ops.Release, error) {

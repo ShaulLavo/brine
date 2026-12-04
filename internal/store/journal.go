@@ -221,6 +221,22 @@ func transitionOperationTx(ctx context.Context, tx *sql.Tx, id OpID, expected *S
 	return err
 }
 
+// FailOperation appends a failure event and moves the operation from one state
+// to another in a single transaction. When another writer has already moved the
+// operation, it returns *ops.StateConflictError and writes nothing, so a lost
+// race never leaves a failure event that contradicts the recorded state.
+func (s *Store) FailOperation(ctx context.Context, id OpID, from, to ops.State, failure Event) error {
+	if failure.Kind != "failure" {
+		return ops.ErrInvalidEvent
+	}
+	return s.withWrite(ctx, func(tx *sql.Tx) error {
+		if _, err := appendEvent(ctx, tx, id, failure); err != nil {
+			return err
+		}
+		return transitionOperationTx(ctx, tx, id, &from, to)
+	})
+}
+
 func appendEvent(ctx context.Context, tx *sql.Tx, id OpID, event Event) (uint64, error) {
 	if err := ops.ValidateEvent(event); err != nil {
 		return 0, err

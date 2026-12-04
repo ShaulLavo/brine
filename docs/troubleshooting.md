@@ -42,6 +42,23 @@ Another app, or a host-wide job, has an interrupted operation. A deploy or resol
    - For a deploy, apply the plan again. If apply reports a stale plan, review a fresh plan and apply that.
    - For a resolution, run `brine resolve SOURCE_ID --target NAME` against the original source operation, not the refused one. `brine status --operation OPERATION_ID --target NAME` prints the exact command.
 
+## An operation failed with `worker_start_failed`
+
+**Symptom:** a deploy, resolve or reconcile operation ends `failed` with failure code `worker_start_failed`, and its own events include no step. `launch completed` may appear before or after the failure, or not at all, because the launcher journals it independently. A resolution may also list steps it adopted from its source operation.
+
+The detached worker started but could not open a host dependency, so it changed nothing. The failure's `stage` names that dependency:
+
+- `control_store`: the runner's control database could not be opened as a writer.
+- `runner_storage`: the protected rootless Podman storage profile or `podman info` check failed.
+- `policy`: the operator policy could not be read.
+- `runtime`: another part of the worker's runtime could not be composed.
+
+1. Run `brine doctor --target NAME` and `brine diagnose APP --target NAME` to check the host.
+2. Repair the dependency named by `stage`.
+3. Retry with a new idempotency key. The refused key returns the same failed operation. `brine status --operation OPERATION_ID --target NAME` prints the exact retry. For a reconcile operation, run `brine reconcile --target NAME` again.
+
+`diagnose` reports a refused deploy or resolve under its app, and a refused reconcile as a host finding. A worker that cannot open the control store or read its own operation exits before it can journal anything. That operation stays `queued` or `launch_unknown`, and `brine reconcile` settles it.
+
 ## `plan` succeeded but the plan is a conflict
 
 **Symptom:** exit 0, `kind` is `conflict`, and `conflicts` lists codes such as `runtime_unavailable` or `unknown_facts`.

@@ -110,7 +110,7 @@ func (r Reader) Read(parent context.Context, request Request) (Report, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	report := Report{SchemaVersion: 1, Apps: []App{}, Findings: []Finding{}, AppNames: unknown[[]string]("inventory_unavailable")}
-	h := Host{OS: unknown[target.OS]("inventory_unavailable"), Arch: unknown[string]("inventory_unavailable"), Versions: unknown[Versions]("inventory_unavailable"), FreeDiskBytes: unknown[uint64]("inventory_unavailable"), MinimumFreeDiskBytes: unknown[uint64]("policy_unavailable"), MemoryAvailableBytes: unknown[uint64]("probe_unavailable"), Runner: unknown[string]("inventory_unavailable"), Linger: unknown[bool]("inventory_unavailable"), SelectedGeneration: unknown[uint64]("inventory_unavailable"), LiveGeneration: unknown[uint64]("live_generation_not_exposed")}
+	h := Host{OS: unknown[target.OS]("inventory_unavailable"), Arch: unknown[string]("inventory_unavailable"), Versions: unknown[Versions]("inventory_unavailable"), FreeDiskBytes: unknown[uint64]("inventory_unavailable"), MinimumFreeDiskBytes: unknown[uint64]("policy_unavailable"), MemoryAvailableBytes: unknown[uint64]("probe_unavailable"), Runner: unknown[string]("inventory_unavailable"), Linger: unknown[bool]("inventory_unavailable"), SelectedGeneration: unknown[uint64]("inventory_unavailable"), LiveGeneration: unknown[uint64]("live_generation_not_exposed"), Operations: unknown[[]RecentOperation]("store_unavailable")}
 	snapshot := target.Snapshot{}
 	if r.Inventory != nil {
 		s, err := bounded(ctx, 4*time.Second, r.Inventory.Collect)
@@ -161,6 +161,9 @@ func (r Reader) Read(parent context.Context, request Request) (Report, error) {
 		})
 	}
 	h.LiveGeneration = liveGeneration(snapshot)
+	if r.Store != nil {
+		h.Operations = fact(ctx, recentOperations(r.Store, ""))
+	}
 	report.Host = h
 	// Concrete log readers share this report's measured ownership snapshot.
 	// Recollecting inventory inside a one-second log probe exhausts its budget.
@@ -304,20 +307,7 @@ func (r Reader) app(ctx context.Context, s target.Snapshot, name string, udpStat
 		})
 	}
 	if r.Store != nil {
-		a.Operations = fact(ctx, func(ctx context.Context) ([]RecentOperation, error) {
-			records, e := r.Store.RecentOperations(ctx, name, MaxOperations)
-			if e != nil {
-				return nil, e
-			}
-			if len(records) > MaxOperations {
-				return nil, errors.New("operation size exceeded")
-			}
-			out := []RecentOperation{}
-			for _, v := range records {
-				out = append(out, RecentOperation{ID: v.Operation.ID, State: v.Operation.State, FailureCode: v.FailureCode, UpdatedAt: v.Operation.UpdatedAt})
-			}
-			return out, nil
-		})
+		a.Operations = fact(ctx, recentOperations(r.Store, name))
 		current, e := bounded(ctx, ProbeTimeout, func(ctx context.Context) (ops.Release, error) { return r.Store.CurrentRelease(ctx, name) })
 		a.CurrentRelease = releaseFact(current, e)
 		previous, e := bounded(ctx, ProbeTimeout, func(ctx context.Context) (ops.Release, error) { return r.Store.PreviousRelease(ctx, name) })
@@ -546,4 +536,23 @@ func (d DiskStore) UDPHistory(ctx context.Context, app string) (store.UDPHistory
 	}
 	defer func() { _ = s.Close() }()
 	return s.UDPHistory(ctx, app)
+}
+
+// recentOperations reads an app's recent operations, or the host-wide ones
+// (which have no app) for an empty name.
+func recentOperations(store ControlStore, app string) func(context.Context) ([]RecentOperation, error) {
+	return func(ctx context.Context) ([]RecentOperation, error) {
+		records, e := store.RecentOperations(ctx, app, MaxOperations)
+		if e != nil {
+			return nil, e
+		}
+		if len(records) > MaxOperations {
+			return nil, errors.New("operation size exceeded")
+		}
+		out := []RecentOperation{}
+		for _, v := range records {
+			out = append(out, RecentOperation{ID: v.Operation.ID, State: v.Operation.State, FailureCode: v.FailureCode, FailureStage: v.FailureStage, UpdatedAt: v.Operation.UpdatedAt})
+		}
+		return out, nil
+	}
 }
