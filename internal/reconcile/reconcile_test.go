@@ -41,7 +41,11 @@ func fixture(t testing.TB) (*store.Store, ops.Operation, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	id, err := s.SavePlan(context.Background(), p, desired)
 	if err != nil {
 		t.Fatal(err)

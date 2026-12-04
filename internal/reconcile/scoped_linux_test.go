@@ -84,11 +84,13 @@ func snapshot(t *testing.T, s *store.Store, id string) journalSnapshot {
 func runningUnits(ids ...string) *systemd.Fake {
 	fake := absentRunner()
 	absent := fake.ShowFunc
+	running := map[string]bool{}
+	for _, id := range ids {
+		running["brine-op-"+id+".service"] = true
+	}
 	fake.ShowFunc = func(ctx context.Context, unit systemd.Unit) (systemd.Properties, error) {
-		for _, id := range ids {
-			if unit.String() == "brine-op-"+id+".service" {
-				return systemd.Properties{ActiveState: "active", SubState: "running"}, nil
-			}
+		if running[unit.String()] {
+			return systemd.Properties{ActiveState: "active", SubState: "running"}, nil
 		}
 		return absent(ctx, unit)
 	}

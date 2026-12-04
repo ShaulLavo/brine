@@ -135,11 +135,7 @@ func ValidateOperationEvent(op Operation, e Event) error {
 			return nil
 		}
 		if e.Kind == "recovery_blocker" {
-			var p RecoveryBlockerPayload
-			if json.Unmarshal(e.Payload, &p) != nil || p.OperationID == op.ID || p.App == op.App {
-				return ErrInvalidEvent
-			}
-			return nil
+			return validRecoveryBlocker(op, e)
 		}
 		if op.Kind == Resolve && op.PlanID == "" && e.Kind == "step" {
 			return ErrInvalidEvent
@@ -176,6 +172,16 @@ func ValidateOperationEvent(op Operation, e Event) error {
 		if json.Unmarshal(e.Payload, &p) != nil || !strings.HasPrefix(p.Name, "brine."+op.App+"."+op.SecretRef+".v") {
 			return ErrInvalidEvent
 		}
+	}
+	return nil
+}
+
+// validRecoveryBlocker refuses a blocker that names the refused run itself or
+// an operation of its own app; only other apps' work can block a run.
+func validRecoveryBlocker(op Operation, e Event) error {
+	var p RecoveryBlockerPayload
+	if json.Unmarshal(e.Payload, &p) != nil || p.OperationID == op.ID || p.App == op.App {
+		return ErrInvalidEvent
 	}
 	return nil
 }
