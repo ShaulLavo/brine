@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/ShaulLavo/brine/internal/appfiles"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/target"
 )
@@ -80,6 +81,8 @@ func (c Collector) discoverApps(ctx context.Context, s *target.Snapshot, home st
 			Secrets:           unknown[[]target.Secret](),
 		}
 		if runnerIdentity {
+			files := measureFiles(ctx, home, name)
+			app.Files = &files
 			observed := secretsByOwner[name]
 			if observed == nil {
 				observed = []target.Secret{}
@@ -397,4 +400,24 @@ func indexSecrets(out string) (map[string][]target.Secret, bool) {
 func sameJSON(a, b []byte) bool {
 	var left, right any
 	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && reflect.DeepEqual(left, right)
+}
+
+// measureFiles inspects the app's delivered file store with the same bounded
+// read publication uses. Entries are observed one by one; only an unreadable
+// store directory leaves the whole observation unknown. A missing directory is
+// a known empty store.
+func measureFiles(ctx context.Context, home, app string) target.Observation[[]target.File] {
+	entries, err := appfiles.Store{Home: home}.Inspect(ctx, app)
+	if err != nil {
+		return unknown[[]target.File]()
+	}
+	return target.Known(observedFiles(entries))
+}
+
+func observedFiles(entries []appfiles.Entry) []target.File {
+	files := make([]target.File, 0, len(entries))
+	for _, e := range entries {
+		files = append(files, target.File{Name: e.Name, Hash: e.Digest, Sealed: e.Sealed, Unreadable: e.Unreadable})
+	}
+	return files
 }

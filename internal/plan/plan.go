@@ -554,6 +554,9 @@ func Build(in Input) (Plan, error) {
 		p.Diff = configurationDiff(in.Desired, in.Image, p.HostPort, p.Secrets, release)
 		quadletDesired := in.Desired
 		quadletDesired.Environment = []policy.Environment{}
+		if len(in.Desired.Files) > 0 {
+			quadletDesired.Files = policy.WithoutContent(in.Desired.Files)
+		}
 		environmentKeys := make([]string, 0, len(in.Desired.Environment))
 		for _, e := range in.Desired.Environment {
 			environmentKeys = append(environmentKeys, e.Name)

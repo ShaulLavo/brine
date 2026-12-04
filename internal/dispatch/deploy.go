@@ -108,10 +108,21 @@ func decodeDeploymentOperation(raw json.RawMessage) (DeploymentOperation, error)
 type DeploymentCheckpointArgs struct {
 	Spec            string                `json:"spec"`
 	SchemaArtifacts []data.SchemaArtifact `json:"schema_artifacts"`
+	Files           []spec.DeliveredFile  `json:"files"`
 	PlanID          string                `json:"plan_id"`
 	Step            string                `json:"step"`
 	Database        string                `json:"database"`
 }
+
+// MarshalJSON encodes files as an array, [] when none: the host refuses null.
+func (a DeploymentCheckpointArgs) MarshalJSON() ([]byte, error) {
+	type wire DeploymentCheckpointArgs
+	if a.Files == nil {
+		a.Files = []spec.DeliveredFile{}
+	}
+	return json.Marshal(wire(a))
+}
+
 type deploymentCheckpointArgs struct {
 	Request DeploymentCheckpointArgs
 	App     spec.App
@@ -134,7 +145,7 @@ func decodeDeploymentCheckpointArgs(raw json.RawMessage) (any, error) {
 	if err != nil || !jobs.ValidPlanID(q.PlanID) || (q.Step != "preparation" && q.Step != "release" && q.Step != "credentials" && q.Step != "initialization") || ((q.Step == "credentials" || q.Step == "initialization") && !ValidApp(q.Database)) || ((q.Step == "preparation" || q.Step == "release") && q.Database != "") {
 		return nil, strictjson.ErrObject
 	}
-	planFields := map[string]json.RawMessage{"spec": f["spec"], "schema_artifacts": f["schema_artifacts"]}
+	planFields := map[string]json.RawMessage{"spec": f["spec"], "schema_artifacts": f["schema_artifacts"], "files": f["files"]}
 	planRaw, err := json.Marshal(planFields)
 	if err != nil {
 		return nil, err

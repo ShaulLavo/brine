@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -276,5 +277,14 @@ func TestDataFactsFreshCollectionCreatesNoReservationOrData(t *testing.T) {
 	entries, err := os.ReadDir(string(desired.Databases[0].PersistentRoot))
 	if err != nil || len(entries) != 0 {
 		t.Fatal("inventory created data", entries, err)
+	}
+}
+
+func TestPersistentExcludedRootsReserveDeliveredFiles(t *testing.T) {
+	excluded := PersistentExcludedRoots("/home/brine", "/home/brine/.local/state/brine")
+	for _, root := range []string{"/home/brine/.local/share/brine/files", "/home/brine/.local/share/brine/files/relay", "/home/brine/.local/share/brine"} {
+		if !slices.ContainsFunc(excluded, func(e string) bool { return data.OverlappingPaths(root, e) }) {
+			t.Fatalf("persistent root %s may overlap the delivered file store", root)
+		}
 	}
 }

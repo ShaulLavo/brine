@@ -373,3 +373,13 @@ run SpacetimeDB separately own its volumes, backup and recovery tooling.
 Brine manages the enrolled host's Caddy origin configuration. The operator
 uses the CDN and DNS provider's tooling for edge configuration and traffic
 changes.
+
+## D15. Apps receive small public files read-only through the plan
+
+An app may declare `[[files]]`: small, non-secret files Brine mounts read-only into the
+container at absolute paths. The client reads them next to `brine.toml`; their bytes are
+desired-state hash material, so a plan and its release bind exact content and rollback restores
+it. The host keeps a per-app, content-addressed cache of the control database's bytes and mounts
+entries read-only. Files never hold secrets: a PEM private key is refused, and key material for
+the planned TLS delivery (P08-11) uses a secret-backed source on the same declaration instead.
+This is not a host path mount, and apps still get no writable or arbitrary mounts.

@@ -1,7 +1,9 @@
 package dispatch
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"slices"
 
@@ -15,7 +17,18 @@ import (
 type PlanArgs struct {
 	Spec            string                `json:"spec"`
 	SchemaArtifacts []data.SchemaArtifact `json:"schema_artifacts"`
+	Files           []spec.DeliveredFile  `json:"files"`
 }
+
+// MarshalJSON encodes files as an array, [] when none: the host refuses null.
+func (a PlanArgs) MarshalJSON() ([]byte, error) {
+	type wire PlanArgs
+	if a.Files == nil {
+		a.Files = []spec.DeliveredFile{}
+	}
+	return json.Marshal(wire(a))
+}
+
 type Planned struct {
 	PlanID          string                  `json:"plan_id"`
 	Kind            plan.Kind               `json:"kind"`
@@ -48,8 +61,57 @@ func decodePlan(raw json.RawMessage) (any, error) {
 	if err := app.ResolveSchemas(artifacts); err != nil {
 		return nil, err
 	}
+	files, err := decodeDeliveredFiles(f["files"])
+	if err != nil {
+		return nil, err
+	}
+	if err := app.ResolveFiles(files); err != nil {
+		return nil, err
+	}
 	return app, nil
 }
+
+// decodeDeliveredFiles accepts exactly a JSON array of {"path", "content"}
+// objects whose content is the canonical padded standard base64 string. Null,
+// numeric byte arrays, line breaks and other shapes Go's decoder would accept
+// are refused.
+func decodeDeliveredFiles(raw json.RawMessage) ([]spec.DeliveredFile, error) {
+	var items []json.RawMessage
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) || json.Unmarshal(raw, &items) != nil || len(items) > spec.MaxFiles {
+		return nil, strictjson.ErrObject
+	}
+	files := make([]spec.DeliveredFile, 0, len(items))
+	for _, item := range items {
+		file, err := decodeDeliveredFile(item)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, file)
+	}
+	return files, nil
+}
+
+func decodeDeliveredFile(item json.RawMessage) (spec.DeliveredFile, error) {
+	fields, err := strictjson.Object(item, "path", "content")
+	if err != nil {
+		return spec.DeliveredFile{}, err
+	}
+	path, err := strictjson.Value[string](fields["path"])
+	if err != nil {
+		return spec.DeliveredFile{}, err
+	}
+	encoded, err := strictjson.Value[string](fields["content"])
+	if err != nil {
+		return spec.DeliveredFile{}, err
+	}
+	// Decoding skips CR and LF, so require the canonical encoding exactly.
+	content, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(content) > spec.MaxFileBytes || base64.StdEncoding.EncodeToString(content) != encoded {
+		return spec.DeliveredFile{}, strictjson.ErrObject
+	}
+	return spec.DeliveredFile{Path: path, Content: content}, nil
+}
+
 func decodePlanned(raw json.RawMessage) (Planned, error) {
 	keys := []string{"plan_id", "kind", "diff", "conflicts", "schema_artifacts"}
 	fields, err := strictjson.Object(raw, keys...)
@@ -114,12 +176,12 @@ func NewPlanArgs(raw string, app spec.App) (PlanArgs, error) {
 	if len(raw) > RequestLimit/2 {
 		return PlanArgs{}, strictjson.ErrObject
 	}
-	return PlanArgs{Spec: raw, SchemaArtifacts: slices.Clone(app.SchemaArtifacts)}, nil
+	return PlanArgs{Spec: raw, SchemaArtifacts: slices.Clone(app.SchemaArtifacts), Files: app.DeliveredFiles()}, nil
 }
 
 func planFields(raw json.RawMessage, extra ...string) (map[string]json.RawMessage, error) {
 	if len(raw) > RequestLimit {
 		return nil, strictjson.ErrObject
 	}
-	return strictjson.Object(raw, append([]string{"spec", "schema_artifacts"}, extra...)...)
+	return strictjson.Object(raw, append([]string{"spec", "schema_artifacts", "files"}, extra...)...)
 }
