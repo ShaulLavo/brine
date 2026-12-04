@@ -384,7 +384,7 @@ Human output identifies the local scope and shows each tool's requirement and ve
 | `logs_invalid_container` | 1 | false | The container log response is malformed. |
 | `persistent_archive_required` | 4 | false | Removal refused. The archive workflow requires supported SQLite bindings. |
 | `removal_preparation_required` | 5 | false | Removal needs a current SQLite preparation for every written database. Run brine restore prepare, or inspect and resolve the existing preparation, then plan removal again. |
-| `host_recovery_pending` | 5 | false | Another app or a host-wide operation needs recovery. Run brine reconcile, then apply again with a new idempotency key. |
+| `host_recovery_pending` | 5 | false | Another app or a host-wide operation needs recovery, so nothing changed. Run brine reconcile. After it succeeds, retry with a new idempotency key: apply the plan, or a fresh plan if it is stale; for a resolution, resolve the original source operation. |
 | `udp_withdrawal_required` | 5 | false | Apply a reviewed release without UDP before preparing or removing this app. |
 | `archive_multi_epoch_unsupported` | 4 | false | SQLite removal does not support multiple replica epochs. |
 | `removal_bounds_required` | 4 | false | SQLite removal requires explicit sqlite_archive_removal policy bounds. |

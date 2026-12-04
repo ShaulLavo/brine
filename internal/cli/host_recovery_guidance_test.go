@@ -8,17 +8,32 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 )
 
-func TestHostRecoveryPendingGuidancePointsToReconcile(t *testing.T) {
+func TestHostRecoveryPendingGuidanceNamesTheRetryForTheKind(t *testing.T) {
 	failure, _ := json.Marshal(ops.FailurePayload{Code: "host_recovery_pending"})
 	blocker, _ := json.Marshal(ops.RecoveryBlockerPayload{OperationID: "op2", App: "maple"})
 	events := []ops.Event{{Kind: "recovery_blocker", Payload: blocker}, {Kind: "failure", Payload: failure}}
-	op := ops.Operation{ID: "op1", Kind: ops.Deploy, App: "web", State: ops.Failed}
-	guidance := recoveryGuidance(operationFlags{target: "vps"}, op, events, true)
-	if !strings.HasSuffix(guidance, "brine reconcile --dry-run --target vps") {
-		t.Fatalf("guidance %q", guidance)
+	flags := operationFlags{target: "vps"}
+	cases := []struct {
+		name   string
+		op     ops.Operation
+		want   string
+		refuse string
+	}{
+		{"deploy", ops.Operation{ID: "op1", Kind: ops.Deploy, App: "web", State: ops.Failed}, "apply the plan again with a new idempotency key", "brine resolve"},
+		{"plan resolution", ops.Operation{ID: "op1", Kind: ops.Resolve, App: "web", RecoveryOf: "source1", State: ops.Failed}, "brine resolve source1 --target vps", "apply"},
+		{"secret resolution", ops.Operation{ID: "op1", Kind: ops.Resolve, App: "web", SecretRef: "token", RecoveryOf: "source2", State: ops.Failed}, "brine resolve source2 --target vps", "apply"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			guidance := recoveryGuidance(flags, tc.op, events, true)
+			if !strings.Contains(guidance, "brine reconcile --dry-run --target vps") || !strings.Contains(guidance, "brine reconcile --target vps") || !strings.Contains(guidance, tc.want) || strings.Contains(guidance, tc.refuse) {
+				t.Fatalf("guidance %q", guidance)
+			}
+		})
 	}
 	other, _ := json.Marshal(ops.FailurePayload{Code: "lock_unavailable"})
-	if guidance := recoveryGuidance(operationFlags{target: "vps"}, op, []ops.Event{{Kind: "failure", Payload: other}}, true); guidance != "" {
+	op := ops.Operation{ID: "op1", Kind: ops.Deploy, App: "web", State: ops.Failed}
+	if guidance := recoveryGuidance(flags, op, []ops.Event{{Kind: "failure", Payload: other}}, true); guidance != "" {
 		t.Fatalf("unrelated failure guidance %q", guidance)
 	}
 }

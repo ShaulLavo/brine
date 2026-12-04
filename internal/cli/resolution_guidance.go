@@ -14,7 +14,7 @@ func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, co
 		return fmt.Sprintf("Operation %s launch outcome is not known; do not relaunch. Inspect launch uncertainty with: %s", op.ID, f.command("reconcile", "--dry-run"))
 	}
 	if op.State == ops.Failed && hostRecoveryPending(events) {
-		return "Another app or a host-wide job needs recovery, so this operation changed nothing. Preview host recovery with: " + f.command("reconcile", "--dry-run")
+		return hostRecoveryGuidance(f, op)
 	}
 	if op.State != ops.RecoveryRequired {
 		return ""
@@ -92,4 +92,14 @@ func hostRecoveryPending(events []ops.Event) bool {
 		var failure ops.FailurePayload
 		return event.Kind == "failure" && json.Unmarshal(event.Payload, &failure) == nil && failure.Code == "host_recovery_pending"
 	})
+}
+
+// hostRecoveryGuidance names the retry for the refused operation's kind. A
+// refused resolution is retried against its original source, never applied.
+func hostRecoveryGuidance(f operationFlags, op ops.Operation) string {
+	refused := "Another app or a host-wide job needs recovery, so this operation changed nothing. Preview host recovery with: " + f.command("reconcile", "--dry-run") + " Then run: " + f.command("reconcile") + " After the reconcile operation succeeds, "
+	if op.Kind == ops.Resolve {
+		return refused + "retry the resolution with a new idempotency key: " + f.command("resolve", op.RecoveryOf)
+	}
+	return refused + "apply the plan again with a new idempotency key, or review a fresh plan if apply reports it stale."
 }

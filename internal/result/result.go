@@ -78,7 +78,7 @@ type description struct {
 
 var descriptions = map[Code]description{
 	RemovalPreparationRequired:     {StateConflict, "Removal needs a current SQLite preparation for every written database. Run brine restore prepare, or inspect and resolve the existing preparation, then plan removal again.", false},
-	HostRecoveryPending:            {StateConflict, "Another app or a host-wide operation needs recovery. Run brine reconcile, then apply again with a new idempotency key.", false},
+	HostRecoveryPending:            {StateConflict, "Another app or a host-wide operation needs recovery, so nothing changed. Run brine reconcile. After it succeeds, retry with a new idempotency key: apply the plan, or a fresh plan if it is stale; for a resolution, resolve the original source operation.", false},
 	UDPReleaseRequired:             {StateConflict, "Apply a reviewed release without UDP before preparing or removing this app.", false},
 	ArchiveMultiEpochUnsupported:   {Policy, "SQLite removal does not support multiple replica epochs.", false},
 	ContinueUnavailable:            {Recovery, "This archive preparation cannot continue. Inspect it and use brine archive sqlite resolve with --abandon when safe.", false},

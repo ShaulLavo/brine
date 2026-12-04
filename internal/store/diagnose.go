@@ -85,6 +85,7 @@ func (s *Store) AppNames(ctx context.Context) ([]string, error) {
 	}
 	return names, rows.Err()
 }
+
 // RecentOperations reports each operation's latest execution failure. A launch
 // observation can be journaled after a short-lived run already settled, so it
 // is reported only when no execution outcome exists.

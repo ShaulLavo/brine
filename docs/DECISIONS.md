@@ -404,8 +404,12 @@ concurrent applies refuse each other.
 No caller relied on an apply recovering another app. `brine reconcile` and
 the detached recovery job still settle every unfinished operation. After a
 refusal, run `brine reconcile --target NAME --dry-run`, then
-`brine reconcile --target NAME`, then apply again with a new idempotency key.
-Reusing the refused key returns the same failed operation.
+`brine reconcile --target NAME`. Once that operation succeeds, retry with a new
+idempotency key: apply the plan again (or a fresh plan if it is stale), or, for
+a refused resolution, resolve the original source operation again. Reusing the
+refused key returns the same failed operation. A refused run never started, so
+it holds no UDP reservation, and its resolution source keeps its own for that
+retry.
 
 Prior art: Kubernetes controllers reconcile only the objects they own and
 leave foreign objects to their owners; systemd `start` of one unit never
