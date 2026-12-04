@@ -52,12 +52,10 @@ func TestWorkerStartGuidanceNamesTheStageAndRetry(t *testing.T) {
 		{"reconcile", ops.Operation{ID: "op1", Kind: ops.Reconcile, State: ops.Failed}, "run: brine reconcile --target vps"},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			guidance := recoveryGuidance(flags, tc.op, events, true)
-			if !strings.Contains(guidance, "stage runner_storage") || !strings.Contains(guidance, "brine doctor --target vps") || !strings.Contains(guidance, tc.want) {
-				t.Fatalf("guidance %q", guidance)
-			}
-		})
+		guidance := recoveryGuidance(flags, tc.op, events, true)
+		if !strings.Contains(guidance, "stage runner_storage") || !strings.Contains(guidance, "brine doctor --target vps") || !strings.Contains(guidance, tc.want) {
+			t.Errorf("%s guidance %q", tc.name, guidance)
+		}
 	}
 	queued := ops.Operation{ID: "op1", Kind: ops.Deploy, App: "web", State: ops.Queued}
 	if guidance := recoveryGuidance(flags, queued, events, true); guidance != "" {

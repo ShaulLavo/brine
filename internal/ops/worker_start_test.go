@@ -15,6 +15,8 @@ func TestWorkerStartFailureRequiresAFixedStage(t *testing.T) {
 		{`{"code":"worker_start_failed"}`, false},
 		{`{"code":"worker_start_failed","stage":"database is locked"}`, false},
 		{`{"code":"lock_unavailable","stage":"policy"}`, false},
+		{`{"code":"lock_unavailable","stage":""}`, false},
+		{`{"code":"worker_start_failed","stage":""}`, false},
 		{`{"code":"worker_start_failed","stage":"policy","detail":"x"}`, false},
 		{`{"code":"worker_start_failed","stage":7}`, false},
 	}

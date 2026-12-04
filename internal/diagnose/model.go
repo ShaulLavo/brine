@@ -88,6 +88,8 @@ type Host struct {
 	Linger               Fact[bool]      `json:"linger"`
 	SelectedGeneration   Fact[uint64]    `json:"selected_generation"`
 	LiveGeneration       Fact[uint64]    `json:"live_generation"`
+	// Operations are recent host-wide operations, which have no app.
+	Operations Fact[[]RecentOperation] `json:"operations"`
 }
 type Versions struct {
 	Systemd    Fact[string] `json:"systemd"`
@@ -206,15 +208,8 @@ func DecodeReport(raw []byte) (Report, error) {
 				}
 			}
 		}
-		if a.Operations.Value != nil {
-			if *a.Operations.Value == nil || len(*a.Operations.Value) > MaxOperations {
-				return bad()
-			}
-			for _, op := range *a.Operations.Value {
-				if !ops.ValidState(op.State) || !jobs.ValidID(op.ID) || !validFailure(op.FailureCode, op.FailureStage) {
-					return bad()
-				}
-			}
+		if !validOperations(a.Operations) {
+			return bad()
 		}
 		for _, fact := range []*Fact[[]logs.Line]{&r.Apps[i].Logs, &r.Apps[i].UnitLogs} {
 			if fact.Value == nil {
@@ -262,7 +257,22 @@ func validHost(h Host) bool {
 			return false
 		}
 	}
-	return validFact(h.OS) && validFact(h.Arch) && validFact(h.Versions) && validFact(h.FreeDiskBytes) && validFact(h.MinimumFreeDiskBytes) && validFact(h.MemoryAvailableBytes) && validFact(h.Runner) && validFact(h.Linger) && validFact(h.SelectedGeneration) && validFact(h.LiveGeneration)
+	return validFact(h.OS) && validFact(h.Arch) && validFact(h.Versions) && validFact(h.FreeDiskBytes) && validFact(h.MinimumFreeDiskBytes) && validFact(h.MemoryAvailableBytes) && validFact(h.Runner) && validFact(h.Linger) && validFact(h.SelectedGeneration) && validFact(h.LiveGeneration) && validFact(h.Operations) && validOperations(h.Operations)
+}
+
+func validOperations(f Fact[[]RecentOperation]) bool {
+	if f.Value == nil {
+		return true
+	}
+	if *f.Value == nil || len(*f.Value) > MaxOperations {
+		return false
+	}
+	for _, op := range *f.Value {
+		if !ops.ValidState(op.State) || !jobs.ValidID(op.ID) || !validFailure(op.FailureCode, op.FailureStage) {
+			return false
+		}
+	}
+	return true
 }
 
 func validFailure(code, stage string) bool {

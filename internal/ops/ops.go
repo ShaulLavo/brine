@@ -117,15 +117,16 @@ const (
 var failureCodes = []string{"launch_failed", "launch_unknown", "executor_failed", "executor_incomplete", "recovery_required", "interrupted", "stale_plan", "lock_unavailable", "host_recovery_pending", WorkerStartFailed}
 var startStages = []string{StartControlStore, StartRunnerStorage, StartPolicy, StartRuntime}
 
-// validFailure allows a stage only on a worker start failure, which requires one.
-func validFailure(p FailurePayload) bool {
+// validFailure allows a stage field only on a worker start failure, which
+// requires one; staged reports whether the payload carried the field at all.
+func validFailure(p FailurePayload, staged bool) bool {
 	if !slices.Contains(failureCodes, p.Code) {
 		return false
 	}
 	if p.Code == WorkerStartFailed {
-		return slices.Contains(startStages, p.Stage)
+		return staged && slices.Contains(startStages, p.Stage)
 	}
-	return p.Stage == ""
+	return !staged
 }
 
 // RecoveryBlockerPayload names one unfinished operation outside an app-scoped
@@ -233,7 +234,8 @@ func ValidateEvent(e Event) error {
 		}
 	case "failure":
 		var p FailurePayload
-		if decode(&p, "code") != nil && decode(&p, "code", "stage") != nil || !validFailure(p) {
+		staged := decode(&p, "code") != nil
+		if staged && decode(&p, "code", "stage") != nil || !validFailure(p, staged) {
 			return ErrInvalidEvent
 		}
 	case "launch":

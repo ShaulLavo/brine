@@ -16,6 +16,7 @@ var hostRules = []rule{
 	{"disk_below_minimum", "error", "Free disk is below the operator policy minimum. Free space before deploying.", []string{"brine diagnose --target NAME"}, func(h Host, _ App) bool {
 		return h.FreeDiskBytes.Value != nil && h.MinimumFreeDiskBytes.Value != nil && *h.FreeDiskBytes.Value < *h.MinimumFreeDiskBytes.Value
 	}},
+	{"worker_start_failed", "error", "The most recent host-wide operation's worker exited before it started, so it changed nothing. failure_stage names the host dependency that refused it: control_store, runner_storage, policy or runtime. Repair that dependency, then run reconcile again.", []string{"brine status --operation ID --target NAME", "brine doctor --target NAME", "brine reconcile --target NAME"}, func(_ Host, a App) bool { return latestFailure(a, ops.WorkerStartFailed) }},
 	{"runner_linger_disabled", "error", "The runner's user services cannot survive logout because linger is disabled.", []string{"brine doctor", "brine enroll --help"}, func(h Host, _ App) bool { return h.Linger.Value != nil && !*h.Linger.Value }},
 }
 var appRules = []rule{
@@ -33,7 +34,7 @@ var appRules = []rule{
 		return a.Operations.Value != nil && len(*a.Operations.Value) > 0 && (*a.Operations.Value)[0].FailureCode == "host_recovery_pending"
 	}},
 	{"worker_start_failed", "error", "The most recent operation's worker exited before it started, so it changed nothing. failure_stage names the host dependency that refused it: control_store, runner_storage, policy or runtime. Repair that dependency, then retry with a new idempotency key.", []string{"brine status --operation ID --target NAME", "brine doctor --target NAME"}, func(_ Host, a App) bool {
-		return a.Operations.Value != nil && len(*a.Operations.Value) > 0 && (*a.Operations.Value)[0].FailureCode == ops.WorkerStartFailed
+		return latestFailure(a, ops.WorkerStartFailed)
 	}},
 	{"operation_failed", "warning", "The most recent app operation failed. Inspect its status and logs before retrying.", []string{"brine status --operation ID --target NAME", "brine logs APP --target NAME"}, func(_ Host, a App) bool { return latest(a, ops.Failed) }},
 	{"recovery_required", "error", "The most recent operation needs recovery. Inspect its recorded state; do not blindly retry.", []string{"brine status --operation ID --target NAME"}, func(_ Host, a App) bool { return latest(a, ops.RecoveryRequired) }},
@@ -42,6 +43,9 @@ var appRules = []rule{
 	}},
 }
 
+func latestFailure(a App, code string) bool {
+	return a.Operations.Value != nil && len(*a.Operations.Value) > 0 && (*a.Operations.Value)[0].FailureCode == code
+}
 func latest(a App, s ops.State) bool {
 	return a.Operations.Value != nil && len(*a.Operations.Value) > 0 && (*a.Operations.Value)[0].State == s
 }
@@ -61,8 +65,9 @@ func Findings(r Report) []Finding {
 			out = append(out, Finding{Code: rule.code, Severity: rule.severity, App: a.Name, Message: rule.message, NextOperations: next})
 		}
 	}
+	// Host rules see host-wide operations, which have no app.
 	for _, rule := range hostRules {
-		add(rule, App{})
+		add(rule, App{Operations: r.Host.Operations})
 	}
 	for _, a := range r.Apps {
 		for _, rule := range appRules {

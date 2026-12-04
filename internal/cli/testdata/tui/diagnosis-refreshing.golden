@@ -8,6 +8,7 @@ Diagnosis for target fixture                                                    
   host.live_generation: unknown (live_generation_unproven)                      │
   host.memory_available_bytes: unknown (probe_unavailable)                      │
   host.minimum_free_disk_bytes: 10                                              │
+  host.operations: []                                                           │
   host.os: {"id":"debian","version":"13"}                                       │
   host.runner: "brine"                                                          │
   host.selected_generation: 2                                                   │
@@ -20,7 +21,6 @@ nt","status":"unknown"},"passt":{"reason":"inventory_unknown","status":"unknown"
                                                                                 │
 App demo                                                                        │
   container_running: false                                                      │
-  current_release: absent (no_committed_release)                                │
 Last report is stale, read 12:04:31. Reading diagnosis…                         │
 ↑↓ scroll  x exit  esc back  r read                                             │
 == 80x24 color ==
@@ -33,6 +33,7 @@ Last report is stale, read 12:04:31. Reading diagnosis…                       
 "  host.live_generation: unknown (live_generation_unproven)"
 "  host.memory_available_bytes: unknown (probe_unavailable)"
 "  host.minimum_free_disk_bytes: 10"
+"  host.operations: []"
 "  host.os: {\"id\":\"debian\",\"version\":\"13\"}"
 "  host.runner: \"brine\""
 "  host.selected_generation: 2"
@@ -45,7 +46,6 @@ Last report is stale, read 12:04:31. Reading diagnosis…                       
 ""
 "App demo"
 "  container_running: false"
-"  current_release: absent (no_committed_release)"
 "\x1b[33mLast report is stale, read 12:04:31. Reading diagnosis…\x1b[m"
 "\x1b[90m↑↓ scroll  x exit  esc back  r read\x1b[m"
 == 50x16 no color ==
@@ -60,8 +60,8 @@ Diagnosis for target fixture                      │
   host.memory_available_bytes: unknown            │
 (probe_unavailable)                               │
   host.minimum_free_disk_bytes: 10                │
+  host.operations: []                             │
   host.os: {"id":"debian","version":"13"}         │
-  host.runner: "brine"                            │
 Last report is stale, read 12:04:31. Reading      │
 diagnosis…                                        │
 ↑↓ scroll  x exit  esc back  r read               │
@@ -77,8 +77,8 @@ diagnosis…                                        │
 "  host.memory_available_bytes: unknown"
 "(probe_unavailable)"
 "  host.minimum_free_disk_bytes: 10"
+"  host.operations: []"
 "  host.os: {\"id\":\"debian\",\"version\":\"13\"}"
-"  host.runner: \"brine\""
 "\x1b[33mLast report is stale, read 12:04:31. Reading\x1b[m"
 "\x1b[33mdiagnosis…\x1b[m"
 "\x1b[90m↑↓ scroll  x exit  esc back  r read\x1b[m"

@@ -8,6 +8,7 @@ Diagnosis for target fixture                                                    
   host.live_generation: unknown (live_generation_unproven)                      │
   host.memory_available_bytes: unknown (probe_unavailable)                      │
   host.minimum_free_disk_bytes: 10                                              │
+  host.operations: []                                                           │
   host.os: {"id":"debian","version":"13"}                                       │
   host.runner: "brine"                                                          │
   host.selected_generation: 2                                                   │
@@ -21,7 +22,6 @@ nt","status":"unknown"},"passt":{"reason":"inventory_unknown","status":"unknown"
 App demo                                                                        │
   container_running: false                                                      │
   current_release: absent (no_committed_release)                                │
-  drift: unknown (release_unknown)                                              │
 ↑↓ scroll  x exit  esc back  r read                                             │
 == 80x24 color ==
 "\x1b[1;94mbrine · fixture › demo › diagnosis\x1b[m                    \x1b[90m7 findings · read 12:04:31\x1b[m"
@@ -33,6 +33,7 @@ App demo                                                                        
 "  host.live_generation: unknown (live_generation_unproven)"
 "  host.memory_available_bytes: unknown (probe_unavailable)"
 "  host.minimum_free_disk_bytes: 10"
+"  host.operations: []"
 "  host.os: {\"id\":\"debian\",\"version\":\"13\"}"
 "  host.runner: \"brine\""
 "  host.selected_generation: 2"
@@ -46,7 +47,6 @@ App demo                                                                        
 "App demo"
 "  container_running: false"
 "  current_release: absent (no_committed_release)"
-"  drift: unknown (release_unknown)"
 "\x1b[90m↑↓ scroll  x exit  esc back  r read\x1b[m"
 == 50x16 no color ==
 brine · fixture › demo › diagnosis                │
@@ -60,10 +60,10 @@ Diagnosis for target fixture                      │
   host.memory_available_bytes: unknown            │
 (probe_unavailable)                               │
   host.minimum_free_disk_bytes: 10                │
+  host.operations: []                             │
   host.os: {"id":"debian","version":"13"}         │
   host.runner: "brine"                            │
   host.selected_generation: 2                     │
-  host.versions:                                  │
 ↑↓ scroll  x exit  esc back  r read               │
 == 50x16 color ==
 "\x1b[1;94mbrine · fixture › demo › diagnosis\x1b[m"
@@ -77,10 +77,10 @@ Diagnosis for target fixture                      │
 "  host.memory_available_bytes: unknown"
 "(probe_unavailable)"
 "  host.minimum_free_disk_bytes: 10"
+"  host.operations: []"
 "  host.os: {\"id\":\"debian\",\"version\":\"13\"}"
 "  host.runner: \"brine\""
 "  host.selected_generation: 2"
-"  host.versions:"
 "\x1b[90m↑↓ scroll  x exit  esc back  r read\x1b[m"
 == 30x8 no color ==
 brine · fixture › demo › diagn│

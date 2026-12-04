@@ -133,23 +133,23 @@ func TestDetachedWorkerJournalsARefusedStart(t *testing.T) {
 		{ops.StartRuntime, result.New(result.DependencyMissing, nil)},
 	}
 	for _, tc := range cases {
-		t.Run(tc.stage, func(t *testing.T) {
-			dir, id := queuedReconcile(t)
-			worker := detachedWorker{dir: dir, openState: openUnleasedState, openRuntime: func(context.Context, string) (*Runtime, error) {
-				return nil, tc.err
-			}}
-			err := worker.run(context.Background(), id)
-			if !errors.Is(err, tc.err) || result.ExitCode(err) != 3 {
-				t.Fatalf("worker error %v", err)
-			}
-			op, events := operationRecord(t, dir, id)
-			if op.State != ops.Failed {
-				t.Fatalf("state %s", op.State)
-			}
-			if failures := failurePayloads(events); len(failures) != 1 || failures[0] != (ops.FailurePayload{Code: ops.WorkerStartFailed, Stage: tc.stage}) {
-				t.Fatalf("failures %+v", failures)
-			}
-		})
+		t.Run(tc.stage, func(t *testing.T) { checkRefusedStart(t, tc.stage, tc.err) })
+	}
+}
+
+func checkRefusedStart(t *testing.T, stage string, refusal error) {
+	dir, id := queuedReconcile(t)
+	refuse := func(context.Context, string) (*Runtime, error) { return nil, refusal }
+	err := detachedWorker{dir: dir, openState: openUnleasedState, openRuntime: refuse}.run(context.Background(), id)
+	if !errors.Is(err, refusal) || result.ExitCode(err) != 3 {
+		t.Fatalf("worker error %v", err)
+	}
+	op, events := operationRecord(t, dir, id)
+	if op.State != ops.Failed {
+		t.Fatalf("state %s", op.State)
+	}
+	if failures := failurePayloads(events); len(failures) != 1 || failures[0] != (ops.FailurePayload{Code: ops.WorkerStartFailed, Stage: stage}) {
+		t.Fatalf("failures %+v", failures)
 	}
 }
 

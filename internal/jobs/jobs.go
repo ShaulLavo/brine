@@ -382,16 +382,24 @@ func (r Runner) failLaunchState(ctx context.Context, id string, from ops.State) 
 	return r.Store.TransitionOperation(ctx, id, ops.LaunchUnknown, ops.Failed)
 }
 
+// StartFailureStore settles an operation whose worker never started.
+type StartFailureStore interface {
+	GetOperation(context.Context, string) (ops.Operation, error)
+	FailOperation(context.Context, string, ops.State, ops.State, ops.Event) error
+}
+
 // FailStart records a detached worker that could not start its runner, so the
-// operation never stays queued without a reason. It journals a value-free
-// worker_start_failed event naming the refused stage and fails a queued or
-// launch-unknown deploy, resolution or reconcile record. Those kinds already
-// fail on that edge before effects; tasks keep their own completion records and
-// stay for reconcile. Any other state belongs to a runner that did start.
-func (r Runner) FailStart(ctx context.Context, id, stage string, cause error) error {
+// operation never stays queued without a reason. It fails a queued or
+// launch-unknown deploy, resolution or reconcile record and journals a
+// value-free worker_start_failed event naming the refused stage, both in one
+// conditional write. Those kinds already fail on that edge before effects;
+// tasks keep their own completion records and stay for reconcile. When another
+// writer (the launcher, reconcile or a runner that did start) moved the record
+// first, nothing is written.
+func FailStart(ctx context.Context, store StartFailureStore, id, stage string, cause error) error {
 	journal, cancel := context.WithTimeout(context.WithoutCancel(ctx), JournalTimeout)
 	defer cancel()
-	op, err := r.Store.GetOperation(journal, id)
+	op, err := store.GetOperation(journal, id)
 	if err != nil {
 		return errors.Join(cause, err)
 	}
@@ -401,8 +409,17 @@ func (r Runner) FailStart(ctx context.Context, id, stage string, cause error) er
 	if op.State != ops.Queued && op.State != ops.LaunchUnknown {
 		return cause
 	}
-	_, eventErr := r.Store.AppendEvent(journal, id, startFailureEvent(stage))
-	return errors.Join(cause, eventErr, r.failLaunchState(journal, id, op.State))
+	event := startFailureEvent(stage)
+	err = store.FailOperation(journal, id, op.State, ops.Failed, event)
+	var conflict *ops.StateConflictError
+	if op.State == ops.Queued && errors.As(err, &conflict) && conflict.Current == ops.LaunchUnknown {
+		// Launch reporting may record launch_unknown while the worker refuses.
+		err = store.FailOperation(journal, id, ops.LaunchUnknown, ops.Failed, event)
+	}
+	if err == nil || errors.Is(err, ops.ErrStateConflict) {
+		return cause
+	}
+	return errors.Join(cause, err)
 }
 
 func (r Runner) fail(ctx context.Context, id, code string, state ops.State, cause error) error {

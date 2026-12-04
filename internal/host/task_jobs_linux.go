@@ -120,7 +120,7 @@ func (w detachedWorker) run(ctx context.Context, id string) error {
 	}
 	runtime, err := w.openRuntime(ctx, "")
 	if err != nil {
-		refused := jobs.Runner{Store: state.Store}.FailStart(ctx, id, startStage(err), err)
+		refused := jobs.FailStart(ctx, state.Store, id, startStage(err), err)
 		return errors.Join(refused, state.Close())
 	}
 	defer func() { _ = runtime.Close() }()
