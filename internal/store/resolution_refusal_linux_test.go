@@ -145,3 +145,72 @@ func TestStartedUDPResolutionStillWaitsForFamilyReservations(t *testing.T) {
 		t.Fatalf("started resolution abandoned its family's reservation: %v", err)
 	}
 }
+
+type refusingLauncher struct {
+	runner jobs.Runner
+	err    *error
+}
+
+// Launch runs the short-lived job to completion before the launch probe gives
+// up, so the launcher's uncertain report lands after the refusal.
+func (l refusingLauncher) Launch(ctx context.Context, id systemd.OperationID) error {
+	*l.err = l.runner.Run(ctx, id.String())
+	return &localexec.Error{Kind: localexec.UnknownOutcome}
+}
+
+func TestLateLaunchReportKeepsRefusalAsDiagnosedFailure(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	p, err := plan.Build(fixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePlan(ctx, p, fixture(t).Desired); err != nil {
+		t.Fatal(err)
+	}
+	hostWide, err := s.CreateReconcileOperation(ctx, "late-launch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(ctx, hostWide.ID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	var runErr error
+	runner := jobs.Runner{Store: s, Reconciler: refusalHook{reconciler: reconcile.Reconciler{Store: s, Systemd: absentUnits()}, resolved: &[]string{}}, Executor: noExecution{t}}
+	service := jobs.Service{Store: s, Requester: "late-launch", Launcher: refusingLauncher{runner: runner, err: &runErr}}
+	accepted, err := service.Apply(ctx, p.Hash, "late-launch-key")
+	if err != nil || result.Classify(runErr).Code() != result.HostRecoveryPending {
+		t.Fatalf("apply %+v error %v run %v", accepted, err, runErr)
+	}
+	events, err := s.EventsAfter(ctx, accepted.OperationID, 0, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := events[len(events)-1]; last.Kind != "failure" || string(last.Payload) != `{"code":"launch_unknown"}` {
+		t.Fatalf("launch report was not journaled after the refusal: %+v", events)
+	}
+	records, err := s.RecentOperations(ctx, p.App, 1)
+	if err != nil || len(records) != 1 || records[0].Operation.State != ops.Failed || records[0].FailureCode != "host_recovery_pending" {
+		t.Fatalf("records %+v error %v", records, err)
+	}
+}
+
+func TestLaunchUnknownStaysDiagnosedWithoutAnExecutionOutcome(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	p, err := plan.Build(fixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePlan(ctx, p, fixture(t).Desired); err != nil {
+		t.Fatal(err)
+	}
+	service := jobs.Service{Store: s, Requester: "launch-only", Launcher: refusingLauncher{runner: jobs.Runner{}, err: new(error)}}
+	if _, err := service.Apply(ctx, p.Hash, "launch-only-key"); err != nil {
+		t.Fatal(err)
+	}
+	records, err := s.RecentOperations(ctx, p.App, 1)
+	if err != nil || len(records) != 1 || records[0].Operation.State != ops.LaunchUnknown || records[0].FailureCode != "launch_unknown" {
+		t.Fatalf("records %+v error %v", records, err)
+	}
+}
