@@ -53,8 +53,8 @@ func (r *controlStoreRunner) Execute(ctx context.Context, spec localexec.Command
 	}
 	if len(rest) == 2 && rest[0] == "--undo-proof" {
 		r.undoCalls++
-		var proof store.BootstrapProof
-		if err := json.Unmarshal([]byte(rest[1]), &proof); err != nil {
+		proof, err := store.DecodeBootstrapProof([]byte(rest[1]))
+		if err != nil {
 			return localexec.Result{}, err
 		}
 		return localexec.Result{}, store.RemoveInitializedStore(ctx, r.stateDir, proof)

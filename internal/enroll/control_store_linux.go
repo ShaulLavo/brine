@@ -79,7 +79,7 @@ func (h *host) undoControlStore(ctx context.Context) error {
 		}
 		defer func() { _ = h.releaseUndoAdmission() }()
 	}
-	proof, err := json.Marshal(h.r.ControlStore)
+	proof, err := store.EncodeBootstrapProof(*h.r.ControlStore)
 	if err != nil {
 		return err
 	}

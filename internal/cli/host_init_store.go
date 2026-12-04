@@ -5,7 +5,6 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/store"
-	"github.com/ShaulLavo/brine/internal/strictjson"
 	"github.com/spf13/cobra"
 )
 
@@ -39,12 +38,8 @@ func runHostInitStore(cmd *cobra.Command, deps Dependencies, check, inspect bool
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(proof)
 	case cmd.Flags().Changed("undo-proof"):
-		var proof store.BootstrapProof
-		if len(undo) == 0 || len(undo) > 4096 || strictjson.DecodeExact([]byte(undo), &proof) != nil {
-			return result.New(result.InvalidUsage, nil)
-		}
-		body, err := json.Marshal(proof)
-		if err != nil || string(body) != undo {
+		proof, err := store.DecodeBootstrapProof([]byte(undo))
+		if err != nil {
 			return result.New(result.InvalidUsage, nil)
 		}
 		return deps.HostUndoStore(ctx, proof)
