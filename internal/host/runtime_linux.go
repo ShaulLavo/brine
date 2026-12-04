@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ShaulLavo/brine/internal/appfiles"
 	"github.com/ShaulLavo/brine/internal/apply"
 	"github.com/ShaulLavo/brine/internal/apps"
 	"github.com/ShaulLavo/brine/internal/archive"
@@ -85,7 +86,7 @@ func Open(ctx context.Context, authenticated string) (_ *Runtime, err error) {
 	}
 	closers = append(closers, permits.Close)
 	preparation := DataPreparation{Runner: localexec.ExecRunner{}, State: state, StateRoot: stateDir, Home: runner.home, Permits: permits.Reader, Publisher: replication.ArtifactPublisher{StateRoot: stateDir, UnitRoot: filepath.Join(runner.home, ".config/systemd/user")}, Services: replication.NewServices(session), Units: runtimeSystemd}
-	engine := apply.Executor{UDPReservations: state, UDPChecks: udpProof{store: state, inventory: collector}, PersistentData: preparation, WriterStarts: DataWriterStarts{Store: state}, Compatibility: DataCompatibility{Store: state}, Journal: state, Releases: releases{state}, Plans: state, Podman: podman.NewWithPullSession(session, pullSession), Systemd: runtimeSystemd, Units: units, Health: policyHealth{loader}, Routes: apply.GenerationRoutes{
+	engine := apply.Executor{UDPReservations: state, UDPChecks: udpProof{store: state, inventory: collector}, PersistentData: preparation, WriterStarts: DataWriterStarts{Store: state}, Compatibility: DataCompatibility{Store: state}, Journal: state, Releases: releases{state}, Plans: state, Podman: podman.NewWithPullSession(session, pullSession), Systemd: runtimeSystemd, Units: units, Files: appfiles.Store{Home: runner.home}, Health: policyHealth{loader}, Routes: apply.GenerationRoutes{
 		Manager: manager,
 		Main:    func(ctx context.Context) ([]byte, error) { return trustedRead(ctx, "/etc/caddy/Caddyfile", 1<<20) },
 		Site: func(d policy.Desired, port target.Port) (caddy.Site, error) {
@@ -223,8 +224,17 @@ func inventoryCollector(key []byte, stateDir string) *inventory.Collector {
 func (u lazyUnits) VerifyRemove(ctx context.Context, name, hash string) error {
 	return u.withManager(func(m *quadlet.Manager) error { return m.VerifyRemove(ctx, name, hash) })
 }
+
+// Remove and RemoveArchived delete the app's delivered files once its unit,
+// the only reader of those files, is gone.
 func (u lazyUnits) Remove(ctx context.Context, name, hash string) error {
-	return u.withManager(func(m *quadlet.Manager) error { return m.Remove(ctx, name, hash) })
+	if err := u.withManager(func(m *quadlet.Manager) error { return m.Remove(ctx, name, hash) }); err != nil {
+		return err
+	}
+	return u.removeFiles(ctx, name)
+}
+func (u lazyUnits) removeFiles(ctx context.Context, name string) error {
+	return appfiles.Store{Home: u.home}.Remove(ctx, strings.TrimSuffix(name, ".container"))
 }
 
 func diagnosticMinimumFreeDiskBytes(ctx context.Context) (uint64, error) {
@@ -239,7 +249,10 @@ func (u lazyUnits) VerifyArchiveRemove(ctx context.Context, name, hash string) e
 	return u.withManager(func(m *quadlet.Manager) error { return m.VerifyArchiveRemove(ctx, name, hash) })
 }
 func (u lazyUnits) RemoveArchived(ctx context.Context, name, hash string) error {
-	return u.withManager(func(m *quadlet.Manager) error { return m.RemoveArchived(ctx, name, hash) })
+	if err := u.withManager(func(m *quadlet.Manager) error { return m.RemoveArchived(ctx, name, hash) }); err != nil {
+		return err
+	}
+	return u.removeFiles(ctx, name)
 }
 
 func (u lazyUnits) InspectArchiveRemove(ctx context.Context, name, hash string) (bool, error) {

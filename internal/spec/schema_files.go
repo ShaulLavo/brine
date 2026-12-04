@@ -49,6 +49,9 @@ func ParseFile(ctx context.Context, filename string, raw []byte) (App, error) {
 	if err := app.ResolveSchemas(artifacts); err != nil {
 		return App{}, err
 	}
+	if err := app.readFiles(filename); err != nil {
+		return App{}, err
+	}
 	return app, nil
 }
 

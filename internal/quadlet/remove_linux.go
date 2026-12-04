@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ShaulLavo/brine/internal/appfiles"
 	"github.com/ShaulLavo/brine/internal/plan"
+	"github.com/ShaulLavo/brine/internal/spec"
 )
 
 func (m *Manager) verifyRemove(ctx context.Context, name, hash string) error {
@@ -45,13 +47,25 @@ func verifyRemovalBytes(data []byte, present bool, hash string, archived bool) e
 		return refuseOwnership(Unrecorded)
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		key, _, ok := strings.Cut(strings.TrimSpace(line), "=")
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
 		key = strings.TrimSpace(key)
-		if !archived && ok && (key == "Volume" || key == "Mount" || key == "ReadWritePaths") {
+		if !archived && ok && (key == "Volume" && !deliveredFileVolume(value) || key == "Mount" || key == "ReadWritePaths") {
 			return plan.ErrPersistentData
 		}
 	}
 	return nil
+}
+
+// deliveredFileVolume recognizes a read-only store mount rendered for
+// [[files]]. Those hold no app data, so stateless removal may proceed.
+func deliveredFileVolume(value string) bool {
+	parts := strings.Split(value, ":")
+	if len(parts) != 3 || parts[2] != "ro" || !spec.ValidFilePath(parts[1]) {
+		return false
+	}
+	app := strings.TrimPrefix(parts[0], appfiles.HostRoot+"/")
+	app, _, _ = strings.Cut(app, "/")
+	return appfiles.IsHostPath(app, parts[0])
 }
 
 func (m *Manager) VerifyRemove(ctx context.Context, name, hash string) error {

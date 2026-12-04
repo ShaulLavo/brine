@@ -16,6 +16,7 @@ Start with [the roadmap](../PLAN.md) and [decisions](../../docs/DECISIONS.md), t
 | 08 extensions | [WebTransport](08-webtransport.md) | Optional TLS files/protocol probes, shared UDP 443 and transport previews. Approved, scheduled later: starts with a released Caddy WebTransport session proxy |
 | 09 | [Managed SpacetimeDB](09-spacetimedb.md) | Retired experiment. See D13. |
 | 10 | [Easy app data](10-easy-data.md) | Environment contract, schema files in the app repo, init without sudo, one-command first deploy |
+| 11 | [Delivered app files](11-app-files.md) | Read-only, content-addressed `[[files]]` bound into plans and releases (D15) |
 
 ## Prompt for an implementation agent
 

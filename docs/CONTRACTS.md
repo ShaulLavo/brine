@@ -643,7 +643,28 @@ APP_ENV = "production"
 SESSION_KEY = "hello-session-key"  # Podman secret name, never a value
 ~~~
 
+Delivered `[[files]]` are not host path mounts: their bytes come from the client, are bound into the plan, and are mounted read-only from a Brine-owned store (D15, [Delivered app files](#delivered-app-files)).
+
 Secrets are **references** to Podman secrets owned by the runner user on the target (D5); never render secret values into plan output or git. Target policy controls allowed registries, domains, ports, secret IDs, persistence roots and public exposure. Resource settings are enforced by the adapter rather than blindly passed through.
+
+## Delivered app files
+
+**Governed by D15.** `[[files]]` entries have exactly `path` and `source`; the [configuration reference](reference/configuration.md#files) lists the path and size rules. The client reads `source` beside `brine.toml` through the same confined, symlink-refusing open as schema files. Host dispatch never opens a client path.
+
+Connected plan requests, including `deploy_checkpoint`, carry a required `files` array of exact `{"path","content"}` objects with base64 content, `[]` when none are declared. The host matches delivered paths one-to-one with declared paths, recomputes each SHA-256, and applies the size limits and the PEM private-key refusal (`spec.file_secret`). There is no fallback for a request without `files`.
+
+`policy.Desired.files` holds `{path, sha256, content}` sorted by path and is omitted when empty, so desired bytes of apps without files are unchanged. Content is hash material for `DesiredHash`, `ConfigHash` and the plan hash, and it is retained with each stored plan; releases reference their plan. The plan's Quadlet payload keeps `path` and `sha256` and drops `content`. The typed diff adds `files` entries `{path, from, to}` with digests, omitted when unchanged; presentations show the path and short digest only. Deploy resume identity includes file digests.
+
+The runner store is `/home/brine/.local/share/brine/files/<app>/<sha256 hex>`, directories 0700, entries 0444. Units mount each entry with `Volume=<entry>:<path>:ro`. Publication writes a temporary file, fsyncs it, renames it into place and fsyncs the directory. An existing entry is rehashed on every publication and replaced when wrong; the control database stays authoritative. Stateless removal treats these read-only store mounts as non-data.
+
+Lifecycle:
+
+- `stage_unit` publishes the desired files before staging the unit. No step name changes.
+- After a release commits, the app directory keeps only the new and previous releases' digests, so automatic compensation can restore the previous unit. Pruning is best effort.
+- `start_unit` in start and restart republishes the committed release's files, which repairs store drift.
+- Rollback plans from the target release's stored desired input and republishes its exact bytes.
+- Unit removal, stateless or archived, deletes the app directory afterwards.
+- Inventory reports each runner app's `files` observation, measured entry names and hashes, outside plan hash material. `status` adds `files` to `drift.fields` when a digest the current release references is missing or has different content.
 
 ## Plan and durable state
 

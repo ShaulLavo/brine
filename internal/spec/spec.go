@@ -60,6 +60,7 @@ type App struct {
 	Resources           *Resources
 	Environment         map[string]string
 	Secrets             map[string]SecretReference
+	Files               []File
 }
 
 type Health struct {
@@ -101,6 +102,7 @@ type rawApp struct {
 	Environment         map[string]any         `toml:"environment"`
 	Secrets             map[string]any         `toml:"secrets"`
 	UDP                 *rawUDP                `toml:"udp"`
+	Files               []*rawFile             `toml:"files"`
 }
 type rawUDP struct {
 	ContainerPort any `toml:"container_port"`
@@ -156,7 +158,8 @@ func Parse(data []byte) (App, error) {
 }
 
 var schemaFields = map[string][]string{
-	"$":                      {"schema_version", "name", "image", "container_port", "domains", "health", "resources", "environment", "secrets", "runtime", "databases", "schema_compatibility", "restore_invariants", "udp"},
+	"$":                      {"schema_version", "name", "image", "container_port", "domains", "health", "resources", "environment", "secrets", "runtime", "databases", "schema_compatibility", "restore_invariants", "udp", "files"},
+	"$.files":                {"path", "source"},
 	"$.udp":                  {"container_port", "exposure"},
 	"$.restore_invariants":   {"database", "kind", "table", "column", "count", "minimum", "maximum"},
 	"$.runtime":              {"uid", "gid"},
@@ -383,6 +386,9 @@ func validate(raw rawApp) (App, error) {
 		app.Secrets[key] = SecretReference(value)
 	}
 	if err := validatePersistence(raw, &app); err != nil {
+		return App{}, err
+	}
+	if err := validateFiles(raw.Files, &app); err != nil {
 		return App{}, err
 	}
 	if raw.UDP != nil {

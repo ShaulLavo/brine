@@ -80,6 +80,15 @@ type App struct {
 	QuadletUnits             Observation[[]Unit]         `json:"quadlet_units"`
 	Secrets                  Observation[[]Secret]       `json:"secrets"`
 	UDPPublication           Observation[UDPPublication] `json:"udp_publication"`
+	// Files measures the app's delivered file store: entry names are content
+	// digests and Hash is the measured content hash. Not plan hash material.
+	Files *Observation[[]File] `json:"files,omitempty"`
+}
+
+// File is one measured delivered-file store entry.
+type File struct {
+	Name string `json:"name"`
+	Hash string `json:"hash"`
 }
 
 // UnitsAbsent requires measured absence of all owned units, not an unknown list.
@@ -400,6 +409,28 @@ func (s Snapshot) validateShape() error {
 	})
 }
 
+var fileEntryPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func validFiles(files []File) error {
+	if files == nil {
+		return fmt.Errorf("use [] for known empty files")
+	}
+	seen := map[string]bool{}
+	for _, f := range files {
+		if err := checkPattern(fileEntryPattern, f.Name); err != nil {
+			return err
+		}
+		if err := validHash(f.Hash); err != nil {
+			return err
+		}
+		if seen[f.Name] {
+			return fmt.Errorf("duplicate file entry")
+		}
+		seen[f.Name] = true
+	}
+	return nil
+}
+
 func (a App) validate() error {
 	if err := observe("udp_publication", a.UDPPublication, true, func(p UDPPublication) error { return p.validate() }); err != nil {
 		return err
@@ -411,6 +442,11 @@ func (a App) validate() error {
 	}
 	if a.UnitActive != nil {
 		if err := observe("unit_active", *a.UnitActive, false, nil); err != nil {
+			return err
+		}
+	}
+	if a.Files != nil {
+		if err := observe("files", *a.Files, false, validFiles); err != nil {
 			return err
 		}
 	}

@@ -321,6 +321,9 @@ func CompareDrift(s target.Snapshot, r plan.CurrentRelease) Drift {
 			slices.SortFunc(liveSecrets, func(a, b target.Secret) int { return strings.Compare(a.Name, b.Name) })
 		}
 		check("secrets", a.Secrets.Status == target.KnownStatus, containsSecrets(liveSecrets, secrets))
+		if len(r.Desired.Files) > 0 {
+			check("files", a.Files != nil && a.Files.Status == target.KnownStatus && a.Files.Value != nil, a.Files != nil && filesPresent(a.Files.Value, r.Desired.Files))
+		}
 	}
 	routeMatches := false
 	if s.CaddyConfig.Value != nil {
@@ -380,4 +383,22 @@ func observedPortMatches(s target.Snapshot, r plan.CurrentRelease) bool {
 		}
 	}
 	return false
+}
+
+// filesPresent requires every delivered digest of the release to be stored
+// with matching content. Retained entries of the previous release are allowed.
+func filesPresent(observed *[]target.File, files []policy.File) bool {
+	if observed == nil {
+		return false
+	}
+	measured := map[string]string{}
+	for _, f := range *observed {
+		measured[f.Name] = f.Hash
+	}
+	for _, f := range files {
+		if measured[strings.TrimPrefix(f.SHA256, "sha256:")] != f.SHA256 {
+			return false
+		}
+	}
+	return true
 }

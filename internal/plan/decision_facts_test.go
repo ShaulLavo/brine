@@ -298,7 +298,8 @@ func TestSnapshotFieldsHaveExplicitClassification(t *testing.T) {
 		reflect.TypeFor[target.Runner]():                   {"user", "linger"},
 		reflect.TypeFor[target.CaddyConfigSet]():           {"generation", "files"},
 		reflect.TypeFor[target.CaddyFile]():                {"name", "hash"},
-		reflect.TypeFor[target.App]():                      {"committed_port_reservation", "unit_active", "name", "image", "allocated_host_port", "quadlet_units", "secrets", "udp_publication"},
+		reflect.TypeFor[target.App]():                      {"committed_port_reservation", "unit_active", "name", "image", "allocated_host_port", "quadlet_units", "secrets", "udp_publication", "files"},
+		reflect.TypeFor[target.File]():                     {"name", "hash"},
 		reflect.TypeFor[target.CommittedPortReservation](): {"release_id", "port"},
 		reflect.TypeFor[target.Image]():                    {"digest", "platform"},
 		reflect.TypeFor[target.Platform]():                 {"os", "arch"},
@@ -341,6 +342,19 @@ func TestUnitHealthDoesNotChangePlan(t *testing.T) {
 		(*in.Snapshot.Apps.Value)[0].UnitActive = &active
 		if got := build(t, in); !reflect.DeepEqual(baseline, got) {
 			t.Fatal("volatile unit state changed plan")
+		}
+	}
+}
+
+// Delivered file measurements feed status drift; publication repairs them, so
+// they must not stale a plan.
+func TestDeliveredFileMeasurementDoesNotChangePlan(t *testing.T) {
+	in := installed(t)
+	baseline := build(t, in)
+	for _, files := range []target.Observation[[]target.File]{target.Known([]target.File{}), target.Known([]target.File{{Name: strings.Repeat("a", 64), Hash: "sha256:" + strings.Repeat("b", 64)}}), {Status: target.Unknown}} {
+		(*in.Snapshot.Apps.Value)[0].Files = &files
+		if got := build(t, in); !reflect.DeepEqual(baseline, got) {
+			t.Fatal("file store measurement changed plan")
 		}
 	}
 }

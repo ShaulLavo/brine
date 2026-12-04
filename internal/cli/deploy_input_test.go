@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -121,11 +122,16 @@ func checkDeploymentRequest(t *testing.T, req dispatch.Request, expected dispatc
 
 func deploymentResumePath(t *testing.T, configDir string, request dispatch.PlanArgs) string {
 	t.Helper()
+	files := []string{}
+	for _, f := range request.Files {
+		files = append(files, f.Path+"="+fmt.Sprintf("sha256:%x", sha256.Sum256(f.Content)))
+	}
 	identity, err := json.Marshal(struct {
 		Target    transport.Target
 		Spec      string
 		Artifacts []data.SchemaArtifact
-	}{transport.Target{Name: "fixture"}, request.Spec, request.SchemaArtifacts})
+		Files     []string
+	}{transport.Target{Name: "fixture"}, request.Spec, request.SchemaArtifacts, files})
 	if err != nil {
 		t.Fatal(err)
 	}

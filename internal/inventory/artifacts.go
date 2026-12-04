@@ -2,8 +2,10 @@ package inventory
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/ShaulLavo/brine/internal/appfiles"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/target"
 )
@@ -80,6 +83,8 @@ func (c Collector) discoverApps(ctx context.Context, s *target.Snapshot, home st
 			Secrets:           unknown[[]target.Secret](),
 		}
 		if runnerIdentity {
+			files := c.measureFiles(ctx, home, name)
+			app.Files = &files
 			observed := secretsByOwner[name]
 			if observed == nil {
 				observed = []target.Secret{}
@@ -398,3 +403,31 @@ func sameJSON(a, b []byte) bool {
 	var left, right any
 	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && reflect.DeepEqual(left, right)
 }
+
+// measureFiles hashes the app's delivered file store. Unreadable entries leave
+// the observation unknown; a missing directory is a known empty store.
+func (c Collector) measureFiles(ctx context.Context, home, app string) target.Observation[[]target.File] {
+	directory := filepath.Join(home, appfiles.Directory, app)
+	entries, err := c.FS.ReadDir(ctx, directory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return target.Known([]target.File{})
+	}
+	if err != nil {
+		return unknown[[]target.File]()
+	}
+	files := []target.File{}
+	for _, entry := range entries {
+		if !fileEntryPattern.MatchString(entry.Name()) {
+			continue
+		}
+		content, err := c.FS.ReadFile(ctx, filepath.Join(directory, entry.Name()))
+		if err != nil {
+			return unknown[[]target.File]()
+		}
+		files = append(files, target.File{Name: entry.Name(), Hash: fmt.Sprintf("sha256:%x", sha256.Sum256(content))})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+	return target.Known(files)
+}
+
+var fileEntryPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)

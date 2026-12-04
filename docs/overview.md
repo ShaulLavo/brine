@@ -12,7 +12,7 @@ Image: ghcr.io/team/hello@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Domains: hello.example.com
 Container port: 3000
 Policy: operator-1
-Environment: 1 keys (values hidden), secrets: 0 references
+Environment: 1 keys (values hidden), secrets: 0 references, files: 0
 
 $ ./brine plan examples/offline/brine.toml --offline --snapshot examples/offline/fresh-host.json --policy examples/offline/policy.toml
 OFFLINE PLAN — NOT APPLYABLE

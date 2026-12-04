@@ -42,6 +42,15 @@ type deploymentFailure struct {
 func (e *deploymentFailure) Unwrap() error           { return e.error }
 func (e *deploymentFailure) machineFailureData() any { return e.report }
 
+// fileDigests binds deploy resume to delivered file content, not source names.
+func fileDigests(app spec.App) []string {
+	digests := make([]string, 0, len(app.Files))
+	for _, f := range app.Files {
+		digests = append(digests, f.Path+"="+f.SHA256)
+	}
+	return digests
+}
+
 func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.Command {
 	var flags operationFlags
 	var yes bool
@@ -75,7 +84,8 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 			Target    transport.Target
 			Spec      string
 			Artifacts []data.SchemaArtifact
-		}{target, string(raw), app.SchemaArtifacts})
+			Files     []string
+		}{target, string(raw), app.SchemaArtifacts, fileDigests(app)})
 		if err != nil {
 			return err
 		}
@@ -808,7 +818,7 @@ func deploymentFenced(s dispatch.DeploymentState) bool {
 }
 
 func (f operationFlags) deploymentCheckpoint(ctx context.Context, deps Dependencies, request dispatch.PlanArgs, step deploymentStep) (dispatch.DeploymentCheckpoint, error) {
-	response, err := f.call(ctx, deps, "deploy_checkpoint", dispatch.DeploymentCheckpointArgs{Spec: request.Spec, SchemaArtifacts: request.SchemaArtifacts, PlanID: step.PlanID, Step: step.Name, Database: step.Database})
+	response, err := f.call(ctx, deps, "deploy_checkpoint", dispatch.DeploymentCheckpointArgs{Spec: request.Spec, SchemaArtifacts: request.SchemaArtifacts, Files: request.Files, PlanID: step.PlanID, Step: step.Name, Database: step.Database})
 	if err != nil {
 		return dispatch.DeploymentCheckpoint{}, err
 	}

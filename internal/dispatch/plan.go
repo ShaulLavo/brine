@@ -15,6 +15,7 @@ import (
 type PlanArgs struct {
 	Spec            string                `json:"spec"`
 	SchemaArtifacts []data.SchemaArtifact `json:"schema_artifacts"`
+	Files           []spec.DeliveredFile  `json:"files"`
 }
 type Planned struct {
 	PlanID          string                  `json:"plan_id"`
@@ -48,7 +49,38 @@ func decodePlan(raw json.RawMessage) (any, error) {
 	if err := app.ResolveSchemas(artifacts); err != nil {
 		return nil, err
 	}
+	files, err := decodeDeliveredFiles(f["files"])
+	if err != nil {
+		return nil, err
+	}
+	if err := app.ResolveFiles(files); err != nil {
+		return nil, err
+	}
 	return app, nil
+}
+
+func decodeDeliveredFiles(raw json.RawMessage) ([]spec.DeliveredFile, error) {
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil || len(items) > spec.MaxFiles {
+		return nil, strictjson.ErrObject
+	}
+	files := make([]spec.DeliveredFile, 0, len(items))
+	for _, item := range items {
+		fields, err := strictjson.Object(item, "path", "content")
+		if err != nil {
+			return nil, err
+		}
+		path, err := strictjson.Value[string](fields["path"])
+		if err != nil {
+			return nil, err
+		}
+		content, err := strictjson.Value[[]byte](fields["content"])
+		if err != nil || len(content) > spec.MaxFileBytes {
+			return nil, strictjson.ErrObject
+		}
+		files = append(files, spec.DeliveredFile{Path: path, Content: content})
+	}
+	return files, nil
 }
 func decodePlanned(raw json.RawMessage) (Planned, error) {
 	keys := []string{"plan_id", "kind", "diff", "conflicts", "schema_artifacts"}
@@ -114,12 +146,12 @@ func NewPlanArgs(raw string, app spec.App) (PlanArgs, error) {
 	if len(raw) > RequestLimit/2 {
 		return PlanArgs{}, strictjson.ErrObject
 	}
-	return PlanArgs{Spec: raw, SchemaArtifacts: slices.Clone(app.SchemaArtifacts)}, nil
+	return PlanArgs{Spec: raw, SchemaArtifacts: slices.Clone(app.SchemaArtifacts), Files: app.DeliveredFiles()}, nil
 }
 
 func planFields(raw json.RawMessage, extra ...string) (map[string]json.RawMessage, error) {
 	if len(raw) > RequestLimit {
 		return nil, strictjson.ErrObject
 	}
-	return strictjson.Object(raw, append([]string{"spec", "schema_artifacts"}, extra...)...)
+	return strictjson.Object(raw, append([]string{"spec", "schema_artifacts", "files"}, extra...)...)
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ShaulLavo/brine/internal/appfiles"
 	"github.com/ShaulLavo/brine/internal/logs"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
@@ -122,6 +123,14 @@ func Render(d policy.Desired, p plan.Plan, platformManifestDigest string) (Unit,
 			fmt.Fprintf(&b, "Volume=%s\n", volume)
 		}
 	}
+	for _, f := range d.Files {
+		// validateDesired admits only paths in a character set that needs no escaping.
+		source, err := appfiles.HostPath(string(d.Name), f.SHA256)
+		if err != nil {
+			return Unit{}, fmt.Errorf("quadlet: invalid delivered file")
+		}
+		fmt.Fprintf(&b, "Volume=%s:%s:ro\n", source, f.Path)
+	}
 	fmt.Fprintf(&b, "LogDriver=%s\nLogOpt=max-size=%d\n", logs.ContainerLogDriver, logs.ContainerLogMaxBytes)
 	for _, s := range secrets {
 		fmt.Fprintf(&b, "Secret=%s,type=env,target=%s\n", s.VersionName, s.Environment)
@@ -186,6 +195,9 @@ func validateDesired(d policy.Desired) error {
 		return fmt.Errorf("quadlet: invalid normalized desired input")
 	}
 	app, err := spec.Parse(raw)
+	if err == nil {
+		err = spec.ValidateFiles(d.App().Files, d.Databases)
+	}
 	if err != nil || app.Name != d.Name || app.Image != d.Image || d.PolicyVersion == "" || !hashPattern.MatchString(d.PolicyHash) || !sameUDP(app.UDP, d.UDP) {
 		return fmt.Errorf("quadlet: invalid normalized desired input")
 	}

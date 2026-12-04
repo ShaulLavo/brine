@@ -13,6 +13,24 @@ type Environment struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
+
+// File is a delivered read-only file. Content is literal hash material; plan
+// payloads keep only Path and SHA256. Files never hold secrets.
+type File struct {
+	Path    string `json:"path"`
+	SHA256  string `json:"sha256"`
+	Content []byte `json:"content,omitempty"`
+}
+
+// WithoutContent returns path and digest only, for plans and presentations.
+func WithoutContent(files []File) []File {
+	out := make([]File, 0, len(files))
+	for _, f := range files {
+		out = append(out, File{Path: f.Path, SHA256: f.SHA256})
+	}
+	return out
+}
+
 type Secret struct {
 	Name      string               `json:"name"`
 	Reference spec.SecretReference `json:"reference"`
@@ -51,6 +69,7 @@ type Desired struct {
 	Resources            Resources                        `json:"resources"`
 	Environment          []Environment                    `json:"environment"`
 	Secrets              []Secret                         `json:"secrets"`
+	Files                []File                           `json:"files,omitempty"`
 	PolicyVersion        string                           `json:"policy_version"`
 	PolicyHash           string                           `json:"policy_hash"`
 	AppPorts             PortRange                        `json:"app_ports"`
@@ -77,6 +96,8 @@ func (d Desired) CanonicalBytes() ([]byte, error) {
 	slices.SortFunc(d.Environment, func(a, b Environment) int { return strings.Compare(a.Name, b.Name) })
 	d.Secrets = slices.Clone(d.Secrets)
 	slices.SortFunc(d.Secrets, func(a, b Secret) int { return strings.Compare(a.Name, b.Name) })
+	d.Files = slices.Clone(d.Files)
+	slices.SortFunc(d.Files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
 	d.BackupRetention = slices.Clone(d.BackupRetention)
 	slices.SortFunc(d.BackupRetention, func(a, b data.RetentionEvidence) int {
 		return strings.Compare(string(a.Destination), string(b.Destination))
@@ -192,6 +213,9 @@ func Normalize(input spec.App, p Policy) (Desired, error) {
 	if spec.ValidateDefinitions(input) != nil {
 		return Desired{}, refuse("policy.invalid_spec", "databases", "invalid derived schema evidence")
 	}
+	if spec.ValidateFiles(input.Files, app.Databases) != nil {
+		return Desired{}, refuse("policy.invalid_spec", "files", "invalid delivered file")
+	}
 	app.SchemaDefinitions = slices.Clone(input.SchemaDefinitions)
 	app.SchemaArtifacts = slices.Clone(input.SchemaArtifacts)
 	c := p.config
@@ -279,6 +303,10 @@ func Normalize(input spec.App, p Policy) (Desired, error) {
 		d.Secrets = append(d.Secrets, Secret{Name: name, Reference: ref})
 	}
 	slices.SortFunc(d.Secrets, func(a, b Secret) int { return strings.Compare(a.Name, b.Name) })
+	for _, f := range input.Files {
+		d.Files = append(d.Files, File{Path: f.Path, SHA256: f.SHA256, Content: slices.Clone(f.Content)})
+	}
+	slices.SortFunc(d.Files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
 	d.DatabaseEnvironment = d.DatabaseEnvironmentValues()
 	return d, nil
 }
@@ -318,6 +346,9 @@ func (d Desired) App() spec.App {
 	}
 	for _, v := range d.Secrets {
 		a.Secrets[v.Name] = v.Reference
+	}
+	for _, f := range d.Files {
+		a.Files = append(a.Files, spec.File{Path: f.Path, SHA256: f.SHA256, Content: slices.Clone(f.Content)})
 	}
 	return a
 }

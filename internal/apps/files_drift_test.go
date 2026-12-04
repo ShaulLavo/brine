@@ -1,0 +1,52 @@
+package apps
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ShaulLavo/brine/internal/policy"
+	"github.com/ShaulLavo/brine/internal/target"
+)
+
+func TestStatusReportsDeliveredFileDrift(t *testing.T) {
+	content := []byte(`{"port":8787}`)
+	file := policy.File{Path: "/etc/app.json", SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256(content)), Content: content}
+	name := strings.TrimPrefix(file.SHA256, "sha256:")
+	retained := strings.Repeat("d", 64)
+	for _, tc := range []struct {
+		name     string
+		observed *target.Observation[[]target.File]
+		state    string
+		fields   []string
+	}{
+		{"present with retained previous", new(target.Known([]target.File{{Name: name, Hash: file.SHA256}, {Name: retained, Hash: "sha256:" + retained}})), "in_sync", []string{}},
+		{"missing", new(target.Known([]target.File{})), "drifted", []string{"files"}},
+		{"changed", new(target.Known([]target.File{{Name: name, Hash: "sha256:" + strings.Repeat("e", 64)}})), "drifted", []string{"files"}},
+		{"unknown", new(target.Observation[[]target.File]{Status: target.Unknown}), "unknown", []string{}},
+		{"unobserved", nil, "unknown", []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, store, snap := fixture(t)
+			store.state.Releases[0].Desired.Files = []policy.File{file}
+			(*snap.Apps.Value)[0].Files = tc.observed
+			service.Inventory = inventory{snap}
+			got, err := service.Status(t.Context(), "hello")
+			if err != nil {
+				t.Fatal(err)
+			}
+			drift := got.Apps[0].Drift
+			if drift.State != tc.state || !slices.Equal(drift.Fields, tc.fields) {
+				t.Fatalf("drift %+v", drift)
+			}
+		})
+	}
+	service, _, snap := fixture(t)
+	(*snap.Apps.Value)[0].Files = nil
+	service.Inventory = inventory{snap}
+	if got, err := service.Status(t.Context(), "hello"); err != nil || got.Apps[0].Drift.State != "in_sync" {
+		t.Fatalf("an app without files needs no file observation: %+v %v", got, err)
+	}
+}
