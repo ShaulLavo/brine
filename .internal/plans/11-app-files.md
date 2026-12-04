@@ -93,13 +93,21 @@ source = "relay.json"                    # relative to the directory holding bri
 
 - Store: `/home/brine/.local/share/brine/files/<app>/<64 hex>`. Directories are 0700 and
   owned by the runner. Files are 0444. Each entry is written to a temporary file, fsynced,
-  then renamed into place, and the directory is fsynced after. Every directory publication
-  creates is fsynced into its parent before the next, so a staged unit cannot outlive its
-  bind source across a crash.
+  then renamed into place, and the directory is fsynced after. Every publication fsyncs
+  each path directory into its parent, new or existing, so a retry after a failed sync
+  re-establishes durability and a staged unit cannot outlive its bind source across a crash.
+- Every operation (publish, inspect, prune, remove) walks the path one directory at a time
+  from the runner home, refuses a symlink or non-directory at any level, checks that the
+  opened directory is the one inspected, and then works only inside it.
+- ACLs: rootless bind mounts check the inode's ACL, so an inherited ACL entry can deny uid
+  65532 a file whose mode reads 0444. Publication clears the access ACL of every entry it
+  writes and the default ACL of the store and app directories. An entry with an access ACL
+  is not sealed.
 - The store is a reserved runner path, like the state directory and Podman storage. No
   persistent root may equal, contain or sit inside it.
 - An existing entry is reread on every publish. It is kept only when sealed (a regular,
-  single-link, runner-owned file with mode 0444) and its bytes match its name. Anything
+  single-link, runner-owned file with mode 0444 and no access ACL) and its bytes match its
+  name. Anything
   else is replaced atomically from the desired bytes. Inventory uses the same read, so
   status reports exactly what publication repairs. The control database is the source of
   truth and the store is a cache of it.
@@ -135,9 +143,11 @@ source = "relay.json"                    # relative to the directory holding bri
   the removal outcome: a cache failure must not strand removal or archive retirement at
   cleanup intent. A leftover entry is harmless; a later deploy of the same name verifies or
   replaces it and its commit prunes the rest.
-- **Drift:** inventory reports each app's store entries with their measured hashes and
-  whether each is sealed. `status` adds `files` to `drift.fields` when a digest referenced by
-  the current release is missing, unsealed or differs. Plan hashes don't include this
+- **Drift:** inventory observes each app's store entries one by one: sealed with a measured
+  hash, unsealed, or unreadable. One bad entry never hides another. `status` adds `files` to
+  `drift.fields` when a digest referenced by the current release is missing, unsealed or
+  differs, even when another entry is unreadable; unreadable required entries alone leave
+  `files` unknown. Plan hashes don't include this
   observation, and a drifted store doesn't block planning, because the next start repairs
   it.
 
@@ -180,7 +190,7 @@ Reference clones are in `/work/projects/references/` (`compose-spec`, `podman`, 
 - [x] **P11-01** Spec, wire, desired, plan, store, unit, lifecycle and drift as described above.
   **Acceptance:** spec refusals (path, overlap, reserved, size, private key, symlink); plan
   hash changes with content; old desired hashes unchanged; render mounts read-only; publish,
-  repair (content, mode, links), prune and remove on a real filesystem, with overlapping
+  repair (content, mode, links, ACLs), prune and remove on a real filesystem, refusing symlinked ancestors, with overlapping
   data left intact; executor stages files before the unit and republishes on every start,
   including automatic rollback, resumed recovery and rollback after prune; status reports
   `files` drift for missing, changed and unsealed entries.

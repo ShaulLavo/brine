@@ -86,11 +86,14 @@ type App struct {
 }
 
 // File is one measured delivered-file store entry. Sealed reports a regular,
-// single-link, runner-owned inode with mode 0444, readable by any container uid.
+// single-link, runner-owned inode with mode 0444 and no ACL, readable by any
+// container uid; Hash is its measured content hash and empty when unsealed.
+// Unreadable reports an entry whose state could not be observed.
 type File struct {
-	Name   string `json:"name"`
-	Hash   string `json:"hash"`
-	Sealed bool   `json:"sealed"`
+	Name       string `json:"name"`
+	Hash       string `json:"hash"`
+	Sealed     bool   `json:"sealed"`
+	Unreadable bool   `json:"unreadable"`
 }
 
 // UnitsAbsent requires measured absence of all owned units, not an unknown list.
@@ -413,6 +416,16 @@ func (s Snapshot) validateShape() error {
 
 var fileEntryPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+func validFileHash(f File) error {
+	if f.Sealed {
+		return validHash(f.Hash)
+	}
+	if f.Hash != "" {
+		return fmt.Errorf("unsealed file entry has a hash")
+	}
+	return nil
+}
+
 func validFiles(files []File) error {
 	if files == nil {
 		return fmt.Errorf("use [] for known empty files")
@@ -422,7 +435,7 @@ func validFiles(files []File) error {
 		if err := checkPattern(fileEntryPattern, f.Name); err != nil {
 			return err
 		}
-		if err := validHash(f.Hash); err != nil {
+		if err := validFileHash(f); err != nil {
 			return err
 		}
 		if seen[f.Name] {

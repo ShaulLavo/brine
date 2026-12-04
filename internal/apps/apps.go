@@ -322,7 +322,11 @@ func CompareDrift(s target.Snapshot, r plan.CurrentRelease) Drift {
 		}
 		check("secrets", a.Secrets.Status == target.KnownStatus, containsSecrets(liveSecrets, secrets))
 		if len(r.Desired.Files) > 0 {
-			check("files", a.Files != nil && a.Files.Status == target.KnownStatus && a.Files.Value != nil, a.Files != nil && filesPresent(a.Files.Value, r.Desired.Files))
+			observable, present := false, false
+			if a.Files != nil && a.Files.Status == target.KnownStatus && a.Files.Value != nil {
+				observable, present = filesPresent(*a.Files.Value, r.Desired.Files)
+			}
+			check("files", observable, present)
 		}
 	}
 	routeMatches := false
@@ -385,22 +389,26 @@ func observedPortMatches(s target.Snapshot, r plan.CurrentRelease) bool {
 	return false
 }
 
-// filesPresent requires every delivered digest of the release to be stored
-// sealed, with matching content. Retained entries of the previous release are
-// allowed.
-func filesPresent(observed *[]target.File, files []policy.File) bool {
-	if observed == nil {
-		return false
-	}
+// filesPresent checks each delivered digest of the release on its own entry.
+// A missing, unsealed or different entry proves drift, even when another
+// entry is unreadable; unreadable required entries without proven drift leave
+// the result unobservable. Other entries, such as the previous release's, are
+// ignored.
+func filesPresent(observed []target.File, files []policy.File) (observable, present bool) {
 	measured := map[string]target.File{}
-	for _, f := range *observed {
+	for _, f := range observed {
 		measured[f.Name] = f
 	}
+	unreadable := false
 	for _, f := range files {
-		entry := measured[strings.TrimPrefix(f.SHA256, "sha256:")]
-		if !entry.Sealed || entry.Hash != f.SHA256 {
-			return false
+		entry, ok := measured[strings.TrimPrefix(f.SHA256, "sha256:")]
+		if ok && entry.Unreadable {
+			unreadable = true
+			continue
+		}
+		if !ok || !entry.Sealed || entry.Hash != f.SHA256 {
+			return true, false
 		}
 	}
-	return true
+	return !unreadable, !unreadable
 }

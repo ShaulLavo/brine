@@ -1,8 +1,10 @@
 package appfiles
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -275,5 +277,114 @@ func TestHostPath(t *testing.T) {
 	}
 	if _, err := HostPath("relay", "sha256:short"); err == nil {
 		t.Fatal("accepted invalid digest")
+	}
+}
+
+// A symlinked store ancestor is refused by every operation, so cleanup never
+// reaches a digest-named file in another tree.
+func TestEveryOperationRefusesSymlinkedAncestor(t *testing.T) {
+	home, outside := t.TempDir(), t.TempDir()
+	a := file("alpha")
+	victim := filepath.Join(outside, "files", "relay", strings.TrimPrefix(a.SHA256, "sha256:"))
+	if err := os.MkdirAll(filepath.Dir(victim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(victim, []byte("alpha"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".local/share"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(home, ".local/share/brine")); err != nil {
+		t.Fatal(err)
+	}
+	s := Store{Home: home}
+	if s.Remove(t.Context(), "relay") == nil {
+		t.Fatal("remove followed a symlinked ancestor")
+	}
+	if s.Prune(t.Context(), "relay", nil) == nil {
+		t.Fatal("prune followed a symlinked ancestor")
+	}
+	if _, err := s.Inspect(t.Context(), "relay"); err == nil {
+		t.Fatal("inspect followed a symlinked ancestor")
+	}
+	if s.Publish(t.Context(), "relay", []policy.File{file("beta")}) == nil {
+		t.Fatal("publish followed a symlinked ancestor")
+	}
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "alpha" { // #nosec G304 -- Test-owned temporary tree.
+		t.Fatalf("outside tree changed: %q %v", got, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(victim)); len(entries) != 1 {
+		t.Fatalf("wrote outside the store: %v", entries)
+	}
+}
+
+// A publish that failed after mkdir is retried. The retry finds the directory
+// already there and must still sync it into its parent.
+func TestPublishRetrySyncsExistingParents(t *testing.T) {
+	home := t.TempDir()
+	store := filepath.Join(home, Directory)
+	failed := false
+	failing := Store{Home: home, syncDirectory: func(dir *os.File) error {
+		info, err := dir.Stat()
+		if err != nil {
+			return err
+		}
+		if want, err := os.Stat(store); err == nil && os.SameFile(info, want) && !failed {
+			failed = true
+			return errors.New("injected sync failure")
+		}
+		return dir.Sync()
+	}}
+	if failing.Publish(t.Context(), "relay", []policy.File{file("alpha")}) == nil || !failed {
+		t.Fatal("injected parent sync failure did not fail the publish")
+	}
+	if _, err := os.Stat(filepath.Join(store, "relay")); err != nil {
+		t.Fatalf("fixture expects the app directory created before the failed sync: %v", err)
+	}
+	synced := []os.FileInfo{}
+	retry := Store{Home: home, syncDirectory: func(dir *os.File) error {
+		info, err := dir.Stat()
+		if err != nil {
+			return err
+		}
+		synced = append(synced, info)
+		return dir.Sync()
+	}}
+	if err := retry.Publish(t.Context(), "relay", []policy.File{file("alpha")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{home, filepath.Join(home, ".local"), filepath.Join(home, ".local/share"), filepath.Join(home, ".local/share/brine"), store, filepath.Join(store, "relay")} {
+		want, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(synced, func(info os.FileInfo) bool { return os.SameFile(info, want) }) {
+			t.Fatalf("retry did not sync %s", p)
+		}
+	}
+}
+
+// One malformed entry never hides the others.
+func TestInspectObservesEachEntryOnItsOwn(t *testing.T) {
+	home := t.TempDir()
+	s := Store{Home: home}
+	good, blocked := file("alpha"), file("beta")
+	if err := s.Publish(t.Context(), "relay", []policy.File{good}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(entryPath(home, blocked), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	measured := measure(t, home, "relay")
+	goodName, blockedName := strings.TrimPrefix(good.SHA256, "sha256:"), strings.TrimPrefix(blocked.SHA256, "sha256:")
+	if len(measured) != 2 || measured[goodName] != (Entry{Name: goodName, Digest: good.SHA256, Sealed: true}) || measured[blockedName] != (Entry{Name: blockedName}) {
+		t.Fatalf("measured %+v", measured)
+	}
+	if s.Publish(t.Context(), "relay", []policy.File{blocked}) == nil {
+		t.Fatal("published over a directory")
+	}
+	if info, err := os.Lstat(entryPath(home, blocked)); err != nil || !info.IsDir() {
+		t.Fatal("publish removed a directory")
 	}
 }

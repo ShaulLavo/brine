@@ -72,8 +72,9 @@ func decodePlan(raw json.RawMessage) (any, error) {
 }
 
 // decodeDeliveredFiles accepts exactly a JSON array of {"path", "content"}
-// objects whose content is a standard base64 string. Null, numeric byte arrays
-// and other shapes Go's decoder would coerce are refused.
+// objects whose content is the canonical padded standard base64 string. Null,
+// numeric byte arrays, line breaks and other shapes Go's decoder would accept
+// are refused.
 func decodeDeliveredFiles(raw json.RawMessage) ([]spec.DeliveredFile, error) {
 	var items []json.RawMessage
 	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) || json.Unmarshal(raw, &items) != nil || len(items) > spec.MaxFiles {
@@ -103,8 +104,9 @@ func decodeDeliveredFile(item json.RawMessage) (spec.DeliveredFile, error) {
 	if err != nil {
 		return spec.DeliveredFile{}, err
 	}
-	content, err := base64.StdEncoding.Strict().DecodeString(encoded)
-	if err != nil || len(content) > spec.MaxFileBytes {
+	// Decoding skips CR and LF, so require the canonical encoding exactly.
+	content, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(content) > spec.MaxFileBytes || base64.StdEncoding.EncodeToString(content) != encoded {
 		return spec.DeliveredFile{}, strictjson.ErrObject
 	}
 	return spec.DeliveredFile{Path: path, Content: content}, nil

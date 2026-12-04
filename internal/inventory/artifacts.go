@@ -403,8 +403,9 @@ func sameJSON(a, b []byte) bool {
 }
 
 // measureFiles inspects the app's delivered file store with the same bounded
-// read publication uses. Unreadable entries leave the observation unknown; a
-// missing directory is a known empty store.
+// read publication uses. Entries are observed one by one; only an unreadable
+// store directory leaves the whole observation unknown. A missing directory is
+// a known empty store.
 func measureFiles(ctx context.Context, home, app string) target.Observation[[]target.File] {
 	entries, err := appfiles.Store{Home: home}.Inspect(ctx, app)
 	if err != nil {
@@ -416,7 +417,7 @@ func measureFiles(ctx context.Context, home, app string) target.Observation[[]ta
 func observedFiles(entries []appfiles.Entry) []target.File {
 	files := make([]target.File, 0, len(entries))
 	for _, e := range entries {
-		files = append(files, target.File{Name: e.Name, Hash: e.Digest, Sealed: e.Sealed})
+		files = append(files, target.File{Name: e.Name, Hash: e.Digest, Sealed: e.Sealed, Unreadable: e.Unreadable})
 	}
 	return files
 }

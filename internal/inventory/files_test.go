@@ -41,16 +41,15 @@ func TestMeasureFilesReportsContentAndSeal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, appfiles.Directory, "relay", ".pending"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	want := func(sealed bool) string {
-		return fmt.Sprint([]target.File{{Name: name, Hash: file.SHA256, Sealed: sealed}})
-	}
-	if got := measureFiles(t.Context(), home, "relay"); got.Status != target.KnownStatus || fmt.Sprint(*got.Value) != want(true) {
+	sealed := fmt.Sprint([]target.File{{Name: name, Hash: file.SHA256, Sealed: true}})
+	unsealed := fmt.Sprint([]target.File{{Name: name}})
+	if got := measureFiles(t.Context(), home, "relay"); got.Status != target.KnownStatus || fmt.Sprint(*got.Value) != sealed {
 		t.Fatalf("sealed store %+v", got)
 	}
 	if err := os.Chmod(entry, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := measureFiles(t.Context(), home, "relay"); got.Status != target.KnownStatus || fmt.Sprint(*got.Value) != want(false) {
+	if got := measureFiles(t.Context(), home, "relay"); got.Status != target.KnownStatus || fmt.Sprint(*got.Value) != unsealed {
 		t.Fatalf("private entry %+v", got)
 	}
 	if got := measureFiles(t.Context(), home, "absent"); got.Status != target.KnownStatus || len(*got.Value) != 0 {
@@ -62,7 +61,17 @@ func TestMeasureFilesReportsContentAndSeal(t *testing.T) {
 	if err := os.Mkdir(entry, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got := measureFiles(t.Context(), home, "relay"); got.Status != target.Unknown {
-		t.Fatalf("unreadable entry %+v", got)
+	// A directory at an entry name is a known unsealed entry, not an unknown store.
+	if got := measureFiles(t.Context(), home, "relay"); got.Status != target.KnownStatus || fmt.Sprint(*got.Value) != unsealed {
+		t.Fatalf("directory entry %+v", got)
+	}
+	if err := os.Chmod(filepath.Join(home, appfiles.Directory, "relay"), 0); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(filepath.Join(home, appfiles.Directory, "relay"), 0o700) }() //nolint:gosec // Restores traversal of a test-owned directory.
+	if os.Geteuid() != 0 {
+		if got := measureFiles(t.Context(), home, "relay"); got.Status != target.Unknown {
+			t.Fatalf("unreadable store %+v", got)
+		}
 	}
 }

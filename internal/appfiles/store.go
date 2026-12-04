@@ -31,6 +31,11 @@ const (
 	HostRoot  = "/home/brine/" + Directory
 )
 
+// ownedDepth is how many trailing components of Directory, plus the app
+// directory, Brine owns. Their default ACLs are cleared so entries never
+// inherit an ACL.
+const ownedDepth = 1
+
 var (
 	appPattern    = regexp.MustCompile(`^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -56,74 +61,74 @@ func IsHostPath(app, p string) bool {
 	return appPattern.MatchString(app) && directory == HostRoot+"/"+app+"/" && entryPattern.MatchString(name)
 }
 
-// Store operates under one home directory through os.Root confinement.
-type Store struct{ Home string }
-
-func (s Store) open(app string) (*os.Root, string, error) {
-	if !appPattern.MatchString(app) {
-		return nil, "", ErrInvalid
-	}
-	root, err := os.OpenRoot(s.Home)
-	if err != nil {
-		return nil, "", err
-	}
-	return root, path.Join(Directory, app), nil
+// Store operates under one home directory. Every operation walks the store
+// path one component at a time and refuses a symlink or non-directory at any
+// level, then works only inside the verified directory.
+type Store struct {
+	Home string
+	// syncDirectory makes a directory's entries durable. Tests inject faults.
+	syncDirectory func(dir *os.File) error
 }
 
-// Publish writes every file into the app directory with mode 0444. An existing
-// sealed entry with the right bytes is kept; any other entry is replaced
-// atomically. Newly created directories are synced into their parents, so a
-// unit staged after Publish never outlives its bind source across a crash.
+// Publish writes every file into the app directory with mode 0444 and no ACL.
+// An existing sealed entry with the right bytes is kept; any other entry is
+// replaced atomically. Every directory on the path is synced into its parent
+// on each publish, so a unit staged after Publish never outlives its bind
+// source across a crash, even when an earlier attempt failed after mkdir.
 func (s Store) Publish(ctx context.Context, app string, files []policy.File) error {
 	if len(files) == 0 {
 		return nil
 	}
-	root, directory, err := s.open(app)
+	if !appPattern.MatchString(app) {
+		return ErrInvalid
+	}
+	directory, err := s.walk(append(strings.Split(Directory, "/"), app), true)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
-	if err := ensureDirectory(root, directory); err != nil {
-		return err
-	}
+	defer func() { _ = directory.Close() }()
 	for _, f := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := publishOne(root, directory, f); err != nil {
+		if err := publishOne(directory, f); err != nil {
 			return err
 		}
 	}
-	return syncDirectory(root, directory)
+	return s.sync(directory)
 }
 
-func publishOne(root *os.Root, directory string, f policy.File) error {
+func publishOne(directory *os.Root, f policy.File) error {
 	if !digestPattern.MatchString(f.SHA256) || digest(f.Content) != f.SHA256 || len(f.Content) > spec.MaxFileBytes {
 		return ErrInvalid
 	}
-	name := path.Join(directory, strings.TrimPrefix(f.SHA256, "sha256:"))
-	if entry, err := readEntry(root, name); err == nil && entry.Sealed && entry.Digest == f.SHA256 {
+	name := strings.TrimPrefix(f.SHA256, "sha256:")
+	if entry, found := readEntry(directory, name); found && entry.Sealed && entry.Digest == f.SHA256 {
 		return nil
 	}
-	temporary := path.Join(directory, "."+rand.Text()+".tmp")
-	if err := writeTemporary(root, temporary, f.Content); err != nil {
-		_ = root.Remove(temporary)
+	temporary := "." + rand.Text() + ".tmp"
+	if err := writeTemporary(directory, temporary, f.Content); err != nil {
+		_ = directory.Remove(temporary)
 		return err
 	}
-	if err := root.Rename(temporary, name); err != nil {
-		_ = root.Remove(temporary)
+	if err := directory.Rename(temporary, name); err != nil {
+		_ = directory.Remove(temporary)
 		return err
 	}
 	return nil
 }
 
-func writeTemporary(root *os.Root, name string, content []byte) error {
-	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+func writeTemporary(directory *os.Root, name string, content []byte) error {
+	file, err := directory.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = file.Close() }()
 	if _, err := file.Write(content); err != nil {
+		return err
+	}
+	// An inherited access ACL can deny a container uid that mode 0444 admits.
+	if err := clearACL(file, accessACL); err != nil {
 		return err
 	}
 	// Any container uid reads the inode; nobody writes it.
@@ -136,66 +141,92 @@ func writeTemporary(root *os.Root, name string, content []byte) error {
 	return file.Close()
 }
 
-// Entry is one measured store entry. Digest is the SHA-256 of its content.
-// Sealed reports the state Publish leaves: a regular file with one link, owned
-// by this process's user, with mode 0444, so any container uid can read it and
-// none can write it.
+// Entry is one measured store entry. Sealed reports the state Publish leaves:
+// a regular file with one link, owned by this process's user, mode 0444 and
+// no access ACL, so any container uid can read it and none can write it.
+// Digest is the SHA-256 of a sealed entry's content and empty otherwise.
+// Unreadable reports an entry whose state could not be observed.
 type Entry struct {
-	Name   string
-	Digest string
-	Sealed bool
+	Name       string
+	Digest     string
+	Sealed     bool
+	Unreadable bool
 }
 
-// readEntry reads a bounded entry without following a final symlink. Publish
+// readEntry measures one entry without following a final symlink. Publish
 // and Inspect share it, so drift reports exactly what publication repairs.
-func readEntry(root *os.Root, name string) (Entry, error) {
-	info, err := root.Lstat(name)
-	if err != nil {
-		return Entry{}, err
+// found is false only when the entry does not exist.
+func readEntry(directory *os.Root, name string) (Entry, bool) {
+	info, err := directory.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Entry{}, false
 	}
-	if !info.Mode().IsRegular() || info.Size() > spec.MaxFileBytes {
-		return Entry{}, ErrInvalid
-	}
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	entry := Entry{Name: name}
 	if err != nil {
-		return Entry{}, err
+		entry.Unreadable = true
+		return entry, true
+	}
+	if !sealedMetadata(info) {
+		return entry, true
+	}
+	digest, sealed, err := readSealed(directory, name, info)
+	if err != nil {
+		entry.Unreadable = true
+		return entry, true
+	}
+	if sealed {
+		entry.Digest, entry.Sealed = digest, true
+	}
+	return entry, true
+}
+
+// readSealed reads an entry whose metadata already seals it. It refuses a
+// swapped inode, an access ACL and oversized content.
+func readSealed(directory *os.Root, name string, info fs.FileInfo) (string, bool, error) {
+	file, err := directory.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", false, err
 	}
 	defer func() { _ = file.Close() }()
 	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		return Entry{}, ErrInvalid
+	if err != nil {
+		return "", false, err
+	}
+	if !os.SameFile(info, opened) || !sealedMetadata(opened) {
+		return "", false, ErrInvalid
+	}
+	acl, err := hasACL(file, accessACL)
+	if err != nil || acl {
+		return "", false, err
 	}
 	content, err := io.ReadAll(io.LimitReader(file, spec.MaxFileBytes+1))
 	if err != nil {
-		return Entry{}, err
+		return "", false, err
 	}
-	if len(content) > spec.MaxFileBytes {
-		return Entry{}, ErrInvalid
-	}
-	return Entry{Name: path.Base(name), Digest: digest(content), Sealed: sealed(opened)}, nil
+	return digest(content), len(content) <= spec.MaxFileBytes, nil
 }
 
-func sealed(info fs.FileInfo) bool {
+func sealedMetadata(info fs.FileInfo) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && info.Mode().IsRegular() && info.Mode().Perm() == 0o444 && st.Nlink == 1 && int(st.Uid) == os.Geteuid()
+	return ok && info.Mode().IsRegular() && info.Mode().Perm() == 0o444 && st.Nlink == 1 && int(st.Uid) == os.Geteuid() && info.Size() <= spec.MaxFileBytes
 }
 
-// Inspect measures every content-addressed entry of app, sorted by name. A
-// missing app directory is an empty store. Other names are not store entries
-// and are skipped. Any unreadable entry fails the whole measurement.
+// Inspect measures every content-addressed entry of app, sorted by name, each
+// on its own: one bad entry never hides another. A missing store is empty.
+// Other names are not store entries and are skipped.
 func (s Store) Inspect(ctx context.Context, app string) ([]Entry, error) {
-	root, directory, err := s.open(app)
+	if !appPattern.MatchString(app) {
+		return nil, ErrInvalid
+	}
+	directory, err := s.walk(append(strings.Split(Directory, "/"), app), false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return []Entry{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = root.Close() }()
-	names, err := readDirectory(root, directory)
-	if errors.Is(err, fs.ErrNotExist) {
-		return []Entry{}, nil
-	}
+	defer func() { _ = directory.Close() }()
+	names, err := readDirectory(directory)
 	if err != nil {
 		return nil, err
 	}
@@ -207,11 +238,9 @@ func (s Store) Inspect(ctx context.Context, app string) ([]Entry, error) {
 		if !entryPattern.MatchString(name) {
 			continue
 		}
-		entry, err := readEntry(root, path.Join(directory, name))
-		if err != nil {
-			return nil, err
+		if entry, found := readEntry(directory, name); found {
+			entries = append(entries, entry)
 		}
-		entries = append(entries, entry)
 	}
 	return entries, nil
 }
@@ -221,31 +250,52 @@ func (s Store) Inspect(ctx context.Context, app string) ([]Entry, error) {
 // names and never recurses, so unrelated data in the directory survives. A
 // missing app directory is already pruned.
 func (s Store) Prune(ctx context.Context, app string, keep []string) error {
-	root, directory, err := s.open(app)
+	if !appPattern.MatchString(app) {
+		return ErrInvalid
+	}
+	directory, err := s.walk(append(strings.Split(Directory, "/"), app), false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
-	if err := prune(ctx, root, directory, keep); err != nil {
+	defer func() { _ = directory.Close() }()
+	if err := prune(ctx, directory, keep); err != nil {
 		return err
 	}
-	return syncDirectory(root, directory)
+	return s.sync(directory)
 }
 
 // Remove prunes every entry of app after its unit is gone, then removes the
 // directory if nothing else remains in it.
 func (s Store) Remove(ctx context.Context, app string) error {
-	root, directory, err := s.open(app)
+	if !appPattern.MatchString(app) {
+		return ErrInvalid
+	}
+	store, err := s.walk(strings.Split(Directory, "/"), false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
-	if err := prune(ctx, root, directory, nil); err != nil {
+	defer func() { _ = store.Close() }()
+	directory, err := openDirectory(store, app)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	err = root.Remove(directory)
+	err = prune(ctx, directory, nil)
+	_ = directory.Close()
+	if err != nil {
+		return err
+	}
+	err = store.Remove(app)
 	if err == nil {
-		return syncDirectory(root, Directory)
+		return s.sync(store)
 	}
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
 		return nil
@@ -253,15 +303,12 @@ func (s Store) Remove(ctx context.Context, app string) error {
 	return err
 }
 
-func prune(ctx context.Context, root *os.Root, directory string, keep []string) error {
+func prune(ctx context.Context, directory *os.Root, keep []string) error {
 	retained := map[string]bool{}
 	for _, d := range keep {
 		retained[strings.TrimPrefix(d, "sha256:")] = true
 	}
-	names, err := readDirectory(root, directory)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+	names, err := readDirectory(directory)
 	if err != nil {
 		return err
 	}
@@ -272,7 +319,7 @@ func prune(ctx context.Context, root *os.Root, directory string, keep []string) 
 		if retained[name] || !storeName(name) {
 			continue
 		}
-		if err := removeRegular(root, path.Join(directory, name)); err != nil {
+		if err := removeRegular(directory, name); err != nil {
 			return err
 		}
 	}
@@ -284,8 +331,8 @@ func storeName(name string) bool {
 }
 
 // removeRegular unlinks name only when it is a regular file.
-func removeRegular(root *os.Root, name string) error {
-	info, err := root.Lstat(name)
+func removeRegular(directory *os.Root, name string) error {
+	info, err := directory.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -295,22 +342,15 @@ func removeRegular(root *os.Root, name string) error {
 	if !info.Mode().IsRegular() {
 		return nil
 	}
-	err = root.Remove(name)
+	err = directory.Remove(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	return err
 }
 
-func readDirectory(root *os.Root, directory string) ([]string, error) {
-	info, err := root.Lstat(directory)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, ErrInvalid
-	}
-	dir, err := root.Open(directory)
+func readDirectory(directory *os.Root) ([]string, error) {
+	dir, err := directory.Open(".")
 	if err != nil {
 		return nil, err
 	}
@@ -323,53 +363,93 @@ func readDirectory(root *os.Root, directory string) ([]string, error) {
 	return names, nil
 }
 
-// ensureDirectory creates each store component as a private directory and
-// refuses symlinks or other file types on the way. A component it creates is
-// synced into its parent before the next one.
-func ensureDirectory(root *os.Root, directory string) error {
-	current := ""
-	for _, component := range strings.Split(directory, "/") {
-		parent := current
-		current = path.Join(current, component)
-		created, err := mkdir(root, current)
+// walk opens components below Home one at a time. Each must be a real
+// directory, never a symlink. With create, a missing component is made 0700,
+// and every parent is synced after its child exists, new or not, so a retry
+// re-establishes durability that a failed earlier attempt left unproven.
+// The Brine-owned components lose any default ACL.
+func (s Store) walk(components []string, create bool) (*os.Root, error) {
+	current, err := os.OpenRoot(s.Home)
+	if err != nil {
+		return nil, err
+	}
+	for i, component := range components {
+		next, err := s.step(current, component, create)
+		_ = current.Close()
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if !created {
-			continue
+		current = next
+		if create && i >= len(components)-1-ownedDepth {
+			err = clearDefaultACL(current)
 		}
-		if err := syncDirectory(root, path.Join(".", parent)); err != nil {
-			return err
+		if err != nil {
+			_ = current.Close()
+			return nil, err
 		}
 	}
-	return root.Chmod(directory, 0o700)
+	return current, nil
 }
 
-func mkdir(root *os.Root, name string) (bool, error) {
-	err := root.Mkdir(name, 0o700)
-	if err != nil && !errors.Is(err, fs.ErrExist) {
-		return false, err
+func (s Store) step(parent *os.Root, name string, create bool) (*os.Root, error) {
+	if !create {
+		return openDirectory(parent, name)
 	}
-	info, statErr := root.Lstat(name)
-	if statErr != nil {
-		return false, statErr
+	if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	child, err := openDirectory(parent, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.sync(parent); err != nil {
+		_ = child.Close()
+		return nil, err
+	}
+	return child, nil
+}
+
+// openDirectory opens name under parent only if it is a directory and the
+// opened directory is the one inspected, so a symlink swapped in is refused.
+func openDirectory(parent *os.Root, name string) (*os.Root, error) {
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
 	}
 	if !info.IsDir() {
-		return false, ErrInvalid
+		return nil, ErrInvalid
 	}
-	return err == nil, nil
+	child, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := child.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		_ = child.Close()
+		return nil, errors.Join(ErrInvalid, err)
+	}
+	return child, nil
 }
 
-func syncDirectory(root *os.Root, directory string) error {
-	dir, err := root.Open(directory)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+func (s Store) sync(directory *os.Root) error {
+	dir, err := directory.Open(".")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
+	if s.syncDirectory != nil {
+		return s.syncDirectory(dir)
+	}
 	return dir.Sync()
+}
+
+func clearDefaultACL(directory *os.Root) error {
+	dir, err := directory.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return clearACL(dir, defaultACL)
 }
 
 func digest(content []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(content)) }
