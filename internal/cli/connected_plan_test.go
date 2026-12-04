@@ -122,7 +122,7 @@ func checkConnectedPlanInvalidSpec(t *testing.T, input, mode string) {
 		args = append(args, mode)
 	}
 	err := Execute(deps, args)
-	if result.ExitCode(err) != 2 || result.Classify(err).Code() != result.InvalidUsage {
+	if result.ExitCode(err) != 2 || result.Classify(err).Code() != result.SpecInvalid {
 		t.Fatalf("err=%v exit=%d", err, result.ExitCode(err))
 	}
 	if strings.Contains(out.String()+stderr.String(), "PLANTED_PRIVATE_SPEC") {
@@ -130,7 +130,7 @@ func checkConnectedPlanInvalidSpec(t *testing.T, input, mode string) {
 	}
 	if mode != "" {
 		var e result.Envelope
-		if json.Unmarshal(out.Bytes(), &e) != nil || e.OK || e.Error == nil || e.Error.Code != result.InvalidUsage || strings.Count(out.String(), "\n") != 1 {
+		if json.Unmarshal(out.Bytes(), &e) != nil || e.OK || e.Error == nil || e.Error.Code != result.SpecInvalid || strings.Count(out.String(), "\n") != 1 {
 			t.Fatalf("invalid envelope %s", out.String())
 		}
 	}

@@ -153,7 +153,7 @@ func checkCLIInputRefusal(t *testing.T, command string) {
 	if err := os.WriteFile(path, []byte("name = [PLANTED_PRIVATE_SPEC"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Execute(deps, []string{command, path, "--target", "fixture", "--json"}); result.Classify(err).Code() != result.InvalidUsage {
+	if err := Execute(deps, []string{command, path, "--target", "fixture", "--json"}); result.Classify(err).Code() != result.SpecInvalid {
 		t.Fatal(err)
 	}
 	if strings.Contains(out.String()+diagnostics.String(), "PLANTED_PRIVATE_SPEC") {

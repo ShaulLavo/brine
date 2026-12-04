@@ -21,7 +21,7 @@ func newDataCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 		}
 		app, err := parseClientSpec(cmd.Context(), args[0], raw, cmd.ErrOrStderr())
 		if err != nil {
-			return result.New(result.InvalidUsage, err)
+			return err
 		}
 		request, err := dispatch.NewPlanArgs(string(raw), app)
 		if err != nil {

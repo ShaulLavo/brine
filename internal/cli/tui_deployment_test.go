@@ -192,7 +192,11 @@ func checkDeploymentPreflight(t *testing.T, kind string) {
 	}
 	deps.RunTUI = func(_ context.Context, model tea.Model, _ io.Reader, _ io.Writer) (tea.Model, error) {
 		m := start(model.(tuiModel))
-		if m.review.Err == nil || m.review.Err.Code() != result.InvalidUsage || strings.Contains(view(m), "PLANTED_PRIVATE_SPEC") {
+		want := result.InvalidUsage
+		if kind == "malformed" {
+			want = result.SpecInvalid
+		}
+		if m.review.Err == nil || m.review.Err.Code() != want || strings.Contains(view(m), "PLANTED_PRIVATE_SPEC") {
 			t.Fatalf("preflight: %+v", m.review)
 		}
 		return m, nil

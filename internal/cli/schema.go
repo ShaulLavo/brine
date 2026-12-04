@@ -23,7 +23,7 @@ func newSchemaCmd(modes *machineModes) *cobra.Command {
 		}
 		app, err := parseClientSpec(cmd.Context(), args[0], raw, cmd.ErrOrStderr())
 		if err != nil {
-			return result.New(result.InvalidUsage, err)
+			return err
 		}
 		for _, initializer := range app.Initializers {
 			if string(initializer.Definition.Database) != database {
@@ -60,10 +60,25 @@ func printSchemaArtifacts(w io.Writer, artifacts []data.SchemaArtifact) error {
 func parseClientSpec(ctx context.Context, filename string, raw []byte, diagnostics io.Writer) (spec.App, error) {
 	app, err := spec.ParseFile(ctx, filename, raw)
 	var schemaError *data.SchemaError
-	if errors.As(err, &schemaError) {
-		if _, writeErr := fmt.Fprintln(diagnostics, schemaError); writeErr != nil {
-			return spec.App{}, writeErr
-		}
+	if !errors.As(err, &schemaError) {
+		return app, specRefusal(err)
 	}
-	return app, err
+	// A failed diagnostic write must not replace the refusal's code and exit.
+	if _, writeErr := fmt.Fprintln(diagnostics, schemaError); writeErr != nil {
+		err = errors.Join(err, writeErr)
+	}
+	return spec.App{}, specRefusal(err)
+}
+
+// specRefusal keeps the parser's field, reason and problem on a refused spec.
+// The parser owns those strings; other parse failures stay invalid usage.
+func specRefusal(err error) error {
+	if err == nil {
+		return nil
+	}
+	var refused *spec.Error
+	if !errors.As(err, &refused) {
+		return result.New(result.InvalidUsage, err)
+	}
+	return result.SpecError(err, result.SpecDiagnostics{Field: refused.Field, Reason: refused.Code, Problem: refused.Message})
 }

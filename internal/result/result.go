@@ -49,6 +49,7 @@ const (
 	LogsInvalidContainer         Code = "logs_invalid_container"
 	InternalError                Code = "internal_error"
 	InvalidUsage                 Code = "invalid_usage"
+	SpecInvalid                  Code = "spec_invalid"
 	DependencyMissing            Code = "dependency_missing"
 	PolicyRefused                Code = "policy_refused"
 	PolicyRegistryDenied         Code = "policy_registry_denied"
@@ -112,6 +113,7 @@ var descriptions = map[Code]description{
 	OfflineRequired:                {Validation, "Choose --target NAME for connected planning, or use --offline with --snapshot and --policy.", false},
 	InternalError:                  {Operational, "The operation failed.", false},
 	InvalidUsage:                   {Validation, "Invalid command or arguments. Use --help for usage.", false},
+	SpecInvalid:                    {Validation, "The app spec is invalid; error.details names the field and the problem.", false},
 	DependencyMissing:              {Dependency, "A required dependency is missing or incompatible.", false},
 	PolicyRefused:                  {Policy, "The operation was refused by policy.", false},
 	PolicyRegistryDenied:           {Policy, "The image registry or repository is not allowed by operator policy.", false},
@@ -129,6 +131,7 @@ type Error struct {
 	code      Code
 	cause     error
 	transport *TransportDiagnostics
+	spec      *SpecDiagnostics
 }
 
 func New(code Code, cause error) *Error {
@@ -151,7 +154,39 @@ func TransportError(cause error, diagnostics TransportDiagnostics) *Error {
 	return e
 }
 
-func (e *Error) Error() string      { return descriptions[e.Code()].message }
+// SpecDiagnostics names a refused app spec field. The spec parser owns every
+// value: field paths, reasons and problems are fixed strings, never TOML input.
+type SpecDiagnostics struct {
+	Field   string `json:"field"`
+	Reason  string `json:"reason"`
+	Problem string `json:"problem"`
+}
+
+func SpecError(cause error, diagnostics SpecDiagnostics) *Error {
+	e := New(SpecInvalid, cause)
+	e.spec = &diagnostics
+	return e
+}
+
+func (e *Error) Error() string {
+	if e.spec == nil {
+		return descriptions[e.Code()].message
+	}
+	return "The app spec is invalid at " + e.spec.Field + ": " + e.spec.Problem + " (" + e.spec.Reason + ")."
+}
+
+// Details returns the typed error details: *TransportDiagnostics,
+// *SpecDiagnostics, or nil.
+func (e *Error) Details() any {
+	if e.transport != nil {
+		return e.transport
+	}
+	if e.spec != nil {
+		return e.spec
+	}
+	return nil
+}
+
 func (e *Error) Unwrap() error      { return e.cause }
 func (e *Error) Category() Category { return descriptions[e.Code()].category }
 func (e *Error) Code() Code {
@@ -183,10 +218,10 @@ func ExitCode(err error) int {
 }
 
 type MachineError struct {
-	Code      Code                  `json:"code"`
-	Message   string                `json:"message"`
-	Retryable bool                  `json:"retryable"`
-	Details   *TransportDiagnostics `json:"details,omitempty"`
+	Code      Code   `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+	Details   any    `json:"details,omitempty"`
 }
 
 type Envelope struct {
@@ -204,7 +239,7 @@ func Success(command string, data any) Envelope {
 func Failure(command string, err error) Envelope {
 	domain := Classify(err)
 	d := descriptions[domain.Code()]
-	return Envelope{SchemaVersion: SchemaVersion, Command: command, Error: &MachineError{Code: domain.Code(), Message: d.message, Retryable: d.retryable, Details: domain.transport}}
+	return Envelope{SchemaVersion: SchemaVersion, Command: command, Error: &MachineError{Code: domain.Code(), Message: d.message, Retryable: d.retryable, Details: domain.Details()}}
 }
 
 // KnownCode reports whether a machine error belongs to this result schema.

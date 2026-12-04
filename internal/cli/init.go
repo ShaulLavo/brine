@@ -64,7 +64,7 @@ func prepareInit(input initInput) (initPreview, error) {
 	}
 	app, err := spec.Parse(content)
 	if err != nil {
-		return initPreview{}, result.New(result.InvalidUsage, err)
+		return initPreview{}, specRefusal(err)
 	}
 	document.Image = string(app.Image)
 	document.Domains = make([]string, len(app.Domains))
