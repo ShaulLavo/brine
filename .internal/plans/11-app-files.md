@@ -93,10 +93,19 @@ source = "relay.json"                    # relative to the directory holding bri
 
 - Store: `/home/brine/.local/share/brine/files/<app>/<64 hex>`. Directories are 0700 and
   owned by the runner. Files are 0444. Each entry is written to a temporary file, fsynced,
-  then published without replacing anything, and the directory is fsynced after.
-- An existing entry is reread and hashed on every publish. A wrong entry is replaced
-  atomically from the desired bytes. The control database is the source of truth and the
-  store is a cache of it.
+  then renamed into place, and the directory is fsynced after. Every directory publication
+  creates is fsynced into its parent before the next, so a staged unit cannot outlive its
+  bind source across a crash.
+- The store is a reserved runner path, like the state directory and Podman storage. No
+  persistent root may equal, contain or sit inside it.
+- An existing entry is reread on every publish. It is kept only when sealed (a regular,
+  single-link, runner-owned file with mode 0444) and its bytes match its name. Anything
+  else is replaced atomically from the desired bytes. Inventory uses the same read, so
+  status reports exactly what publication repairs. The control database is the source of
+  truth and the store is a cache of it.
+- Cleanup unlinks only regular files whose names are store entries or publication
+  temporaries. It never recurses, so data a legacy overlapping root placed in an app
+  directory survives.
 - Unit: `Volume=<store>/<app>/<hex>:<path>:ro`. Rootless Podman maps the runner to container
   root (or to the app uid under `keep-id`), so a 0444 inode is readable by any container
   user, including distroless `65532`. Bind mounts check permissions on the mounted inode,
@@ -108,22 +117,29 @@ source = "relay.json"                    # relative to the directory holding bri
 
 ## Lifecycle
 
-- **Deploy:** `stage_unit` publishes the files, then stages the unit. No new step names, so
-  recovery and resolution step tables stay unchanged.
+- **Deploy:** `stage_unit` publishes the files, then stages the unit, so a missing store
+  fails before the old unit stops. No new step names, so recovery and resolution step
+  tables stay unchanged.
+- **Every start:** each unit start republishes the files of the desired input it starts:
+  `start_unit` in a deploy (also when forward recovery resumed past a completed
+  `stage_unit`), `rollback_start` with the previous release's input, and lifecycle start
+  and restart. No start trusts what an earlier step or process left in the cache.
 - **Commit:** after the release commits, the app directory is pruned to the digests of the
-  new release and the previous release. Automatic compensation reinstalls the previous unit,
-  so its files must stay. Pruning is best effort; a failure leaves a small orphan that the
-  next commit removes.
+  new release and the previous release. Pruning is best effort; a failure leaves a small
+  orphan that the next commit removes.
 - **Rollback:** `brine rollback --release R` plans from R's stored desired input, which holds
   the bytes, and republishes them. Any retained release can be restored exactly, even after
   its files were pruned.
-- **Start and restart:** `start_unit` republishes the committed release's files before
-  starting. Restart is the repair path for file drift.
-- **Remove:** stateless removal deletes `<app>/` after the unit is removed.
-- **Drift:** inventory reports each app's store entries with their measured hashes. `status`
-  adds `files` to `drift.fields` when a digest referenced by the current release is missing
-  or its content differs. Plan hashes don't include this observation, and a drifted store
-  doesn't block planning, because the next publish repairs it.
+- **Remove:** stateless removal and archive retirement remove the app's entries after the
+  unit is removed, then the directory when empty. This cleanup is best effort and outside
+  the removal outcome: a cache failure must not strand removal or archive retirement at
+  cleanup intent. A leftover entry is harmless; a later deploy of the same name verifies or
+  replaces it and its commit prunes the rest.
+- **Drift:** inventory reports each app's store entries with their measured hashes and
+  whether each is sealed. `status` adds `files` to `drift.fields` when a digest referenced by
+  the current release is missing, unsealed or differs. Plan hashes don't include this
+  observation, and a drifted store doesn't block planning, because the next start repairs
+  it.
 
 ## Generic mechanism and P08-11
 
@@ -164,7 +180,9 @@ Reference clones are in `/work/projects/references/` (`compose-spec`, `podman`, 
 - [x] **P11-01** Spec, wire, desired, plan, store, unit, lifecycle and drift as described above.
   **Acceptance:** spec refusals (path, overlap, reserved, size, private key, symlink); plan
   hash changes with content; old desired hashes unchanged; render mounts read-only; publish,
-  repair, prune and remove on a real filesystem; executor stages files before the unit and
-  republishes on start; status reports `files` drift.
+  repair (content, mode, links), prune and remove on a real filesystem, with overlapping
+  data left intact; executor stages files before the unit and republishes on every start,
+  including automatic rollback, resumed recovery and rollback after prune; status reports
+  `files` drift for missing, changed and unsealed entries.
 - [ ] **P11-02** Physical drill on the Pi (D3): deploy a distroless fixture running as uid
   65532 that reads a delivered file, change it, roll back, and confirm exact bytes each time.

@@ -3,53 +3,66 @@ package inventory
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
-	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/ShaulLavo/brine/internal/appfiles"
+	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
-func TestDiscoverAppsMeasuresDeliveredFiles(t *testing.T) {
+func TestDiscoverAppsObservesDeliveredFiles(t *testing.T) {
+	f := baseFixture()
+	f.files["/etc/passwd"] = "brine:x:1001:1001::/home/brine:/bin/sh\n"
+	f.files["/proc/self/status"] = "Uid:\t1001\t1001\t1001\t1001\n"
+	r := fakeRunner{"podman --remote=false secret ls --format {{.ID}} {{.Name}}": "immutable-secret brine.relay.token.v1\n"}
+	s := target.Snapshot{Runner: target.Runner{User: target.Known("brine")}, Apps: unknown[[]target.App]()}
+	(Collector{FS: f, Runner: r, RunnerUser: "brine"}).discoverApps(context.Background(), &s, "/home/brine", true, nil)
+	if s.Apps.Value == nil || len(*s.Apps.Value) != 1 {
+		t.Fatalf("apps %+v", s.Apps)
+	}
+	// The fixture home does not exist on test machines: a known empty store.
+	if files := (*s.Apps.Value)[0].Files; files == nil || files.Status != target.KnownStatus || files.Value == nil || len(*files.Value) != 0 {
+		t.Fatalf("files %+v", files)
+	}
+}
+
+func TestMeasureFilesReportsContentAndSeal(t *testing.T) {
 	content := `{"port":8787}`
 	name := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
-	store := "/home/brine/.local/share/brine/files/relay"
-	for _, tc := range []struct {
-		label  string
-		setup  func(fixtureFS)
-		status target.Status
-		want   []target.File
-	}{
-		{"measured", func(f fixtureFS) {
-			f.dirs[store] = []fs.DirEntry{fixtureEntry(name), fixtureEntry(".pending.tmp")}
-			f.files[store+"/"+name] = content
-		}, target.KnownStatus, []target.File{{Name: name, Hash: "sha256:" + name}}},
-		{"absent store", func(fixtureFS) {}, target.KnownStatus, []target.File{}},
-		{"unreadable directory", func(f fixtureFS) { f.failures[store] = errors.New("denied") }, target.Unknown, nil},
-		{"unreadable entry", func(f fixtureFS) {
-			f.dirs[store] = []fs.DirEntry{fixtureEntry(name)}
-			f.failures[store+"/"+name] = errors.New("denied")
-		}, target.Unknown, nil},
-	} {
-		t.Run(tc.label, func(t *testing.T) {
-			f := baseFixture()
-			f.files["/etc/passwd"] = "brine:x:1001:1001::/home/brine:/bin/sh\n"
-			f.files["/proc/self/status"] = "Uid:\t1001\t1001\t1001\t1001\n"
-			tc.setup(f)
-			r := fakeRunner{"podman --remote=false secret ls --format {{.ID}} {{.Name}}": "immutable-secret brine.relay.token.v1\n"}
-			s := target.Snapshot{Runner: target.Runner{User: target.Known("brine")}, Apps: unknown[[]target.App]()}
-			(Collector{FS: f, Runner: r, RunnerUser: "brine"}).discoverApps(context.Background(), &s, "/home/brine", true, nil)
-			if s.Apps.Value == nil || len(*s.Apps.Value) != 1 {
-				t.Fatalf("apps %+v", s.Apps)
-			}
-			files := (*s.Apps.Value)[0].Files
-			if files == nil || files.Status != tc.status {
-				t.Fatalf("files %+v", files)
-			}
-			if tc.want != nil && (files.Value == nil || fmt.Sprint(*files.Value) != fmt.Sprint(tc.want)) {
-				t.Fatalf("files %+v, want %+v", *files.Value, tc.want)
-			}
-		})
+	home := t.TempDir()
+	file := policy.File{Path: "/etc/relay.json", SHA256: "sha256:" + name, Content: []byte(content)}
+	if err := (appfiles.Store{Home: home}).Publish(t.Context(), "relay", []policy.File{file}); err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(home, appfiles.Directory, "relay", name)
+	if err := os.WriteFile(filepath.Join(home, appfiles.Directory, "relay", ".pending"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := func(sealed bool) string {
+		return fmt.Sprint([]target.File{{Name: name, Hash: file.SHA256, Sealed: sealed}})
+	}
+	if got := measureFiles(t.Context(), home, "relay"); got.Status != target.KnownStatus || fmt.Sprint(*got.Value) != want(true) {
+		t.Fatalf("sealed store %+v", got)
+	}
+	if err := os.Chmod(entry, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := measureFiles(t.Context(), home, "relay"); got.Status != target.KnownStatus || fmt.Sprint(*got.Value) != want(false) {
+		t.Fatalf("private entry %+v", got)
+	}
+	if got := measureFiles(t.Context(), home, "absent"); got.Status != target.KnownStatus || len(*got.Value) != 0 {
+		t.Fatalf("absent store %+v", got)
+	}
+	if err := os.Remove(entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(entry, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := measureFiles(t.Context(), home, "relay"); got.Status != target.Unknown {
+		t.Fatalf("unreadable entry %+v", got)
 	}
 }

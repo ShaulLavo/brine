@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/spec"
 )
 
@@ -34,6 +35,11 @@ func TestPlanCarriesDeliveredFileBytes(t *testing.T) {
 		"bad base64":    strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `"%%%"`, 1),
 		"wrong path":    strings.Replace(string(wire), `"path":"/etc/waffle-relay/relay.json"`, `"path":"/etc/other.json"`, 1),
 		"none sent":     strings.Replace(string(wire), `[{"path":"/etc/waffle-relay/relay.json","content":"eyJwb3J0Ijo4Nzg3fQ=="}]`, `[]`, 1),
+		"null files":    strings.Replace(string(wire), `[{"path":"/etc/waffle-relay/relay.json","content":"eyJwb3J0Ijo4Nzg3fQ=="}]`, `null`, 1),
+		"object files":  strings.Replace(string(wire), `[{"path":"/etc/waffle-relay/relay.json","content":"eyJwb3J0Ijo4Nzg3fQ=="}]`, `{}`, 1),
+		"byte array":    strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `[123,34,112,111,114,116,34,58,56,55,56,55,125]`, 1),
+		"unpadded":      strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `"eyJwb3J0Ijo4Nzg3fQ"`, 1),
+		"url base64":    strings.Replace(string(wire), `"eyJwb3J0Ijo4Nzg3fQ=="`, `"eyJwb3J0Ijo4Nzg3fQ-_"`, 1),
 	} {
 		if refused == string(wire) {
 			t.Fatalf("%s: replacement did not apply", name)
@@ -41,5 +47,48 @@ func TestPlanCarriesDeliveredFileBytes(t *testing.T) {
 		if _, err := decodePlan([]byte(refused)); err == nil {
 			t.Fatalf("%s: accepted", name)
 		}
+	}
+}
+
+func TestDeploymentCheckpointRefusesUndeclaredFileShapes(t *testing.T) {
+	raw, err := os.ReadFile("../spec/testdata/valid-minimal.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append(raw, []byte("\n[[files]]\npath=\"/etc/app.json\"\nsource=\"app.json\"\n")...)
+	wire, err := json.Marshal(DeploymentCheckpointArgs{Spec: string(raw), SchemaArtifacts: []data.SchemaArtifact{}, Files: []spec.DeliveredFile{{Path: "/etc/app.json", Content: []byte("{}")}}, PlanID: "sha256:" + strings.Repeat("a", 64), Step: "release"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeDeploymentCheckpointArgs(wire); err != nil {
+		t.Fatalf("valid checkpoint refused: %v", err)
+	}
+	for name, refused := range map[string]string{
+		"null files": strings.Replace(string(wire), `[{"path":"/etc/app.json","content":"e30="}]`, `null`, 1),
+		"byte array": strings.Replace(string(wire), `"e30="`, `[123,125]`, 1),
+	} {
+		if refused == string(wire) {
+			t.Fatalf("%s: replacement did not apply", name)
+		}
+		if _, err := decodeDeploymentCheckpointArgs([]byte(refused)); err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+	}
+}
+
+func TestWireArgsAlwaysEncodeFileArrays(t *testing.T) {
+	for _, value := range []any{PlanArgs{}, DeploymentCheckpointArgs{}} {
+		raw, err := json.Marshal(value)
+		if err != nil || !strings.Contains(string(raw), `"files":[]`) {
+			t.Fatalf("encoded %s: %v", raw, err)
+		}
+	}
+	raw, err := json.Marshal(PlanArgs{Files: []spec.DeliveredFile{{Path: "/etc/empty"}}})
+	if err != nil || !strings.Contains(string(raw), `"files":[{"path":"/etc/empty","content":""}]`) {
+		t.Fatalf("encoded %s: %v", raw, err)
+	}
+	files, err := decodeDeliveredFiles(json.RawMessage(`[{"path":"/etc/empty","content":""}]`))
+	if err != nil || len(files) != 1 || len(files[0].Content) != 0 {
+		t.Fatalf("empty file %+v: %v", files, err)
 	}
 }

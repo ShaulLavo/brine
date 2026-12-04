@@ -213,7 +213,7 @@ func (e *Executor) run(ctx context.Context, opID string, p plan.Plan, d policy.D
 			if err != nil {
 				return err
 			}
-			if err := x.publishFiles(ctx); err != nil {
+			if err := x.publishFiles(ctx, d.Files); err != nil {
 				return err
 			}
 			return e.Units.Stage(ctx, x.unit)
@@ -304,15 +304,26 @@ func (e *Executor) run(ctx context.Context, opID string, p plan.Plan, d policy.D
 	return x.terminal(ctx, Succeeded, nil)
 }
 
-// publishFiles writes the desired input's files before any unit that mounts them.
-func (x *execution) publishFiles(ctx context.Context) error {
-	if len(x.desired.Files) == 0 {
+// publishFiles writes files of a desired input before any unit that mounts them.
+func (x *execution) publishFiles(ctx context.Context, files []policy.File) error {
+	if len(files) == 0 {
 		return nil
 	}
 	if x.executor.Files == nil {
 		return errors.New("apply: delivered file store unavailable")
 	}
-	return x.executor.Files.Publish(ctx, x.plan.App, x.desired.Files)
+	return x.executor.Files.Publish(ctx, x.plan.App, files)
+}
+
+// startService republishes the files d mounts, then starts the unit. Every
+// start goes through it: a forward start, a resumed start after a crash, a
+// compensating start of the previous release and a lifecycle start. The store
+// is a cache, so no start may trust what an earlier step or process left there.
+func (x *execution) startService(ctx context.Context, d policy.Desired) error {
+	if err := x.publishFiles(ctx, d.Files); err != nil {
+		return err
+	}
+	return x.executor.Systemd.Start(ctx, x.service)
 }
 
 // pruneFiles keeps the committed and previous releases' files, so automatic
@@ -600,7 +611,7 @@ func (x *execution) fail(ctx context.Context, cause error) error {
 					return &boundaryRefusal{cause: errors.New("previous writer not settled")}
 				}
 			}
-			return x.executor.Systemd.Start(ctx, x.service)
+			return x.startService(ctx, x.previousDesired)
 		}); err != nil {
 			return x.terminal(ctx, RecoveryRequired, err)
 		}

@@ -113,6 +113,16 @@ type DeploymentCheckpointArgs struct {
 	Step            string                `json:"step"`
 	Database        string                `json:"database"`
 }
+
+// MarshalJSON encodes files as an array, [] when none: the host refuses null.
+func (a DeploymentCheckpointArgs) MarshalJSON() ([]byte, error) {
+	type wire DeploymentCheckpointArgs
+	if a.Files == nil {
+		a.Files = []spec.DeliveredFile{}
+	}
+	return json.Marshal(wire(a))
+}
+
 type deploymentCheckpointArgs struct {
 	Request DeploymentCheckpointArgs
 	App     spec.App

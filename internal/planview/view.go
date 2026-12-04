@@ -117,9 +117,6 @@ func project(p plan.Plan) presentation {
 				out.EnvironmentKeys = slices.Clone(c.Quadlet.EnvironmentKeys)
 				slices.Sort(out.EnvironmentKeys)
 				out.Files = policy.WithoutContent(c.Quadlet.Desired.Files)
-				if len(out.Files) == 0 {
-					out.Files = nil
-				}
 			}
 		case plan.StageCaddy:
 			if c.Caddy != nil {

@@ -386,17 +386,19 @@ func observedPortMatches(s target.Snapshot, r plan.CurrentRelease) bool {
 }
 
 // filesPresent requires every delivered digest of the release to be stored
-// with matching content. Retained entries of the previous release are allowed.
+// sealed, with matching content. Retained entries of the previous release are
+// allowed.
 func filesPresent(observed *[]target.File, files []policy.File) bool {
 	if observed == nil {
 		return false
 	}
-	measured := map[string]string{}
+	measured := map[string]target.File{}
 	for _, f := range *observed {
-		measured[f.Name] = f.Hash
+		measured[f.Name] = f
 	}
 	for _, f := range files {
-		if measured[strings.TrimPrefix(f.SHA256, "sha256:")] != f.SHA256 {
+		entry := measured[strings.TrimPrefix(f.SHA256, "sha256:")]
+		if !entry.Sealed || entry.Hash != f.SHA256 {
 			return false
 		}
 	}

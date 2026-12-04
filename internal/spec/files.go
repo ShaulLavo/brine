@@ -3,6 +3,8 @@ package spec
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -140,10 +142,19 @@ func (app *App) readFiles(filename string) error {
 	return checkFileContent(app.Files)
 }
 
-// DeliveredFile is the wire shape of one file in a plan request.
+// DeliveredFile is the wire shape of one file in a plan request: exactly
+// {"path", "content"}, content a padded standard base64 string.
 type DeliveredFile struct {
 	Path    string `json:"path"`
 	Content []byte `json:"content"`
+}
+
+// MarshalJSON always encodes content as a string, also for an empty file.
+func (f DeliveredFile) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}{f.Path, base64.StdEncoding.EncodeToString(f.Content)})
 }
 
 // DeliveredFiles returns the plan-request payload for resolved files.

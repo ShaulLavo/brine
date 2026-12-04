@@ -17,22 +17,47 @@ func entryPath(home string, f policy.File) string {
 	return filepath.Join(home, Directory, "relay", strings.TrimPrefix(f.SHA256, "sha256:"))
 }
 
-// measure hashes every entry of an app directory, as inventory does.
-func measure(t *testing.T, home, app string) map[string]string {
+// measure inspects an app directory the way inventory does.
+func measure(t *testing.T, home, app string) map[string]Entry {
 	t.Helper()
-	entries, err := os.ReadDir(filepath.Join(home, Directory, app))
+	entries, err := (Store{Home: home}).Inspect(t.Context(), app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := map[string]string{}
+	out := map[string]Entry{}
 	for _, entry := range entries {
-		content, err := os.ReadFile(filepath.Join(home, Directory, app, entry.Name())) // #nosec G304 -- Test-owned temporary store.
-		if err != nil {
-			t.Fatal(err)
-		}
-		out[entry.Name()] = digest(content)
+		out[entry.Name] = entry
 	}
 	return out
+}
+
+// sqliteTree places a database directory and an unrelated file inside the
+// app's store directory, as an overlapping persistent root admitted before the
+// store was reserved would.
+func sqliteTree(t *testing.T, home, app string) []string {
+	t.Helper()
+	directory := filepath.Join(home, Directory, app)
+	database := filepath.Join(directory, strings.Repeat("d", 64), "main")
+	if err := os.MkdirAll(database, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{filepath.Join(database, "app.db"), filepath.Join(directory, "notes.txt")}
+	for _, p := range paths {
+		if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return paths
+}
+
+func requireIntact(t *testing.T, paths []string) {
+	t.Helper()
+	for _, p := range paths {
+		got, err := os.ReadFile(p) // #nosec G304 -- Test-owned temporary tree.
+		if err != nil || string(got) != "data" {
+			t.Fatalf("cleanup touched %s: %q %v", p, got, err)
+		}
+	}
 }
 
 func TestPublishWritesReadOnlyEntriesAndIsIdempotent(t *testing.T) {
@@ -65,28 +90,48 @@ func TestPublishWritesReadOnlyEntriesAndIsIdempotent(t *testing.T) {
 }
 
 func TestPublishRepairsDriftedEntry(t *testing.T) {
-	home := t.TempDir()
-	s := Store{Home: home}
 	a := file("alpha")
-	if err := s.Publish(t.Context(), "relay", []policy.File{a}); err != nil {
-		t.Fatal(err)
-	}
-	p := entryPath(home, a)
-	if err := os.Chmod(p, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte("tampered"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	name := strings.TrimPrefix(a.SHA256, "sha256:")
-	if measured := measure(t, home, "relay"); measured[name] == a.SHA256 {
-		t.Fatalf("drift not set up: %+v", measured)
-	}
-	if err := s.Publish(t.Context(), "relay", []policy.File{a}); err != nil {
-		t.Fatal(err)
-	}
-	if measured := measure(t, home, "relay"); len(measured) != 1 || measured[name] != a.SHA256 {
-		t.Fatalf("drift not repaired: %+v", measured)
+	for label, drift := range map[string]func(t *testing.T, p string){
+		"content": func(t *testing.T, p string) {
+			if err := os.Chmod(p, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("tampered"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"mode": func(t *testing.T, p string) {
+			if err := os.Chmod(p, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"link": func(t *testing.T, p string) {
+			if err := os.Link(p, filepath.Join(t.TempDir(), "alias")); err != nil {
+				t.Skipf("hard links unavailable: %v", err)
+			}
+		},
+	} {
+		t.Run(label, func(t *testing.T) {
+			home := t.TempDir()
+			s := Store{Home: home}
+			if err := s.Publish(t.Context(), "relay", []policy.File{a}); err != nil {
+				t.Fatal(err)
+			}
+			if got := measure(t, home, "relay")[name]; !got.Sealed || got.Digest != a.SHA256 {
+				t.Fatalf("published entry %+v", got)
+			}
+			drift(t, entryPath(home, a))
+			if got := measure(t, home, "relay")[name]; got.Sealed && got.Digest == a.SHA256 {
+				t.Fatalf("drift not observed: %+v", got)
+			}
+			if err := s.Publish(t.Context(), "relay", []policy.File{a}); err != nil {
+				t.Fatal(err)
+			}
+			if measured := measure(t, home, "relay"); len(measured) != 1 || !measured[name].Sealed || measured[name].Digest != a.SHA256 {
+				t.Fatalf("drift not repaired: %+v", measured)
+			}
+		})
 	}
 }
 
@@ -130,15 +175,19 @@ func TestPruneKeepsOnlyListedDigestsPerApp(t *testing.T) {
 	if err := s.Publish(t.Context(), "other", []policy.File{a}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, Directory, "relay", ".abandoned.tmp"), nil, 0o600); err != nil {
+	abandoned := filepath.Join(home, Directory, "relay", ".ABCDEFGHIJKLMNOPQRSTUVWXYZ.tmp")
+	if err := os.WriteFile(abandoned, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Prune(t.Context(), "relay", []string{b.SHA256, c.SHA256}); err != nil {
 		t.Fatal(err)
 	}
 	measured := measure(t, home, "relay")
-	if len(measured) != 2 || measured[strings.TrimPrefix(b.SHA256, "sha256:")] != b.SHA256 || measured[strings.TrimPrefix(c.SHA256, "sha256:")] != c.SHA256 {
+	if len(measured) != 2 || measured[strings.TrimPrefix(b.SHA256, "sha256:")].Digest != b.SHA256 || measured[strings.TrimPrefix(c.SHA256, "sha256:")].Digest != c.SHA256 {
 		t.Fatalf("pruned to %+v", measured)
+	}
+	if _, err := os.Lstat(abandoned); !os.IsNotExist(err) {
+		t.Fatalf("abandoned temporary file remains: %v", err)
 	}
 	if other := measure(t, home, "other"); len(other) != 1 {
 		t.Fatalf("pruned another app: %+v", other)
@@ -146,6 +195,27 @@ func TestPruneKeepsOnlyListedDigestsPerApp(t *testing.T) {
 	if err := s.Prune(t.Context(), "absent", nil); err != nil {
 		t.Fatalf("missing directory: %v", err)
 	}
+}
+
+func TestCleanupNeverRemovesOverlappingData(t *testing.T) {
+	home := t.TempDir()
+	s := Store{Home: home}
+	a := file("alpha")
+	if err := s.Publish(t.Context(), "relay", []policy.File{a}); err != nil {
+		t.Fatal(err)
+	}
+	data := sqliteTree(t, home, "relay")
+	if err := s.Prune(t.Context(), "relay", nil); err != nil {
+		t.Fatal(err)
+	}
+	requireIntact(t, data)
+	if _, err := os.Lstat(entryPath(home, a)); !os.IsNotExist(err) {
+		t.Fatalf("unretained entry remains: %v", err)
+	}
+	if err := s.Remove(t.Context(), "relay"); err != nil {
+		t.Fatalf("remove with unrelated data: %v", err)
+	}
+	requireIntact(t, data)
 }
 
 func TestRemoveDeletesOnlyThatApp(t *testing.T) {
@@ -169,6 +239,28 @@ func TestRemoveDeletesOnlyThatApp(t *testing.T) {
 	}
 	if err := (Store{Home: t.TempDir()}).Remove(t.Context(), "relay"); err != nil {
 		t.Fatalf("remove without a store: %v", err)
+	}
+}
+
+func TestInspectMissingStoreIsEmpty(t *testing.T) {
+	for _, home := range []string{t.TempDir(), filepath.Join(t.TempDir(), "absent")} {
+		entries, err := (Store{Home: home}).Inspect(t.Context(), "relay")
+		if err != nil || entries == nil || len(entries) != 0 {
+			t.Fatalf("inspect %q: %+v %v", home, entries, err)
+		}
+	}
+}
+
+func TestPublishCreatesPrivateStoreDirectories(t *testing.T) {
+	home := t.TempDir()
+	if err := (Store{Home: home}).Publish(t.Context(), "relay", []policy.File{file("alpha")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{".local", ".local/share", ".local/share/brine", Directory, Directory + "/relay"} {
+		info, err := os.Lstat(filepath.Join(home, p))
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Fatalf("store component %s: %v %v", p, info, err)
+		}
 	}
 }
 

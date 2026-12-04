@@ -25,7 +25,7 @@ func (x *execution) startWriter(ctx context.Context) error {
 		}
 	}
 	x.started = true
-	return x.executor.Systemd.Start(ctx, x.service)
+	return x.startService(ctx, x.desired)
 }
 
 func (x *execution) clearWriterStart(ctx context.Context) error {

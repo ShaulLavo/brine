@@ -85,10 +85,12 @@ type App struct {
 	Files *Observation[[]File] `json:"files,omitempty"`
 }
 
-// File is one measured delivered-file store entry.
+// File is one measured delivered-file store entry. Sealed reports a regular,
+// single-link, runner-owned inode with mode 0444, readable by any container uid.
 type File struct {
-	Name string `json:"name"`
-	Hash string `json:"hash"`
+	Name   string `json:"name"`
+	Hash   string `json:"hash"`
+	Sealed bool   `json:"sealed"`
 }
 
 // UnitsAbsent requires measured absence of all owned units, not an unknown list.

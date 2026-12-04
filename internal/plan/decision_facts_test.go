@@ -299,7 +299,7 @@ func TestSnapshotFieldsHaveExplicitClassification(t *testing.T) {
 		reflect.TypeFor[target.CaddyConfigSet]():           {"generation", "files"},
 		reflect.TypeFor[target.CaddyFile]():                {"name", "hash"},
 		reflect.TypeFor[target.App]():                      {"committed_port_reservation", "unit_active", "name", "image", "allocated_host_port", "quadlet_units", "secrets", "udp_publication", "files"},
-		reflect.TypeFor[target.File]():                     {"name", "hash"},
+		reflect.TypeFor[target.File]():                     {"name", "hash", "sealed"},
 		reflect.TypeFor[target.CommittedPortReservation](): {"release_id", "port"},
 		reflect.TypeFor[target.Image]():                    {"digest", "platform"},
 		reflect.TypeFor[target.Platform]():                 {"os", "arch"},

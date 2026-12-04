@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -34,6 +35,8 @@ var (
 	appPattern    = regexp.MustCompile(`^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	entryPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// temporaryPattern matches Publish's temporary names ("." + rand.Text() + ".tmp").
+	temporaryPattern = regexp.MustCompile(`^\.[A-Z2-7]{26}\.tmp$`)
 )
 
 // ErrInvalid refuses malformed app names, digests or store entries.
@@ -68,7 +71,9 @@ func (s Store) open(app string) (*os.Root, string, error) {
 }
 
 // Publish writes every file into the app directory with mode 0444. An existing
-// entry with the right bytes is kept; a wrong one is replaced atomically.
+// sealed entry with the right bytes is kept; any other entry is replaced
+// atomically. Newly created directories are synced into their parents, so a
+// unit staged after Publish never outlives its bind source across a crash.
 func (s Store) Publish(ctx context.Context, app string, files []policy.File) error {
 	if len(files) == 0 {
 		return nil
@@ -97,7 +102,7 @@ func publishOne(root *os.Root, directory string, f policy.File) error {
 		return ErrInvalid
 	}
 	name := path.Join(directory, strings.TrimPrefix(f.SHA256, "sha256:"))
-	if current, err := readEntry(root, name); err == nil && digest(current) == f.SHA256 {
+	if entry, err := readEntry(root, name); err == nil && entry.Sealed && entry.Digest == f.SHA256 {
 		return nil
 	}
 	temporary := path.Join(directory, "."+rand.Text()+".tmp")
@@ -131,70 +136,173 @@ func writeTemporary(root *os.Root, name string, content []byte) error {
 	return file.Close()
 }
 
-// readEntry reads a regular, bounded entry without following a final symlink.
-func readEntry(root *os.Root, name string) ([]byte, error) {
-	info, err := root.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > spec.MaxFileBytes {
-		return nil, ErrInvalid
-	}
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = file.Close() }()
-	return io.ReadAll(io.LimitReader(file, spec.MaxFileBytes+1))
+// Entry is one measured store entry. Digest is the SHA-256 of its content.
+// Sealed reports the state Publish leaves: a regular file with one link, owned
+// by this process's user, with mode 0444, so any container uid can read it and
+// none can write it.
+type Entry struct {
+	Name   string
+	Digest string
+	Sealed bool
 }
 
-// Prune removes entries of app outside keep (digests), including abandoned
-// temporary files. A missing app directory is already pruned.
+// readEntry reads a bounded entry without following a final symlink. Publish
+// and Inspect share it, so drift reports exactly what publication repairs.
+func readEntry(root *os.Root, name string) (Entry, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return Entry{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > spec.MaxFileBytes {
+		return Entry{}, ErrInvalid
+	}
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return Entry{}, err
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return Entry{}, ErrInvalid
+	}
+	content, err := io.ReadAll(io.LimitReader(file, spec.MaxFileBytes+1))
+	if err != nil {
+		return Entry{}, err
+	}
+	if len(content) > spec.MaxFileBytes {
+		return Entry{}, ErrInvalid
+	}
+	return Entry{Name: path.Base(name), Digest: digest(content), Sealed: sealed(opened)}, nil
+}
+
+func sealed(info fs.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && info.Mode().IsRegular() && info.Mode().Perm() == 0o444 && st.Nlink == 1 && int(st.Uid) == os.Geteuid()
+}
+
+// Inspect measures every content-addressed entry of app, sorted by name. A
+// missing app directory is an empty store. Other names are not store entries
+// and are skipped. Any unreadable entry fails the whole measurement.
+func (s Store) Inspect(ctx context.Context, app string) ([]Entry, error) {
+	root, directory, err := s.open(app)
+	if errors.Is(err, fs.ErrNotExist) {
+		return []Entry{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	names, err := readDirectory(root, directory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return []Entry{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	entries := []Entry{}
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !entryPattern.MatchString(name) {
+			continue
+		}
+		entry, err := readEntry(root, path.Join(directory, name))
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// Prune removes the app's content-addressed entries outside keep (digests) and
+// abandoned temporary files. Cleanup removes only regular files under store
+// names and never recurses, so unrelated data in the directory survives. A
+// missing app directory is already pruned.
 func (s Store) Prune(ctx context.Context, app string, keep []string) error {
 	root, directory, err := s.open(app)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	if err := prune(ctx, root, directory, keep); err != nil {
+		return err
+	}
+	return syncDirectory(root, directory)
+}
+
+// Remove prunes every entry of app after its unit is gone, then removes the
+// directory if nothing else remains in it.
+func (s Store) Remove(ctx context.Context, app string) error {
+	root, directory, err := s.open(app)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := prune(ctx, root, directory, nil); err != nil {
+		return err
+	}
+	err = root.Remove(directory)
+	if err == nil {
+		return syncDirectory(root, Directory)
+	}
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+		return nil
+	}
+	return err
+}
+
+func prune(ctx context.Context, root *os.Root, directory string, keep []string) error {
 	retained := map[string]bool{}
 	for _, d := range keep {
 		retained[strings.TrimPrefix(d, "sha256:")] = true
 	}
-	entries, err := readDirectory(root, directory)
+	names, err := readDirectory(root, directory)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
+	for _, name := range names {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if retained[entry.Name()] {
+		if retained[name] || !storeName(name) {
 			continue
 		}
-		if err := root.RemoveAll(path.Join(directory, entry.Name())); err != nil {
+		if err := removeRegular(root, path.Join(directory, name)); err != nil {
 			return err
 		}
 	}
-	return syncDirectory(root, directory)
+	return nil
 }
 
-// Remove deletes the app's whole directory after its unit is gone.
-func (s Store) Remove(_ context.Context, app string) error {
-	root, directory, err := s.open(app)
+func storeName(name string) bool {
+	return entryPattern.MatchString(name) || temporaryPattern.MatchString(name)
+}
+
+// removeRegular unlinks name only when it is a regular file.
+func removeRegular(root *os.Root, name string) error {
+	info, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
-	if err := root.RemoveAll(directory); err != nil {
-		return err
+	if !info.Mode().IsRegular() {
+		return nil
 	}
-	return syncDirectory(root, Directory)
+	err = root.Remove(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
-func readDirectory(root *os.Root, directory string) ([]fs.DirEntry, error) {
+func readDirectory(root *os.Root, directory string) ([]string, error) {
 	info, err := root.Lstat(directory)
 	if err != nil {
 		return nil, err
@@ -207,28 +315,49 @@ func readDirectory(root *os.Root, directory string) ([]fs.DirEntry, error) {
 		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
-	return dir.ReadDir(-1)
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 // ensureDirectory creates each store component as a private directory and
-// refuses symlinks or other file types on the way.
+// refuses symlinks or other file types on the way. A component it creates is
+// synced into its parent before the next one.
 func ensureDirectory(root *os.Root, directory string) error {
 	current := ""
 	for _, component := range strings.Split(directory, "/") {
+		parent := current
 		current = path.Join(current, component)
-		err := root.Mkdir(current, 0o700)
-		if err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-		info, err := root.Lstat(current)
+		created, err := mkdir(root, current)
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() {
-			return ErrInvalid
+		if !created {
+			continue
+		}
+		if err := syncDirectory(root, path.Join(".", parent)); err != nil {
+			return err
 		}
 	}
 	return root.Chmod(directory, 0o700)
+}
+
+func mkdir(root *os.Root, name string) (bool, error) {
+	err := root.Mkdir(name, 0o700)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return false, err
+	}
+	info, statErr := root.Lstat(name)
+	if statErr != nil {
+		return false, statErr
+	}
+	if !info.IsDir() {
+		return false, ErrInvalid
+	}
+	return err == nil, nil
 }
 
 func syncDirectory(root *os.Root, directory string) error {

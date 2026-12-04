@@ -231,10 +231,17 @@ func (u lazyUnits) Remove(ctx context.Context, name, hash string) error {
 	if err := u.withManager(func(m *quadlet.Manager) error { return m.Remove(ctx, name, hash) }); err != nil {
 		return err
 	}
-	return u.removeFiles(ctx, name)
+	u.removeFiles(ctx, name)
+	return nil
 }
-func (u lazyUnits) removeFiles(ctx context.Context, name string) error {
-	return appfiles.Store{Home: u.home}.Remove(ctx, strings.TrimSuffix(name, ".container"))
+
+// removeFiles is best effort and outside the removal outcome. The store is a
+// cache of plan bytes that nothing reads once the unit is gone, so a failure
+// must not strand a removal or archive retirement. A leftover entry is
+// harmless: a later deploy of the same name verifies or replaces it and its
+// commit prunes the rest.
+func (u lazyUnits) removeFiles(ctx context.Context, name string) {
+	_ = appfiles.Store{Home: u.home}.Remove(ctx, strings.TrimSuffix(name, ".container"))
 }
 
 func diagnosticMinimumFreeDiskBytes(ctx context.Context) (uint64, error) {
@@ -252,7 +259,8 @@ func (u lazyUnits) RemoveArchived(ctx context.Context, name, hash string) error 
 	if err := u.withManager(func(m *quadlet.Manager) error { return m.RemoveArchived(ctx, name, hash) }); err != nil {
 		return err
 	}
-	return u.removeFiles(ctx, name)
+	u.removeFiles(ctx, name)
+	return nil
 }
 
 func (u lazyUnits) InspectArchiveRemove(ctx context.Context, name, hash string) (bool, error) {

@@ -22,9 +22,10 @@ func TestStatusReportsDeliveredFileDrift(t *testing.T) {
 		state    string
 		fields   []string
 	}{
-		{"present with retained previous", new(target.Known([]target.File{{Name: name, Hash: file.SHA256}, {Name: retained, Hash: "sha256:" + retained}})), "in_sync", []string{}},
+		{"present with retained previous", new(target.Known([]target.File{{Name: name, Hash: file.SHA256, Sealed: true}, {Name: retained, Hash: "sha256:" + retained}})), "in_sync", []string{}},
+		{"unsealed", new(target.Known([]target.File{{Name: name, Hash: file.SHA256}})), "drifted", []string{"files"}},
 		{"missing", new(target.Known([]target.File{})), "drifted", []string{"files"}},
-		{"changed", new(target.Known([]target.File{{Name: name, Hash: "sha256:" + strings.Repeat("e", 64)}})), "drifted", []string{"files"}},
+		{"changed", new(target.Known([]target.File{{Name: name, Hash: "sha256:" + strings.Repeat("e", 64), Sealed: true}})), "drifted", []string{"files"}},
 		{"unknown", new(target.Observation[[]target.File]{Status: target.Unknown}), "unknown", []string{}},
 		{"unobserved", nil, "unknown", []string{}},
 	} {
