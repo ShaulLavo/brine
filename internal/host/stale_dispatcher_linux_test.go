@@ -49,12 +49,12 @@ func TestDispatcherThatOutlivedAnUpgradeRefusesUnderTheLease(t *testing.T) {
 		if state != nil || result.Classify(err).Code() != result.HostVersionMismatch {
 			t.Fatalf("mode %d after the swap: %v %v", mode, state, err)
 		}
-		assertGateLock(t, "lock", false)
+		assertGateLock(t, false)
 	}
 	if _, err := readControlInventory(t.Context(), dir); result.Classify(err).Code() != result.HostVersionMismatch {
 		t.Fatal("inventory after the swap:", err)
 	}
-	assertGateLock(t, "lock", false)
+	assertGateLock(t, false)
 }
 
 func writeExecutable(t *testing.T, path string) {
