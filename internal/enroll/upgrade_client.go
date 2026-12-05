@@ -3,10 +3,8 @@ package enroll
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"debug/buildinfo"
 	"debug/elf"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -86,8 +84,7 @@ func ReadHostBinary(path string) (HostBinary, error) {
 	if identity.Source == nil {
 		return HostBinary{}, result.New(result.InvalidUsage, errors.New("host binary "+identity.Unclaimed()))
 	}
-	sum := sha256.Sum256(raw)
-	return HostBinary{Bytes: raw, Build: hex.EncodeToString(sum[:]), Source: *identity.Revision}, nil
+	return HostBinary{Bytes: raw, Build: buildsource.BytesSHA256(raw), Source: *identity.Revision}, nil
 }
 
 func (b HostBinary) machine() (elf.Machine, error) {
