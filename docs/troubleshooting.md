@@ -117,11 +117,11 @@ Match User brine
 Match all
 ```
 
-Install it as root with mode `0644`, then check it before reloading. Replace `CLIENT_IP` and `SERVER_IP` with the addresses of your deploy connection:
+Install it as root with mode `0644`, then check it before reloading. Replace `CLIENT_HOST`, `CLIENT_IP`, `SERVER_IP` and `SERVER_PORT` with the values of your real deploy connection, so `Match Host`, `Match Address` and `Match LocalPort` rules are evaluated the way sshd will for that login:
 
 ```sh
 sudo sshd -t
-sudo sshd -T -C user=brine,host=localhost,addr=CLIENT_IP,laddr=SERVER_IP,lport=22 \
+sudo sshd -T -C user=brine,host=CLIENT_HOST,addr=CLIENT_IP,laddr=SERVER_IP,lport=SERVER_PORT \
   | grep -Ei '^(authenticationmethods|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication) '
 sudo systemctl reload ssh.service
 brine status --target NAME
