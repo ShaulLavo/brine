@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/localexec"
@@ -69,11 +70,40 @@ func unknown[T any]() target.Observation[T] { return target.Observation[T]{Statu
 func absent[T any]() target.Observation[T]  { return target.Observation[T]{Status: target.Absent} }
 func digest(b []byte) string                { h := sha256.Sum256(b); return "sha256:" + hex.EncodeToString(h[:]) }
 
-func (c Collector) probe(ctx context.Context, limit int, p string, args ...string) (string, error) {
-	timeout := c.ProbeTimeout
-	if timeout <= 0 {
-		timeout = defaultProbeTimeout
+// versionProbeTimeout bounds each runtime version probe. Deploy planning
+// refuses an unknown runtime version, and a first podman start with a cold page
+// cache took 2.6 s on an idle arm64 host.
+const versionProbeTimeout = 10 * time.Second
+
+func (c Collector) probeTimeout() time.Duration {
+	if c.ProbeTimeout > 0 {
+		return c.ProbeTimeout
 	}
+	return defaultProbeTimeout
+}
+
+// probesAfterVersionJoin counts the probes that run after the version probes
+// join: the passt package fallback, which needs passt's probed version.
+const probesAfterVersionJoin = 1
+
+// versionProbeBudget bounds the version probes, which run alongside the serial
+// probes. They may use only time that the probes after their join cannot need
+// at their own caps, so they never end a collection that would otherwise fit
+// its deadline. The budget never drops below the collector's per-probe
+// timeout, and the caller's deadline still bounds every probe.
+func (c Collector) versionProbeBudget(ctx context.Context) time.Duration {
+	budget := versionProbeTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)-probesAfterVersionJoin*c.probeTimeout())
+	}
+	return max(budget, c.probeTimeout())
+}
+
+func (c Collector) probe(ctx context.Context, limit int, p string, args ...string) (string, error) {
+	return c.probeWithin(ctx, c.probeTimeout(), limit, p, args...)
+}
+
+func (c Collector) probeWithin(ctx context.Context, timeout time.Duration, limit int, p string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, e := c.Runner.CaptureStdout(ctx, limit, p, args...)
@@ -193,12 +223,9 @@ func (c Collector) collect(ctx context.Context, req collectionRequest) (target.S
 	if e != nil {
 		return s, e
 	}
-	s.Versions = target.Versions{Systemd: c.version(ctx, "systemctl", []string{"--version"}), Podman: c.version(ctx, "podman", []string{"version", "--format", "json"}), Passt: c.version(ctx, "passt", []string{"--version"}), Caddy: c.version(ctx, "caddy", []string{"version"}), Litestream: c.litestreamVersion(ctx)}
-	if s.Versions.Passt.Status == target.Unknown {
-		if out, err := c.probe(ctx, versionOutputLimit, "dpkg-query", "-W", "-f=${Version}", "passt"); err == nil && versionToken.MatchString(out) && regexp.MustCompile(`^[0-9]`).MatchString(out) {
-			s.Versions.Passt = target.Known(out)
-		}
-	}
+	versions := c.startRuntimeVersions(ctx)
+	defer versions.stop()
+	litestream := c.litestreamVersion(ctx)
 	if _, e = c.FS.ReadFile(ctx, "/sys/fs/cgroup/cgroup.controllers"); e == nil {
 		s.CgroupV2 = target.Known(true)
 	} else if errors.Is(e, fs.ErrNotExist) {
@@ -235,10 +262,17 @@ func (c Collector) collect(ctx context.Context, req collectionRequest) (target.S
 		attachCommittedPorts(&s, control)
 	}
 	if e = c.caddy(ctx, &s); e != nil {
+		s.Versions = versions.stop()
+		s.Versions.Litestream = litestream
 		return s, e
 	}
 	if !c.hostOnly {
 		c.images(ctx, &s, home, req, artifacts)
+	}
+	s.Versions = versions.wait()
+	s.Versions.Litestream = litestream
+	if s.Versions.Passt.Status == target.Unknown {
+		s.Versions.Passt = c.passtPackageVersion(ctx)
 	}
 	if err := ctx.Err(); err != nil {
 		return s, err
@@ -276,8 +310,58 @@ func osRelease(data string) (map[string]string, error) {
 
 var versionToken = regexp.MustCompile(`^[!-~]{1,128}$`)
 
-func (c Collector) version(ctx context.Context, p string, args []string) target.Observation[string] {
-	s, e := c.probe(ctx, versionOutputLimit, p, args...)
+// startRuntimeVersions starts the systemd, podman, caddy and passt version
+// probes alongside the rest of collection, so a slow or hung one costs only
+// the time by which it outlasts the serial probes.
+func (c Collector) startRuntimeVersions(ctx context.Context) *pendingVersions {
+	budget := c.versionProbeBudget(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	p := &pendingVersions{cancel: cancel}
+	for _, probe := range []struct {
+		observation *target.Observation[string]
+		path        string
+		args        []string
+	}{
+		{&p.versions.Systemd, "systemctl", []string{"--version"}},
+		{&p.versions.Podman, "podman", []string{"version", "--format", "json"}},
+		{&p.versions.Passt, "passt", []string{"--version"}},
+		{&p.versions.Caddy, "caddy", []string{"version"}},
+	} {
+		p.probes.Go(func() { *probe.observation = c.version(ctx, budget, probe.path, probe.args) })
+	}
+	return p
+}
+
+// pendingVersions holds version probes still running alongside collection.
+type pendingVersions struct {
+	versions target.Versions
+	probes   sync.WaitGroup
+	cancel   context.CancelFunc
+}
+
+// wait returns the versions once every probe has answered or hit its budget.
+func (p *pendingVersions) wait() target.Versions {
+	p.probes.Wait()
+	p.cancel()
+	return p.versions
+}
+
+// stop ends the probes still running, leaving their versions unknown.
+func (p *pendingVersions) stop() target.Versions {
+	p.cancel()
+	return p.wait()
+}
+
+func (c Collector) passtPackageVersion(ctx context.Context) target.Observation[string] {
+	out, err := c.probe(ctx, versionOutputLimit, "dpkg-query", "-W", "-f=${Version}", "passt")
+	if err != nil || !versionToken.MatchString(out) || !regexp.MustCompile(`^[0-9]`).MatchString(out) {
+		return unknown[string]()
+	}
+	return target.Known(out)
+}
+
+func (c Collector) version(ctx context.Context, timeout time.Duration, p string, args []string) target.Observation[string] {
+	s, e := c.probeWithin(ctx, timeout, versionOutputLimit, p, args...)
 	if e != nil {
 		if errors.Is(e, fs.ErrNotExist) || errors.Is(e, exec.ErrNotFound) {
 			return absent[string]()

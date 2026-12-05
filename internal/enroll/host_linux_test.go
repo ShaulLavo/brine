@@ -6,18 +6,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
 	"github.com/ShaulLavo/brine/internal/localexec"
 )
 
+// fakeAdmin serializes calls because inventory runs version probes concurrently.
 type fakeAdmin struct {
+	mu       sync.Mutex
 	commands []localexec.Command
 	handle   func(localexec.Command) (localexec.Result, error)
 }
 
 func (f *fakeAdmin) Execute(_ context.Context, c localexec.Command) (localexec.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.commands = append(f.commands, c)
 	return f.handle(c)
 }
