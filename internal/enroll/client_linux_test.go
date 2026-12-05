@@ -40,6 +40,8 @@ type operatorFake struct {
 	tempDirectory     string
 	tempReply         []byte
 	failUpload        bool
+	refuseAction      string
+	refusalStdout     []byte
 }
 
 func (f *operatorFake) RunInput(ctx context.Context, c localexec.Command) (localexec.Output, error) {
@@ -89,13 +91,16 @@ func (f *operatorFake) RunInput(ctx context.Context, c localexec.Command) (local
 			return localexec.Output{}, f.cleanupError
 		}
 		return localexec.Output{}, nil
-	case strings.HasSuffix(remote, "/brine host enrollment"):
+	case strings.HasSuffix(remote, "/brine host enrollment --json"):
 		var request HostRequest
 		if err = json.Unmarshal(c.Stdin, &request); err != nil {
 			return localexec.Output{}, err
 		}
 		if request.Action == "probe" && f.refuseProbe {
 			return localexec.Output{}, errors.New("unsafe SSH environment")
+		}
+		if request.Action == f.refuseAction {
+			return localexec.Output{Stdout: f.refusalStdout, Stderr: []byte("error: host refusal\n")}, errors.New("exit status 4")
 		}
 		if request.Action == "apply" {
 			var raw map[string]json.RawMessage

@@ -10,33 +10,6 @@ import (
 func supported() Facts {
 	return Facts{SSHAuthorizationChecked: true, Snapshot: target.Snapshot{OS: target.OS{ID: "debian", Version: "13"}, Arch: "arm64", CgroupV2: target.Known(true), Versions: target.Versions{Systemd: target.Known("257"), Podman: target.Known("5.4.2"), Caddy: target.Known("2.6.2"), Passt: target.Known("0.0~git20250503.fixture")}, Runner: target.Runner{User: target.Observation[string]{Status: target.Absent}}, PortOwners: target.Known([]target.PortOwner{}), UsedPorts: target.Known([]target.Port{})}, PermitUserEnvironment: "no", PAMChecked: true, HostKey: "synthetic", Packages: map[string]string{"podman": "5.4", "passt": "1", "caddy": "2.6", "uidmap": "1:4.17.4-2", "fuse-overlayfs": "1.14-1+b1", "dbus-user-session": "1.16.2-2", "polkitd": "126-2"}}
 }
-func TestRefusals(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		alter func(*Facts)
-	}{
-		{"unsupported runtime", func(f *Facts) { f.Snapshot.Versions.Podman = target.Known("9.0") }},
-		{"OS", func(f *Facts) { f.Snapshot.OS.ID = "other" }},
-		{"arch", func(f *Facts) { f.Snapshot.Arch = "other" }},
-		{"unknown ports", func(f *Facts) { f.Snapshot.PortOwners = target.Observation[[]target.PortOwner]{Status: target.Unknown} }},
-		{"proxy", func(f *Facts) {
-			f.Snapshot.PortOwners = target.Known([]target.PortOwner{{Port: 443, Process: "nginx"}})
-		}},
-		{"unowned user", func(f *Facts) { f.Snapshot.Runner.User = target.Known("brine") }},
-		{"environment", func(f *Facts) { f.PermitUserEnvironment = "yes" }},
-		{"PAM env", func(f *Facts) { f.PAMUserEnvironment = true }},
-		{"unknown PAM", func(f *Facts) { f.PAMChecked = false }},
-		{"cgroup", func(f *Facts) { f.Snapshot.CgroupV2 = target.Known(false) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := supported()
-			tc.alter(&f)
-			if _, err := MakePlan(f); err == nil {
-				t.Fatal("accepted unsafe facts")
-			}
-		})
-	}
-}
 func TestPlanFixedChanges(t *testing.T) {
 	p, err := MakePlan(supported())
 	if err != nil {

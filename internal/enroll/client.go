@@ -16,6 +16,7 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/localexec"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/transport"
 )
 
@@ -71,9 +72,41 @@ func (c Client) execWithForkFallback(ctx context.Context, path string, buildArgs
 		out, err = c.execRaw(ctx, path, buildArgs(false), input, timeout)
 	}
 	if err != nil {
+		if refusal := hostRefusal(out.Stdout); refusal != nil {
+			return nil, refusal
+		}
 		return nil, c.failExec(out.Stderr)
 	}
 	return out.Stdout, nil
+}
+
+var refusedFactName = regexp.MustCompile(`^[a-z0-9_]+(?:\.[a-z0-9_-]+)?$`)
+
+// hostRefusal restores the typed enrollment refusal from the host command's
+// machine failure envelope. Anything else, including a fact or reason outside
+// the fixed vocabulary, falls back to the generic SSH failure.
+func hostRefusal(stdout []byte) *result.Error {
+	var envelope struct {
+		Error *struct {
+			Code    result.Code                  `json:"code"`
+			Details result.EnrollmentDiagnostics `json:"details"`
+		} `json:"error"`
+	}
+	// A body that is not an envelope leaves Error nil and keeps the generic failure.
+	_ = json.Unmarshal(stdout, &envelope)
+	if envelope.Error == nil || envelope.Error.Code != result.EnrollmentRefused {
+		return nil
+	}
+	facts := envelope.Error.Details.Facts
+	if len(facts) == 0 {
+		return nil
+	}
+	for _, fact := range facts {
+		if !refusedFactName.MatchString(fact.Fact) || !refusalReasons[fact.Reason] {
+			return nil
+		}
+	}
+	return result.EnrollmentRefusal(errors.New("host enrollment refused"), envelope.Error.Details)
 }
 
 func (c Client) execAdminSSH(ctx context.Context, dest, remoteCommand string, input []byte, timeout time.Duration, includeFork *bool) ([]byte, error) {
@@ -222,7 +255,7 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	if facts[1] == "0" {
 		prefix = ""
 	}
-	remoteCmd := prefix + dir + "/brine host enrollment"
+	remoteCmd := prefix + dir + "/brine host enrollment --json"
 	confirmed := ""
 	call := func(action, key string, verifyOnly bool) ([]byte, error) {
 		data, err := json.Marshal(HostRequest{Action: action, IdentityKey: identityKey, DeployKey: key, Confirmed: confirmed, VerifyOnly: verifyOnly})
@@ -263,8 +296,10 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 		if err != nil {
 			return err
 		}
-		if o.Finish && len(plan.MissingPackages) != 0 {
-			return errors.New("finish requires every runtime package to be installed")
+		if o.Finish {
+			if err := missingPackagesRefusal(plan.MissingPackages); err != nil {
+				return err
+			}
 		}
 		if o.Finish {
 			plan.Changes = []string{"Verify the original enrollment, installed assets and restricted deploy connection.", "Remove only journaled verification fixtures and record the verified empty runtime metadata.", "Write the private client target config after all checks pass."}
@@ -370,11 +405,12 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	if err = json.Unmarshal(data, &verified); err != nil {
 		return err
 	}
-	if _, err = MakePlan(verified); err != nil {
+	plan, err := MakePlan(verified)
+	if err != nil {
 		return err
 	}
-	if len(verified.Packages) != len(requiredPackages) {
-		return errors.New("post-enrollment runtime packages are missing")
+	if err = missingPackagesRefusal(plan.MissingPackages); err != nil {
+		return err
 	}
 	if !verified.OwnedRunner || verified.Snapshot.Runner.Linger.Value == nil || !*verified.Snapshot.Runner.Linger.Value {
 		return errors.New("post-enrollment inventory did not verify the runner")

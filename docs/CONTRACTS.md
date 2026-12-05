@@ -423,6 +423,7 @@ Human output identifies the local scope and shows each tool's requirement and ve
 | `transport_invalid_target` | 2 | false | The SSH target configuration is invalid. |
 | `transport_failure` | 1 | false | The SSH transport failed; reconcile before retrying any mutation. |
 | `transport_invalid_response` | 1 | false | The SSH dispatcher response is invalid. |
+| `enrollment_refused` | 4 | false | Enrollment refused by host inventory; error.details names each refused host fact. |
 
 | Exit | Category |
 | --- | --- |
@@ -1200,6 +1201,25 @@ Required tests include missing and incomplete declarations with no changes, inco
 The upstream manuals for [Quadlet](https://docs.podman.io/en/stable/markdown/podman-systemd.unit.5.html), [Caddy admin API](https://caddyserver.com/docs/api), [Litestream S3-compatible storage](https://litestream.io/guides/s3-compatible/) and [Litestream caveats](https://litestream.io/tips/) are useful starting points; implementation must pin and test actual installed versions.
 
 ## Operator enrollment
+
+### Enrollment refusal
+
+When host inventory rules out enrollment, the probe, the verification before finishing, or the post-enrollment check returns `enrollment_refused` (exit 4). `error.details.facts` lists every refused fact in check order, each with a fixed `fact` name and a `reason`:
+
+| Reason | Meaning |
+| --- | --- |
+| `missing` | The package, binary or apt install candidate is not there. |
+| `unknown` | The probe failed or timed out, so the fact could not be read. |
+| `unsupported` | The value is outside the qualified set, such as an unqualified version. |
+| `conflict` | Something already present blocks enrollment, such as another process on port 443 or an existing `brine` account that enrollment did not create. |
+
+Fact names are `os`, `arch`, `cgroup_v2`, `versions.<systemd|podman|caddy|passt>`, `packages.<name>`, `package_install.<name>`, `runner.user`, `ssh_authorization`, `permit_user_environment`, `pam_user_environment`, `used_ports`, `port_owners` and `port_owners.<80|443>`. The planner owns every name and reason, and host output never becomes refusal text. Human output prints the same pairs on the final error line, for example `error: Enrollment refused by host inventory: versions.podman unknown, packages.uidmap missing.`
+
+~~~json
+{"code":"enrollment_refused","message":"Enrollment refused by host inventory; error.details names each refused host fact.","retryable":false,"details":{"facts":[{"fact":"versions.podman","reason":"unknown"}]}}
+~~~
+
+The uploaded host binary runs `brine host enrollment --json`, and the client restores the refusal from its failure envelope. A fact or reason outside this vocabulary falls back to the generic SSH failure. Enrollment inventory gives each probe command 30 seconds, because a freshly installed host can take seconds to start podman or caddy for the first time. Request-bound inventory keeps its 3-second probe limit.
 
 ### Control store bootstrap and operator updates
 

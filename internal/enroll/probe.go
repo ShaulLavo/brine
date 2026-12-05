@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/ShaulLavo/brine/internal/inventory"
 	"github.com/ShaulLavo/brine/internal/localexec"
@@ -21,8 +22,13 @@ type Prober struct {
 	CheckAuthorization func(context.Context) error
 }
 
+// probeTimeout bounds each enrollment probe command. Enrollment runs once,
+// often right after package installation on a cold host, where a first
+// podman or caddy start takes seconds.
+const probeTimeout = 30 * time.Second
+
 func (p Prober) Collect(ctx context.Context) (Facts, error) {
-	s, err := (inventory.Collector{FS: p.FS, Runner: p.Runner, IdentityKey: p.IdentityKey}).Collect(ctx)
+	s, err := (inventory.Collector{FS: p.FS, Runner: p.Runner, IdentityKey: p.IdentityKey, ProbeTimeout: probeTimeout}).Collect(ctx)
 	if err != nil {
 		return Facts{}, err
 	}
