@@ -437,49 +437,84 @@ func (s *Session) waitMasterReady(ctx context.Context, socketDir string, master 
 	stopClose := context.AfterFunc(s.startCtx, cancel) //nolint:contextcheck // Mirrors Session.Close cancellation into startup readiness polling.
 	defer stopClose()
 
+	err := awaitReady(waitCtx, masterProbe{
+		exited: master.proc.Done(),
+		socket: func() error { return validateControlSocket(socketDir, master.socketPath) },
+		check:  func(ctx context.Context) error { return s.sendControl(ctx, master, "check") },
+	})
+	if err != nil {
+		return s.readinessFailure(master, op, err)
+	}
+	return nil
+}
+
+// readinessFailure reports why startup gave up. A refused control socket stays
+// the cause even if the master exits afterwards: the socket is what failed.
+func (s *Session) readinessFailure(master *masterHandle, op string, err error) error {
+	var refused *controlSocketError
+	if errors.As(err, &refused) {
+		return transportFailure(op, master.proc.Stderr(), refused.cause)
+	}
+	return s.masterStartFailure(master, op, err)
+}
+
+// controlSocketError marks a control socket that exists but fails validation.
+type controlSocketError struct{ cause error }
+
+func (e *controlSocketError) Error() string { return e.cause.Error() }
+func (e *controlSocketError) Unwrap() error { return e.cause }
+
+var errMasterExited = errors.New("ssh control master exited before ready")
+
+// masterProbe is the I/O that decides whether a starting master is ready.
+type masterProbe struct {
+	exited <-chan struct{}             // closed when the master process exits
+	socket func() error                // validates the control socket; os.ErrNotExist means not yet
+	check  func(context.Context) error // ssh -O check over that socket
+}
+
+// awaitReady polls p until the master answers a check. A refused check only
+// means "poll again", so a check has no budget of its own: on a loaded host
+// spawning ssh -O check can outlast any fixed per-check limit, and every retry
+// would then be killed before it answers. ctx, the readiness budget, bounds a
+// check that hangs.
+func awaitReady(ctx context.Context, p masterProbe) error {
 	timer := time.NewTimer(masterPollInterval)
 	defer timer.Stop()
 	for {
-		ready, err := s.pollMasterReady(waitCtx, socketDir, master, op)
-		if err != nil {
+		ready, err := p.poll(ctx)
+		if ready || err != nil {
 			return err
 		}
-		if ready {
-			return nil
-		}
-		if err := waitNextPoll(waitCtx, master.proc.Done(), timer); err != nil {
-			return s.masterStartFailure(master, op, err)
+		if err := waitNextPoll(ctx, p.exited, timer); err != nil {
+			return err
 		}
 	}
 }
 
-func (s *Session) pollMasterReady(waitCtx context.Context, socketDir string, master *masterHandle, op string) (bool, error) {
-	if master.exited() {
-		return false, s.masterStartFailure(master, op, master.proc.Wait())
+func (p masterProbe) poll(ctx context.Context) (bool, error) {
+	select {
+	case <-p.exited:
+		return false, errMasterExited
+	default:
 	}
-	err := validateControlSocket(socketDir, master.socketPath)
+	err := p.socket()
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, transportFailure(op, master.proc.Stderr(), err)
+		return false, &controlSocketError{cause: err}
 	}
-	checkCtx, cancel := context.WithTimeout(waitCtx, masterCheckTimeout)
-	checkErr := s.sendControl(checkCtx, master, "check")
-	cancel()
-	if checkErr == nil {
+	if p.check(ctx) == nil {
 		return true, nil
 	}
-	if waitCtx.Err() != nil {
-		return false, s.masterStartFailure(master, op, waitCtx.Err())
-	}
-	return false, nil
+	return false, ctx.Err()
 }
 
 func waitNextPoll(ctx context.Context, done <-chan struct{}, timer *time.Timer) error {
 	select {
 	case <-done:
-		return errors.New("ssh control master exited before ready")
+		return errMasterExited
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
@@ -495,7 +530,7 @@ func (s *Session) masterStartFailure(master *masterHandle, op string, cause erro
 		}
 	}
 	if cause == nil {
-		cause = errors.New("ssh control master exited before ready")
+		cause = errMasterExited
 	}
 	return transportFailure(op, master.proc.Stderr(), cause)
 }
