@@ -75,7 +75,7 @@ func resolutionFamilyAvailable(ctx context.Context, tx *sql.Tx, source Operation
 // NewestResolution reports the resolve that decides a recovery_required
 // source, read across its whole family from the shared root as the host review
 // gate does. A settled member (succeeded or rolled_back) wins; otherwise the
-// most recently inserted member. Insertion order, not wall-clock time, breaks
+// most recently inserted member. It returns nil when source is the winner. Insertion order, not wall-clock time, breaks
 // ties, so a clock step cannot hide a settled receipt.
 func (s *Store) NewestResolution(ctx context.Context, source string) (*ops.Resolution, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -101,14 +101,19 @@ func (s *Store) NewestResolution(ctx context.Context, source string) (*ops.Resol
   UNION ALL
   SELECT o.id,f.depth+1 FROM operations o JOIN family f ON o.recovery_of=f.id
   WHERE f.depth<64 AND o.kind='resolve' AND o.app=? AND COALESCE(o.plan_id,'')=? AND o.secret_ref=?
- ) SELECT o.id,o.state FROM operations o JOIN family f ON o.id=f.id WHERE o.id<>?
+ ) SELECT o.id,o.state FROM operations o JOIN family f ON o.id=f.id
  ORDER BY o.state IN ('succeeded','rolled_back') DESC,o.rowid DESC LIMIT 1`,
-		root.ID, root.App, root.PlanID, root.SecretRef, root.App, root.PlanID, root.SecretRef, source).Scan(&r.ID, &r.State)
+		root.ID, root.App, root.PlanID, root.SecretRef, root.App, root.PlanID, root.SecretRef).Scan(&r.ID, &r.State)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	// The winner is chosen before the shown receipt is considered, so every
+	// member names the same one. The winner itself has nothing newer to name.
+	if r.ID == source {
+		return nil, nil
 	}
 	return &r, nil
 }
