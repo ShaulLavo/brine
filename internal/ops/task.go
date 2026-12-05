@@ -36,6 +36,11 @@ func DecodeTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
 	case SQLitePrepare, SQLitePrepareAbandon:
 		receipt, err := sqliteprep.DecodeReceipt(raw)
 		task := sqliteprep.Task{OperationID: op.ID, Kind: sqliteprep.TaskKind(op.Kind), Requester: op.Requester, App: op.App, InputSHA256: op.SecretRef}
+		// The wire form of an operation omits its requester. The host checked
+		// it before answering, so a client checks every other task field.
+		if op.Requester == "" {
+			task.Requester = receipt.Task.Requester
+		}
 		if err != nil || receipt.Task != task {
 			return nil, strictjson.ErrObject
 		}
