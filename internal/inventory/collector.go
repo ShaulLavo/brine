@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/localexec"
@@ -64,8 +65,21 @@ func unknown[T any]() target.Observation[T] { return target.Observation[T]{Statu
 func absent[T any]() target.Observation[T]  { return target.Observation[T]{Status: target.Absent} }
 func digest(b []byte) string                { h := sha256.Sum256(b); return "sha256:" + hex.EncodeToString(h[:]) }
 
+// probeTimeout bounds a probe command so a collection answering a bounded SSH
+// request keeps time for the rest of its probes.
+const probeTimeout = 3 * time.Second
+
+// versionProbeTimeout bounds each runtime version probe. Deploy planning
+// refuses an unknown runtime version, and a first podman start with a cold page
+// cache took 2.6 s on an idle arm64 host. The caller's deadline still applies.
+const versionProbeTimeout = 10 * time.Second
+
 func (c Collector) probe(ctx context.Context, limit int, p string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	return c.probeWithin(ctx, probeTimeout, limit, p, args...)
+}
+
+func (c Collector) probeWithin(ctx context.Context, timeout time.Duration, limit int, p string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, e := c.Runner.CaptureStdout(ctx, limit, p, args...)
 	if out.Overflow {
@@ -184,7 +198,8 @@ func (c Collector) collect(ctx context.Context, req collectionRequest) (target.S
 	if e != nil {
 		return s, e
 	}
-	s.Versions = target.Versions{Systemd: c.version(ctx, "systemctl", []string{"--version"}), Podman: c.version(ctx, "podman", []string{"version", "--format", "json"}), Passt: c.version(ctx, "passt", []string{"--version"}), Caddy: c.version(ctx, "caddy", []string{"version"}), Litestream: c.litestreamVersion(ctx)}
+	s.Versions = c.runtimeVersions(ctx)
+	s.Versions.Litestream = c.litestreamVersion(ctx)
 	if s.Versions.Passt.Status == target.Unknown {
 		if out, err := c.probe(ctx, versionOutputLimit, "dpkg-query", "-W", "-f=${Version}", "passt"); err == nil && versionToken.MatchString(out) && regexp.MustCompile(`^[0-9]`).MatchString(out) {
 			s.Versions.Passt = target.Known(out)
@@ -267,8 +282,29 @@ func osRelease(data string) (map[string]string, error) {
 
 var versionToken = regexp.MustCompile(`^[!-~]{1,128}$`)
 
+// runtimeVersions runs the systemd, podman, caddy and passt version probes
+// concurrently, so the slowest one, not their sum, sets the phase's duration.
+func (c Collector) runtimeVersions(ctx context.Context) target.Versions {
+	var v target.Versions
+	var wg sync.WaitGroup
+	for _, probe := range []struct {
+		observation *target.Observation[string]
+		path        string
+		args        []string
+	}{
+		{&v.Systemd, "systemctl", []string{"--version"}},
+		{&v.Podman, "podman", []string{"version", "--format", "json"}},
+		{&v.Passt, "passt", []string{"--version"}},
+		{&v.Caddy, "caddy", []string{"version"}},
+	} {
+		wg.Go(func() { *probe.observation = c.version(ctx, probe.path, probe.args) })
+	}
+	wg.Wait()
+	return v
+}
+
 func (c Collector) version(ctx context.Context, p string, args []string) target.Observation[string] {
-	s, e := c.probe(ctx, versionOutputLimit, p, args...)
+	s, e := c.probeWithin(ctx, versionProbeTimeout, versionOutputLimit, p, args...)
 	if e != nil {
 		if errors.Is(e, fs.ErrNotExist) || errors.Is(e, exec.ErrNotFound) {
 			return absent[string]()
