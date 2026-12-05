@@ -62,6 +62,7 @@ func rules(r Report) []rule {
 		{"caddy_admin_exposed", "error", "Caddy administration is not restricted to loopback.", "brine diagnose --target NAME", isTrue(f.AdminLoopback)},
 		{"proxy_conflict", "error", "An unrelated listener occupies HTTP or HTTPS ingress.", "brine diagnose --target NAME", isFalse(f.ProxyConflict)},
 		{"catch_all_site", "error", "A hostless Caddy site conflicts with routed deployments.", "brine diagnose --target NAME", isFalse(f.CatchAll)},
+		{"ssh_password_login", "error", "sshd lets the brine user log in without a key: its effective settings are not AuthenticationMethods publickey with password and keyboard-interactive login off.", "Re-enroll to install the key-only policy: brine enroll DESTINATION --undo, then brine enroll DESTINATION. If the finding remains, remove the sshd setting that overrides Match User brine.", isTrue(f.SSHKeyOnly)},
 		{"control_store_missing", "error", "The control store is missing.", "brine doctor --target NAME", check(f.Control, func(v Control) bool { return v.State != "missing" })},
 		{"control_store_unhealthy", "error", "The isolated control store failed its SQLite structural check.", "brine doctor --target NAME", controlHealthy(f.Control)},
 		{"control_store_schema_unsupported", "error", "This Brine binary cannot open the control store schema.", "Use the enrolled Brine release that matches the control store schema. See docs/releases.md.", check(f.Control, func(v Control) bool { return v.State != "schema_unsupported" })},

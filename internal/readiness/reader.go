@@ -135,6 +135,7 @@ func attachInventory(f *Facts, s target.Snapshot) {
 func attachRuntime(f *Facts, r inventory.ReadinessFacts) {
 	f.UIDMap, f.DBus, f.Polkit, f.UserBus = observed(r.UIDMap), observed(r.DBus), observed(r.Polkit), observed(r.UserBus)
 	f.CaddyActive, f.AdminLoopback, f.CatchAll = observed(r.CaddyActive), observed(r.AdminLoopback), observed(r.CatchAll)
+	f.SSHKeyOnly = observed(r.SSHKeyOnly)
 }
 func proxyConflict(o target.Observation[[]target.PortOwner]) Fact[bool] {
 	if o.Value == nil {

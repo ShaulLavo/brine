@@ -51,6 +51,7 @@ type Collector struct {
 	hostOnly                 bool
 	FS                       FileSystem
 	Runner                   localexec.CaptureRunner
+	SSH                      localexec.InputRunner // nil leaves the brine SSH login unknown.
 	IdentityKey              []byte
 	RunnerUser               string
 	StateGeneration          func(context.Context) (uint64, error)

@@ -59,7 +59,7 @@ func TestSSHPolicyAgainstRealOpenSSH(t *testing.T) {
 		if string(before) != string(after) {
 			t.Fatal("policy changed other-user settings")
 		}
-		for _, c := range sshConnections {
+		for _, c := range inventory.SSHConnections {
 			out, err := exec.Command(sshd, "-T", "-f", path, "-C", c).Output()
 			if err != nil {
 				t.Fatal(err)
@@ -154,7 +154,7 @@ func TestUnsafeEnvironmentRejectedAgainstRealOpenSSH(t *testing.T) {
 		if out, err := exec.Command(sshd, "-t", "-f", path).CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
-		out, err := exec.Command(sshd, "-T", "-f", path, "-C", sshConnections[2]).Output()
+		out, err := exec.Command(sshd, "-T", "-f", path, "-C", inventory.SSHConnections[2]).Output()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -220,5 +220,66 @@ func TestIncludeNegationAndSourceManifestAgainstRealOpenSSH(t *testing.T) {
 	}
 	if err := checkSSHSourceTrace(sources, stderr.String()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCheckSSHNamesPolicyFromEarlierRelease(t *testing.T) {
+	earlier := strings.NewReplacer("    AuthenticationMethods publickey\n", "", "    PasswordAuthentication no\n", "", "    KbdInteractiveAuthentication no\n", "").Replace(sshPolicy)
+	if earlier == sshPolicy {
+		t.Fatal("fixture did not reconstruct the earlier policy")
+	}
+	h := &host{r: hostRecord{Files: map[string]ownedFile{sshPolicyPath: {Hash: hash([]byte(earlier)), Mode: 0644}}}}
+	ok, err := h.checkSSH(t.Context())
+	if ok || !errors.Is(err, errStaleSSHPolicy) {
+		t.Fatalf("earlier policy not named: ok=%v err=%v", ok, err)
+	}
+	for _, want := range []string{"key-only", "--undo", "brine enroll DESTINATION"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("remedy lacks %q: %v", want, err)
+		}
+	}
+	if checkSSHPolicyIntent(hash([]byte(sshPolicy)), hash([]byte(sshPolicy))) != nil {
+		t.Fatal("current policy refused")
+	}
+}
+
+func TestSSHPolicyIsKeyOnlyAgainstRealOpenSSH(t *testing.T) {
+	sshd, err := exec.LookPath("sshd")
+	if err != nil {
+		t.Skip("OpenSSH server unavailable")
+	}
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skip("keygen unavailable")
+	}
+	d := t.TempDir()
+	key := filepath.Join(d, "hostkey")
+	if out, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
+		t.Fatalf("keygen: %v %s", err, out)
+	}
+	policy := filepath.Join(d, "policy.conf")
+	if err := os.WriteFile(policy, []byte(sshPolicy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	main := []byte("HostKey " + key + "\nPermitUserEnvironment no\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\n")
+	path := filepath.Join(d, "main.conf")
+	if err := os.WriteFile(path, sshCandidate(main, policy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, connection := range inventory.SSHConnections {
+		out, err := exec.Command(sshd, "-T", "-f", path, "-C", connection).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkForcedSSH(string(out)); err != nil {
+			t.Fatalf("%s: %v", connection, err)
+		}
+	}
+	other, err := exec.Command(sshd, "-T", "-f", path, "-C", "user=ordinaryfixture,host=remote.example,addr=192.0.2.1,laddr=198.51.100.1,lport=22").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setting, _ := inventory.SSHKeyOnlyViolation(string(other)); setting == "" {
+		t.Fatal("brine policy changed another user's authentication")
 	}
 }

@@ -19,10 +19,11 @@ type ReadinessFacts struct {
 	CaddyActive   target.Observation[bool] `json:"caddy_active"`
 	AdminLoopback target.Observation[bool] `json:"admin_loopback"`
 	CatchAll      target.Observation[bool] `json:"catch_all"`
+	SSHKeyOnly    target.Observation[bool] `json:"ssh_key_only"`
 }
 
 func (c Collector) Readiness(ctx context.Context) (ReadinessFacts, error) {
-	r := ReadinessFacts{UIDMap: unknown[bool](), DBus: unknown[bool](), Polkit: unknown[bool](), UserBus: unknown[bool](), CaddyActive: unknown[bool](), AdminLoopback: unknown[bool](), CatchAll: unknown[bool]()}
+	r := ReadinessFacts{UIDMap: unknown[bool](), DBus: unknown[bool](), Polkit: unknown[bool](), UserBus: unknown[bool](), CaddyActive: unknown[bool](), AdminLoopback: unknown[bool](), CatchAll: unknown[bool](), SSHKeyOnly: unknown[bool]()}
 	out, err := c.probe(ctx, scalarOutputLimit, "stat", "--format=%a", "/usr/bin/newuidmap", "/usr/bin/newgidmap")
 	if err == nil {
 		r.UIDMap = helperModes(out)
@@ -53,6 +54,7 @@ func (c Collector) Readiness(ctx context.Context) (ReadinessFacts, error) {
 		diskCatchAll = readinessCatchAll([]byte(out))
 	}
 	r.CatchAll = combineReadinessCatchAll(liveCatchAll, diskCatchAll)
+	r.SSHKeyOnly = c.sshKeyOnlyLogin(ctx)
 	return r, nil
 }
 
