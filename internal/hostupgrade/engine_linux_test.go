@@ -1,0 +1,514 @@
+//go:build linux
+
+package hostupgrade
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/ShaulLavo/brine/internal/buildsource"
+	"github.com/ShaulLavo/brine/internal/dispatch"
+	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/ShaulLavo/brine/internal/store"
+	_ "modernc.org/sqlite"
+)
+
+const (
+	newSource    = "0.1.78+1111111111111111111111111111111111111111"
+	legacyBinary = "brine test binary\nversion-only ping\n"
+	brokenBinary = "brine test binary\nbroken\n"
+	// stagedMark is written into the staged store's header so a test can
+	// tell the migrated store from the original without changing rows.
+	stagedMark = 7
+)
+
+var newBinary = "brine test binary\nsource=" + newSource + "\n"
+
+// testHost plays root and the runner with the current user. Ping answers as
+// the installed file's content says, so a test can install a binary that
+// predates the source and build fields, or one that cannot answer.
+type testHost struct {
+	root     string
+	stageErr error
+}
+
+func (h *testHost) path(name string) string { return filepath.Join(h.root, name) }
+
+func (h *testHost) LockEnrollment(context.Context) (io.Closer, error) {
+	f, err := os.OpenFile(h.path("enrollment.lock"), os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
+}
+
+func (h *testHost) SetAdmission(_ context.Context, open bool) error {
+	raw, err := json.Marshal(map[string]any{"version": 1, "open": open})
+	if err != nil {
+		return err
+	}
+	return writeFileSynced(h.path("admission.json"), raw, 0644)
+}
+
+func (h *testHost) admissionOpen(t *testing.T) bool {
+	t.Helper()
+	raw, err := os.ReadFile(h.path("admission.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state struct{ Open bool }
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	return state.Open
+}
+
+func (h *testHost) Drain(ctx context.Context) (io.Closer, error) {
+	f, err := os.OpenFile(h.path("admission.lock"), os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(ctx.Err(), f.Close())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// lease mimics an admitted request: a shared flock plus an open marker.
+func (h *testHost) lease() (*os.File, error) {
+	f, err := os.OpenFile(h.path("admission.lock"), os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return nil, errors.Join(errors.New("admission closed"), f.Close())
+	}
+	raw, err := os.ReadFile(h.path("admission.json"))
+	if err != nil || !bytes.Contains(raw, []byte(`"open":true`)) {
+		return nil, errors.Join(errors.New("admission closed"), err, f.Close())
+	}
+	return f, nil
+}
+
+func (h *testHost) StageStore(ctx context.Context, _ string) error {
+	if h.stageErr != nil {
+		return h.stageErr
+	}
+	if err := store.StageUpgrade(ctx, h.path("state")); err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: h.path("state/" + store.UpgradeStageName)}).String())
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec("PRAGMA application_id = 7")
+	return errors.Join(err, db.Close())
+}
+
+func (h *testHost) CheckStore(ctx context.Context) error {
+	return store.CheckInitialized(ctx, h.path("state"))
+}
+
+func (h *testHost) Ping(context.Context) (dispatch.PingData, error) {
+	installed := h.path("bin/brine")
+	raw, err := os.ReadFile(installed)
+	if err != nil {
+		return dispatch.PingData{}, err
+	}
+	ping := dispatch.PingData{ServerVersion: "0.1.77", ProtocolVersions: []int{1}}
+	switch {
+	case strings.Contains(string(raw), "broken"):
+		return dispatch.PingData{}, errors.New("installed binary did not answer")
+	case strings.Contains(string(raw), "version-only"):
+		return ping, nil
+	}
+	source := strings.TrimSpace(strings.SplitN(string(raw), "source=", 2)[1])
+	build, err := buildsource.FileSHA256(installed)
+	if err != nil {
+		return dispatch.PingData{}, err
+	}
+	ping.Source, ping.Build = &source, &build
+	return ping, nil
+}
+
+// FollowUp needs a shared lease and an open marker, as a restricted read does.
+func (h *testHost) FollowUp(ctx context.Context) error {
+	lease, err := h.lease()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lease.Close() }()
+	s, err := store.OpenReadOnly(ctx, h.path("state"))
+	if err != nil {
+		return err
+	}
+	return s.Close()
+}
+
+func (*testHost) Runner() (int, int, error) { return os.Getuid(), os.Getgid(), nil }
+func (*testHost) Owner() (int, int)         { return os.Getuid(), os.Getgid() }
+
+type fixture struct {
+	host   *testHost
+	engine *Engine
+	req    Request
+	rows   []byte
+}
+
+func setup(t testing.TB, root, staged string) *fixture {
+	t.Helper()
+	host := &testHost{root: root}
+	paths := Paths{Binary: host.path("bin/brine"), Dir: host.path("var"), StateDir: host.path("state")}
+	for _, dir := range []string{"bin", "var/stage", "state"} {
+		if err := os.MkdirAll(host.path(dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(paths.Binary, []byte(legacyBinary), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Staged(), []byte(staged), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"control.db", "control.db-wal"} {
+		raw, err := os.ReadFile(filepath.Join("../store/testdata/v38-populated", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.StateDir, name), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"mutation.lock", "launch.lock"} {
+		if err := os.WriteFile(filepath.Join(paths.StateDir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := host.SetAdmission(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	build, err := buildsource.FileSHA256(paths.Staged())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fixture{host: host, engine: &Engine{Paths: paths, Host: host, DrainTimeout: 5 * time.Second}, req: Request{Staged: paths.Staged(), Build: build, Source: newSource}}
+}
+
+// reload rebuilds the fixture over an existing root for a rerun.
+func reload(t testing.TB, root string) *fixture {
+	t.Helper()
+	host := &testHost{root: root}
+	paths := Paths{Binary: host.path("bin/brine"), Dir: host.path("var"), StateDir: host.path("state")}
+	build, err := buildsource.FileSHA256(paths.Staged())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fixture{host: host, engine: &Engine{Paths: paths, Host: host, DrainTimeout: 5 * time.Second}, req: Request{Staged: paths.Staged(), Build: build, Source: newSource}}
+}
+
+func liveRows(t *testing.T, dir string) string {
+	t.Helper()
+	s, err := store.OpenReadOnly(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	apps, err := s.AppNames(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, app := range apps {
+		current, err := s.CurrentRelease(t.Context(), app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		previous, err := s.PreviousRelease(t.Context(), app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.WriteString(app + ":" + current.ID + ":" + previous.ID + "\n")
+	}
+	unfinished, err := s.ListUnfinished(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.WriteString(strings.Repeat("u", len(unfinished)))
+	return b.String()
+}
+
+func applicationID(t *testing.T, path string) int {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) < 72 {
+		t.Fatal("store header", err)
+	}
+	return int(raw[68])<<24 | int(raw[69])<<16 | int(raw[70])<<8 | int(raw[71])
+}
+
+// assertPair checks that the binary and store moved together and that
+// nothing of the upgrade is left behind.
+func assertPair(t *testing.T, f *fixture, upgraded bool) {
+	t.Helper()
+	installed, err := os.ReadFile(f.engine.Paths.Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := applicationID(t, f.engine.Paths.liveStore())
+	if upgraded != (string(installed) == newBinary) || upgraded != (mark == stagedMark) {
+		t.Fatalf("incoherent pair: binary %q store mark %d, want upgraded=%v", installed, mark, upgraded)
+	}
+	if !f.host.admissionOpen(t) {
+		t.Fatal("admission left closed")
+	}
+	for _, leftover := range []string{f.engine.Paths.record(), f.engine.Paths.rollback(), f.engine.Paths.stagedStore()} {
+		if _, err := os.Lstat(leftover); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("upgrade left", leftover, err)
+		}
+	}
+	if err := store.CheckInitialized(t.Context(), f.engine.Paths.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	if rows := liveRows(t, f.engine.Paths.StateDir); !strings.Contains(rows, "hello:01a245a9ba35b336f5017001b438deb982b3e706ccaa:01a245a9ba0d268192dfd7c434537c0b1e4114d07944") {
+		t.Fatal("release history lost", rows)
+	}
+}
+
+func upgradeCode(t *testing.T, err error) (result.Code, *result.UpgradeDiagnostics) {
+	t.Helper()
+	var domain *result.Error
+	if !errors.As(err, &domain) {
+		t.Fatalf("not a domain error: %v", err)
+	}
+	diagnostics, _ := domain.Details().(*result.UpgradeDiagnostics)
+	return domain.Code(), diagnostics
+}
+
+func TestUpgradePublishesBinaryAndStoreTogether(t *testing.T) {
+	f := setup(t, t.TempDir(), newBinary)
+	outcome, err := f.engine.Run(t.Context(), f.req)
+	if err != nil || !outcome.Changed || outcome.Source != newSource || outcome.Build != f.req.Build {
+		t.Fatal(outcome, err)
+	}
+	assertPair(t, f, true)
+	if _, err := os.Lstat(f.req.Staged); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("staged binary left", err)
+	}
+	again := reloadStaged(t, f, newBinary)
+	outcome, err = again.engine.Run(t.Context(), again.req)
+	if err != nil || outcome.Changed {
+		t.Fatal("rerun of a finished upgrade changed something", outcome, err)
+	}
+	assertPair(t, again, true)
+}
+
+func reloadStaged(t *testing.T, f *fixture, staged string) *fixture {
+	t.Helper()
+	if err := os.WriteFile(f.req.Staged, []byte(staged), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return reload(t, f.host.root)
+}
+
+func TestUpgradeVerifyFailureRollsBackToVersionOnlyBinary(t *testing.T) {
+	f := setup(t, t.TempDir(), brokenBinary+"source="+newSource+"\n")
+	_, err := f.engine.Run(t.Context(), f.req)
+	code, details := upgradeCode(t, err)
+	if code != result.UpgradeRolledBack || details == nil || details.Step != StepVerify {
+		t.Fatal("verify failure", err)
+	}
+	assertPair(t, f, false)
+}
+
+func TestUpgradeMigrationErrorChangesNothing(t *testing.T) {
+	f := setup(t, t.TempDir(), newBinary)
+	f.host.stageErr = errors.New("migration failed")
+	_, err := f.engine.Run(t.Context(), f.req)
+	code, details := upgradeCode(t, err)
+	if code != result.UpgradeRefused || details == nil || details.Step != StepStage {
+		t.Fatal("migration error", err)
+	}
+	assertPair(t, f, false)
+}
+
+func TestUpgradeRefusesLaunchAcceptedBeforeFence(t *testing.T) {
+	f := setup(t, t.TempDir(), newBinary)
+	s, err := store.OpenReadWrite(t.Context(), f.engine.Paths.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.Reconcile}, "deploy", "accepted-before-fence")
+	if err := errors.Join(err, s.Close()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.engine.Run(t.Context(), f.req)
+	code, details := upgradeCode(t, err)
+	if code != result.UpgradeRefused || details == nil || details.Step != StepFence || !slices.Equal(details.Operations, []string{accepted.ID}) {
+		t.Fatal("accepted launch", err)
+	}
+	if !f.host.admissionOpen(t) {
+		t.Fatal("refusal left admission closed")
+	}
+	installed, err := os.ReadFile(f.engine.Paths.Binary)
+	if err != nil || string(installed) != legacyBinary {
+		t.Fatal("refusal replaced the binary", err)
+	}
+}
+
+func TestUpgradeDrainDeadlineReopens(t *testing.T) {
+	f := setup(t, t.TempDir(), newBinary)
+	lease, err := f.host.lease()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lease.Close() }()
+	f.engine.DrainTimeout = 100 * time.Millisecond
+	_, err = f.engine.Run(t.Context(), f.req)
+	code, details := upgradeCode(t, err)
+	if code != result.UpgradeRefused || details == nil || details.Step != StepFence {
+		t.Fatal("drain deadline", err)
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatal(err)
+	}
+	assertPair(t, f, false)
+}
+
+const (
+	helperEnv     = "BRINE_UPGRADE_HELPER_ROOT"
+	helperPoint   = "BRINE_UPGRADE_HELPER_POINT"
+	helperTimeout = time.Minute
+)
+
+// TestUpgradeHelperProcess is the updater a crash test kills. It runs only
+// as a child of those tests.
+func TestUpgradeHelperProcess(t *testing.T) {
+	root := os.Getenv(helperEnv)
+	if root == "" {
+		t.Skip("helper process")
+	}
+	f := reload(t, root)
+	point := os.Getenv(helperPoint)
+	f.engine.Crash = func(at string) {
+		if at == point {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			select {}
+		}
+	}
+	outcome, err := f.engine.Run(context.Background(), f.req)
+	t.Fatal("helper finished without reaching", point, outcome, err, errors.Unwrap(err))
+}
+
+func killAt(t *testing.T, root, point string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), helperTimeout)
+	defer cancel()
+	// #nosec G204 -- Re-executes this test binary with a fixed test filter.
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestUpgradeHelperProcess$", "-test.count=1")
+	cmd.Env = append(os.Environ(), helperEnv+"="+root, helperPoint+"="+point)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("helper did not die at %s: %v\n%s", point, err, out)
+	}
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("helper exited instead of being killed at %s: %v\n%s", point, err, out)
+	}
+}
+
+func TestUpgradeKilledAtEachStepEndsCoherent(t *testing.T) {
+	tests := []struct {
+		point    string
+		staged   string
+		upgraded bool
+		code     result.Code
+	}{
+		{"fenced", newBinary, true, ""},
+		{"staged", newBinary, true, ""},
+		{"publishing", newBinary, false, result.UpgradeRolledBack},
+		{"binary_published", newBinary, false, result.UpgradeRolledBack},
+		{"store_published", newBinary, false, result.UpgradeRolledBack},
+		{"verified", newBinary, false, result.UpgradeRolledBack},
+		{"committed", newBinary, true, ""},
+		{"reopened", newBinary, true, ""},
+		{"binary_restored", brokenBinary + "source=" + newSource + "\n", false, result.UpgradeRolledBack},
+		{"store_restored", brokenBinary + "source=" + newSource + "\n", false, result.UpgradeRolledBack},
+		{"rolled_back", brokenBinary + "source=" + newSource + "\n", false, result.UpgradeRolledBack},
+		{"rollback_reopened", brokenBinary + "source=" + newSource + "\n", false, result.UpgradeRolledBack},
+	}
+	for _, tt := range tests {
+		t.Run(tt.point, func(t *testing.T) {
+			root := t.TempDir()
+			setup(t, root, tt.staged)
+			killAt(t, root, tt.point)
+			rerun := reload(t, root)
+			_, err := rerun.engine.Run(t.Context(), rerun.req)
+			if tt.code == "" && err != nil {
+				t.Fatal("rerun", err)
+			}
+			if tt.code != "" {
+				if code, _ := upgradeCode(t, err); code != tt.code {
+					t.Fatal("rerun", err)
+				}
+			}
+			assertPair(t, rerun, tt.upgraded)
+		})
+	}
+}
+
+// A retry after a rollback reopened admission must not restore the store
+// again: a write made after the reopen survives.
+func TestUpgradeRetryAfterRollbackReopenKeepsLaterWrites(t *testing.T) {
+	root := t.TempDir()
+	setup(t, root, brokenBinary+"source="+newSource+"\n")
+	killAt(t, root, "rollback_reopened")
+	f := reload(t, root)
+	if !f.host.admissionOpen(t) {
+		t.Fatal("rollback did not reopen before the kill")
+	}
+	s, err := store.OpenReadWrite(t.Context(), f.engine.Paths.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.Reconcile}, "deploy", "written-after-reopen")
+	if err := errors.Join(err, s.Close()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.engine.Run(t.Context(), f.req)
+	if code, _ := upgradeCode(t, err); code != result.UpgradeRolledBack {
+		t.Fatal("retry", err)
+	}
+	s, err = store.OpenReadOnly(t.Context(), f.engine.Paths.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if _, err := s.GetOperation(t.Context(), sentinel.ID); err != nil {
+		t.Fatal("retry restored the store over a later write", err)
+	}
+}

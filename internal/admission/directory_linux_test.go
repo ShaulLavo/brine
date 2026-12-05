@@ -240,3 +240,25 @@ func TestFileOwnerCheckIndependentlyOfDirectoryOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestSetOpenReplacesMarker(t *testing.T) {
+	d, path := fixture(t)
+	if err := d.SetOpen(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	assertOpen(t, d, false)
+	if _, err := d.Acquire(t.Context()); !errors.Is(err, ErrClosed) {
+		t.Fatal("closed marker admitted a lease", err)
+	}
+	if err := d.SetOpen(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	assertOpen(t, d, true)
+	info, err := os.Stat(filepath.Join(path, "state.json"))
+	if err != nil || info.Mode().Perm() != 0644 {
+		t.Fatal("marker mode", info, err)
+	}
+	if _, err := os.Lstat(filepath.Join(path, ".state.json.new")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("staged marker left behind", err)
+	}
+}

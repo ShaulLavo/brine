@@ -140,3 +140,42 @@ func unavailable(err error) error {
 	}
 	return fmt.Errorf("%w: %w", ErrUnavailable, err)
 }
+
+// SetOpen atomically replaces the marker and syncs the directory, so a closed
+// marker stays closed across a crash or reboot. Only the directory owner,
+// root in production, can write it.
+func (d *Directory) SetOpen(ctx context.Context, open bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	raw, err := Encode(State{Version: 1, Open: open})
+	if err != nil {
+		return err
+	}
+	if err := d.checkDirectory(); err != nil {
+		return err
+	}
+	const staged = ".state.json.new"
+	dirfd := int(d.dir.Fd())
+	if err := unix.Unlinkat(dirfd, staged, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return unavailable(err)
+	}
+	fd, err := unix.Openat(dirfd, staged, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0644)
+	if err != nil {
+		return unavailable(err)
+	}
+	f := os.NewFile(uintptr(fd), staged)
+	err = errors.Join(f.Chmod(0644), writeAll(f, raw), f.Sync(), f.Close())
+	if err != nil {
+		return errors.Join(unavailable(err), unix.Unlinkat(dirfd, staged, 0))
+	}
+	if err := unix.Renameat(dirfd, staged, dirfd, "state.json"); err != nil {
+		return unavailable(err)
+	}
+	return unavailable(unix.Fsync(dirfd))
+}
+
+func writeAll(f *os.File, raw []byte) error {
+	_, err := f.Write(raw)
+	return err
+}

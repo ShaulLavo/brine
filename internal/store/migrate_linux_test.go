@@ -403,3 +403,30 @@ func equalDumps(a, b map[string][]string) bool {
 	}
 	return true
 }
+
+func TestStageUpgradeRefusesUnfinishedOperations(t *testing.T) {
+	dir, _ := loadV38Fixture(t)
+	s, err := OpenReadWrite(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planID, _ := saved(t, s)
+	accepted, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.Deploy, PlanID: planID}, "late-requester", "accepted-before-fence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := dumpLive(t, dir)
+	var unfinished *UnfinishedError
+	if err := StageUpgrade(t.Context(), dir); !errors.As(err, &unfinished) || !slices.Equal(unfinished.Operations, []string{accepted.ID}) {
+		t.Fatal("accepted launch did not refuse staging", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, UpgradeStageName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("refused staging left a copy", err)
+	}
+	if !equalDumps(dumpLive(t, dir), before) {
+		t.Fatal("refused staging changed the live store")
+	}
+}

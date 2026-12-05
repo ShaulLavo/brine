@@ -32,14 +32,17 @@ func TestBindTransportSessionResolvesConfigDirAndSharesAcrossAdapters(t *testing
 	}
 	t.Cleanup(func() { _ = closeSession() })
 
-	sess, ok := boundDeps.OperationClient.(*transport.Session)
+	checked, ok := boundDeps.OperationClient.(sourceCheckedClient)
 	if !ok {
-		t.Fatalf("expected *transport.Session, got %T", boundDeps.OperationClient)
+		t.Fatalf("expected a source-checked session, got %T", boundDeps.OperationClient)
 	}
-	if got := operationClientFor(boundDeps, wantPins); got != sess {
+	if !isSession(checked.inner) {
+		t.Fatalf("expected *transport.Session, got %T", checked.inner)
+	}
+	if got := operationClientFor(boundDeps, wantPins); got != boundDeps.OperationClient {
 		t.Fatalf("operationClientFor did not return bound session: %T", got)
 	}
-	if got := logsClientFor(boundDeps, wantPins); got != sess {
+	if got := logsClientFor(boundDeps, wantPins); got != boundDeps.OperationClient {
 		t.Fatalf("logsClientFor did not share bound session: %T", got)
 	}
 	if err := closeSession(); err != nil {
@@ -51,9 +54,13 @@ func TestBindTransportSessionResolvesConfigDirAndSharesAcrossAdapters(t *testing
 
 	// Single-RPC default (no bindTransportSession) returns stateless transport.Client.
 	stateless := operationClientFor(deps, wantPins)
-	client, ok := stateless.(transport.Client)
+	checkedStateless, ok := stateless.(sourceCheckedClient)
 	if !ok {
-		t.Fatalf("expected stateless transport.Client, got %T", stateless)
+		t.Fatalf("expected a source-checked client, got %T", stateless)
+	}
+	client, ok := checkedStateless.inner.(transport.Client)
+	if !ok {
+		t.Fatalf("expected stateless transport.Client, got %T", checkedStateless.inner)
 	}
 	if client.KnownHostsDir != wantPins {
 		t.Fatalf("stateless KnownHostsDir = %q, want %q", client.KnownHostsDir, wantPins)
@@ -100,7 +107,7 @@ func TestTUIBindTransportSessionOwnsDefaultSession(t *testing.T) {
 	if err := Execute(deps, []string{"tui", "--target", "fixture", "--config-dir", customDir}); err != nil {
 		t.Fatalf("tui execution failed: %v", err)
 	}
-	if _, ok := seenClient.(*transport.Session); !ok {
+	if checked, ok := seenClient.(sourceCheckedClient); !ok || !isSession(checked.inner) {
 		t.Fatalf("expected default TUI composition to bind *transport.Session, got %T", seenClient)
 	}
 }
@@ -122,4 +129,9 @@ func TestLocalCommandCreatesNoTransportSession(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &env); err != nil || !env.OK {
 		t.Fatalf("invalid version output: %s %v", out.String(), err)
 	}
+}
+
+func isSession(client OperationClient) bool {
+	_, ok := client.(*transport.Session)
+	return ok
 }

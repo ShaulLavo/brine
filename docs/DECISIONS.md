@@ -424,3 +424,32 @@ retry.
 Prior art: Kubernetes controllers reconcile only the objects they own and
 leave foreign objects to their owners; systemd `start` of one unit never
 resets another failed unit (`reset-failed` is explicit).
+
+## D17. Brine upgrades in place
+
+An enrolled host's binary and control store move forward together through
+`brine upgrade`. Re-enrollment is never an upgrade path, and there is no
+downgrade once an upgraded host has accepted writes.
+
+The new binary drives its own upgrade, so the installed binary needs no
+upgrade support beyond answering `ping`. The store moves forward through an
+ordered list of Go migrations, one transaction each, that keep every row:
+release history, recovery records and retained plans still resolve after an
+upgrade. The upgrade migrates a staged copy under the exclusive admission
+fence, publishes the binary and store together, and verifies them through the
+forced command's own entry point before it commits. Until it commits, a
+failure or an interrupted run restores both backups; after it commits, nothing
+rolls back, because deploys may already have written to the new store. The
+[in-place host upgrade contract](CONTRACTS.md#in-place-host-upgrade) gives the
+steps.
+
+Client and host must run the same source, the version plus its Git revision.
+Connected commands refuse a host that runs another build and name the
+`brine upgrade` command for it, so a client never speaks a protocol or store
+shape the host does not have. Builds from a modified tree claim no source and
+never match.
+
+Prior art: Dokku upgrades through its package and migrates plugin state in
+place without re-provisioning. SQLite's `VACUUM INTO` and the
+`PRAGMA user_version` counter give a consistent copy and a single schema
+counter, so no separate migration table or tool is needed.

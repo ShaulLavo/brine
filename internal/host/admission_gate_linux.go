@@ -184,6 +184,16 @@ func InitializeStore(ctx context.Context, check bool) error {
 	return store.CheckInitialized(ctx, dir)
 }
 
+// StageUpgradeStore stages the migrated control store for a host upgrade. The
+// root updater runs it as the runner while it holds the admission fence.
+func StageUpgradeStore(ctx context.Context) error {
+	dir, err := enrolledControlStateDir()
+	if err != nil {
+		return err
+	}
+	return store.StageUpgrade(ctx, dir)
+}
+
 func InspectInitializedStore(ctx context.Context) (*store.BootstrapProof, error) {
 	dir, err := enrolledControlStateDir()
 	if err != nil {

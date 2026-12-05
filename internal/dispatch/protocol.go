@@ -60,10 +60,6 @@ func (c Capability) RequiresAuthorization() bool {
 
 type PingArgs struct{}
 type InventoryArgs struct{}
-type PingData struct {
-	ServerVersion    string `json:"server_version"`
-	ProtocolVersions []int  `json:"protocol_versions"`
-}
 
 // Inventory supplies the shared snapshot contract without transport dependencies.
 type Inventory interface {
@@ -220,6 +216,7 @@ type Server struct {
 	Diagnose           DiagnosticReader
 	Apps               AppOperations
 	Logs               LogReader
+	Identity           PingIdentity
 	version            string
 	inventory          Inventory
 	jobs               JobOperations
@@ -513,7 +510,11 @@ func (s *Server) Handle(ctx context.Context, stdin io.Reader) (result.Envelope, 
 		}
 		value = lines
 	case PingArgs:
-		value = PingData{s.version, []int{SchemaVersion}}
+		ping := PingData{ServerVersion: s.version, ProtocolVersions: []int{SchemaVersion}}
+		if s.Identity != nil {
+			ping.Source, ping.Build = s.Identity()
+		}
+		value = ping
 	case InventoryArgs:
 		if s.inventory == nil {
 			return fail(result.New(result.DependencyMissing, nil))

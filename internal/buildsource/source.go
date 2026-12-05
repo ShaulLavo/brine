@@ -1,7 +1,13 @@
 // Package buildsource names the exact source a Brine binary was built from.
 package buildsource
 
-import "runtime/debug"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"os"
+	"runtime/debug"
+)
 
 // Identity is what a binary can truthfully claim about its own source.
 // Source is the comparable identity, version plus VCS revision. It is nil when
@@ -43,4 +49,27 @@ func (i Identity) Unclaimed() string {
 		return "built from a modified tree"
 	}
 	return "no VCS revision recorded"
+}
+
+// FileSHA256 returns the lowercase hex SHA-256 of the file at path.
+func FileSHA256(path string) (string, error) {
+	f, err := os.Open(path) // #nosec G304 -- Callers hash their own executable or a fixed Brine path.
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// ExecutableSHA256 hashes the running executable, the `build` a host reports.
+func ExecutableSHA256() (string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return FileSHA256(path)
 }

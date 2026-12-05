@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/ShaulLavo/brine/internal/cli"
 	"github.com/ShaulLavo/brine/internal/host"
+	"github.com/ShaulLavo/brine/internal/hostupgrade"
 	"github.com/ShaulLavo/brine/internal/result"
 )
 
@@ -56,6 +57,8 @@ func runWithRuntime(deps cli.Dependencies, args []string, authenticated string) 
 	deps.HostInitializeStore = host.InitializeStore
 	deps.HostInspectStore = host.InspectInitializedStore
 	deps.HostUndoStore = host.UndoInitializedStore
+	deps.HostStageUpgradeStore = host.StageUpgradeStore
+	deps.HostUpgrade = hostupgrade.Upgrade
 	lifecycle := cli.RuntimeLifecycle{UDPGrantHeld: host.UDPGrantHeld, OpenPermits: func(ctx context.Context) (cli.RuntimeServices, error) {
 		runtime, err := host.OpenPermits(ctx)
 		if err != nil {

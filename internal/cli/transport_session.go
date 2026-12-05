@@ -25,7 +25,7 @@ func bindTransportSession(deps Dependencies, flags operationFlags) (func() error
 		KnownHostsDir: filepath.Join(dir, "pins"),
 		LookPath:      deps.TransportLookPath,
 	})
-	deps.OperationClient = session
+	deps.OperationClient = checkHostSource(deps, session)
 	return closeOnHangup(session.Close), deps, nil
 }
 
@@ -46,10 +46,10 @@ func operationClientFor(deps Dependencies, knownHostsDir string) OperationClient
 	if deps.OperationClient != nil {
 		return deps.OperationClient
 	}
-	return transport.Client{
+	return checkHostSource(deps, transport.Client{
 		KnownHostsDir: knownHostsDir,
 		LookPath:      deps.TransportLookPath,
-	}
+	})
 }
 
 func logsClientFor(deps Dependencies, knownHostsDir string) LogsClient {

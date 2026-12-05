@@ -146,17 +146,14 @@ same commit, the version and the binary hash, and that `brine version` prints
 `source <version>+<commit>`. Attestations use GitHub OIDC, not a held signing
 key. A matching checksum alone does not prove who built the file.
 
-## Upgrade and downgrade limits
+## Upgrade a host
 
-A verified artifact is not permission to replace an enrolled host binary or
-restart a service. Releases do not install schema changes. Current protected
-enrollment records bind installed artifact hashes, so copying a new binary over
-an installation is not a supported update procedure.
+`brine upgrade --target NAME --admin DEST --host-binary PATH` installs a new
+host binary and migrates the control store in place, with automatic rollback if
+the upgrade fails before it commits. See the
+[in-place host upgrade contract](CONTRACTS.md#in-place-host-upgrade). Connected
+commands refuse a host that runs another build and print that command.
 
-Brine opens only the control-store schema supported by its binary. Readiness
-and reconcile previews report other schemas as `schema_unsupported`. Use the
-enrolled release that matches the existing store to keep operating the target.
-To start on the current schema, enroll a fresh target and keep the existing
-store with its matching release for access to its history. Operator updates and
-control-store recovery remain planned work. Application rollback changes the
-app release only. It leaves application data and the control store intact.
+There is no downgrade. Once an upgraded host has accepted writes, fix forward
+with a newer release. Application rollback changes the app release only. It
+leaves application data and the control store intact.
