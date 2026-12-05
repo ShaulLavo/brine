@@ -90,6 +90,7 @@ type Facts struct {
 	AdminLoopback    Fact[bool]      `json:"admin_loopback"`
 	ProxyConflict    Fact[bool]      `json:"proxy_conflict"`
 	CatchAll         Fact[bool]      `json:"catch_all"`
+	SSHKeyOnly       Fact[bool]      `json:"ssh_key_only"`
 	FreeDiskBytes    Fact[uint64]    `json:"free_disk_bytes"`
 	Policy           Fact[Policy]    `json:"policy"`
 	Control          Fact[Control]   `json:"control_store"`
@@ -126,6 +127,6 @@ func emptyReport() Report {
 	return Report{SchemaVersion: 1, Ready: UnknownReady, Facts: Facts{
 		CommittedDomains: Unknown[[]string]("store_unavailable"), OS: Unknown[target.OS]("inventory_unavailable"), Arch: Unknown[string]("inventory_unavailable"),
 		Systemd: Unknown[string]("inventory_unavailable"), Podman: Unknown[string]("inventory_unavailable"), Passt: Unknown[string]("inventory_unavailable"), Caddy: Unknown[string]("inventory_unavailable"),
-		CgroupV2: Unknown[bool]("inventory_unavailable"), UIDMap: Unknown[bool]("probe_unavailable"), DBus: Unknown[bool]("probe_unavailable"), Polkit: Unknown[bool]("probe_unavailable"), Linger: Unknown[bool]("inventory_unavailable"), UserBus: Unknown[bool]("probe_unavailable"), CaddyActive: Unknown[bool]("probe_unavailable"), AdminLoopback: Unknown[bool]("probe_unavailable"), ProxyConflict: Unknown[bool]("inventory_unavailable"), CatchAll: Unknown[bool]("probe_unavailable"), FreeDiskBytes: Unknown[uint64]("inventory_unavailable"), Policy: Unknown[Policy]("policy_unavailable"), Control: Unknown[Control]("store_unavailable")},
+		CgroupV2: Unknown[bool]("inventory_unavailable"), UIDMap: Unknown[bool]("probe_unavailable"), DBus: Unknown[bool]("probe_unavailable"), Polkit: Unknown[bool]("probe_unavailable"), Linger: Unknown[bool]("inventory_unavailable"), UserBus: Unknown[bool]("probe_unavailable"), CaddyActive: Unknown[bool]("probe_unavailable"), AdminLoopback: Unknown[bool]("probe_unavailable"), ProxyConflict: Unknown[bool]("inventory_unavailable"), CatchAll: Unknown[bool]("probe_unavailable"), SSHKeyOnly: Unknown[bool]("probe_unavailable"), FreeDiskBytes: Unknown[uint64]("inventory_unavailable"), Policy: Unknown[Policy]("policy_unavailable"), Control: Unknown[Control]("store_unavailable")},
 		Registries: []Registry{}, Domains: []Domain{}, Backups: Unknown[[]Backup]("store_unavailable"), Findings: []Finding{}}
 }

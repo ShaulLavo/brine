@@ -24,6 +24,7 @@ A collected report is not host health or approval. Unknown facts are not evidenc
   host.facts.policy: unknown (policy_unavailable)
   host.facts.polkitd: unknown (probe_unavailable)
   host.facts.proxy_conflict: unknown (inventory_unavailable)
+  host.facts.ssh_key_only: unknown (probe_unavailable)
   host.facts.systemd: unknown (inventory_unavailable)
   host.facts.uidmap: unknown (probe_unavailable)
   host.facts.user_bus: unknown (probe_unavailable)

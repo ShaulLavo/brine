@@ -19,7 +19,7 @@ import (
 
 func readyReport() Report {
 	r := emptyReport()
-	r.Facts = Facts{CommittedDomains: Known([]string{}), OS: Known(target.OS{ID: "debian", Version: "13"}), Arch: Known("arm64"), Systemd: Known("257.8"), Podman: Known("5.4.2"), Passt: Known("2025.01"), Caddy: Known("2.6.2"), CgroupV2: Known(true), UIDMap: Known(true), DBus: Known(true), Polkit: Known(true), Linger: Known(true), UserBus: Known(true), CaddyActive: Known(true), AdminLoopback: Known(true), ProxyConflict: Known(false), CatchAll: Known(false), FreeDiskBytes: Known(uint64(2 << 30)), Policy: Known(Policy{State: "valid", MinimumFreeDiskBytes: 1 << 30}), Control: Known(Control{State: "current", QuickCheck: Known(true)})}
+	r.Facts = Facts{CommittedDomains: Known([]string{}), OS: Known(target.OS{ID: "debian", Version: "13"}), Arch: Known("arm64"), Systemd: Known("257.8"), Podman: Known("5.4.2"), Passt: Known("2025.01"), Caddy: Known("2.6.2"), CgroupV2: Known(true), UIDMap: Known(true), DBus: Known(true), Polkit: Known(true), Linger: Known(true), UserBus: Known(true), CaddyActive: Known(true), AdminLoopback: Known(true), ProxyConflict: Known(false), CatchAll: Known(false), SSHKeyOnly: Known(true), FreeDiskBytes: Known(uint64(2 << 30)), Policy: Known(Policy{State: "valid", MinimumFreeDiskBytes: 1 << 30}), Control: Known(Control{State: "current", QuickCheck: Known(true)})}
 	r.Backups = Known([]Backup{})
 	Evaluate(&r)
 	return r
@@ -45,6 +45,7 @@ func ruleCases() []ruleCase {
 		{"caddy_admin_exposed", func(r *Report) { r.Facts.AdminLoopback = Known(false) }, func(r *Report) { r.Facts.AdminLoopback = Unknown[bool]("inventory_unknown") }},
 		{"proxy_conflict", func(r *Report) { r.Facts.ProxyConflict = Known(true) }, func(r *Report) { r.Facts.ProxyConflict = Unknown[bool]("inventory_unknown") }},
 		{"catch_all_site", func(r *Report) { r.Facts.CatchAll = Known(true) }, func(r *Report) { r.Facts.CatchAll = Unknown[bool]("inventory_unknown") }},
+		{"ssh_password_login", func(r *Report) { r.Facts.SSHKeyOnly = Known(false) }, func(r *Report) { r.Facts.SSHKeyOnly = Unknown[bool]("probe_unavailable") }},
 		{"control_store_missing", func(r *Report) {
 			r.Facts.Control = Known(Control{State: "missing", QuickCheck: Unknown[bool]("store_unavailable")})
 		}, func(r *Report) { r.Facts.Control = Unknown[Control]("store_unavailable") }},

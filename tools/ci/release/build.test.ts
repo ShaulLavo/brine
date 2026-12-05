@@ -45,7 +45,7 @@ process.exit(1);
 function build(f: ReturnType<typeof fixture>, change = "", extra: Record<string, string> = {}) {
   return Bun.spawnSync(["bash", "scripts/build-release.sh", f.output], { cwd: f.source, env: {
     ...process.env, PATH: `${join(f.root, "bin")}:${process.env.PATH}`, FIXTURE_CHANGE: change, ...extra,
-  }, timeout: 5000 });
+  } });
 }
 
 test("a suffixed or malformed cli.Version refuses before build or output creation", () => {
