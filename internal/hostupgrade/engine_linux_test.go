@@ -176,7 +176,6 @@ type fixture struct {
 	host   *testHost
 	engine *Engine
 	req    Request
-	rows   []byte
 }
 
 func setup(t testing.TB, root, staged string) *fixture {
