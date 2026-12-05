@@ -41,7 +41,7 @@ cleanup() {
   status=$?
   set +e
   # Hang caps, so a stuck Docker CLI cannot block scratch removal.
-  timeout 60 docker ps -aq --filter "label=brine-smoke-run=$run" | xargs -r timeout 120 docker rm -fv > /dev/null
+  timeout --kill-after=10 60 docker ps -aq --filter "label=brine-smoke-run=$run" | xargs -r timeout --kill-after=10 120 docker rm -fv > /dev/null
   rm -rf -- "$work"
   exit "$status"
 }
