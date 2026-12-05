@@ -136,7 +136,7 @@ func printDetails(w io.Writer, err error) {
 		return
 	}
 	for _, line := range domain.DetailLines() {
-		fmt.Fprintln(w, "  "+line)
+		_, _ = fmt.Fprintln(w, "  "+line)
 	}
 }
 
