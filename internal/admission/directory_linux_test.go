@@ -59,13 +59,12 @@ func mustClose(t *testing.T, c interface{ Close() error }) {
 	}
 }
 
-func assertOpen(t *testing.T, d *Directory, open bool) State {
+func assertOpen(t *testing.T, d *Directory, open bool) {
 	t.Helper()
 	s, err := d.Read(context.Background())
 	if err != nil || s.Open != open {
 		t.Fatalf("state: %+v, %v; want open=%v", s, err, open)
 	}
-	return s
 }
 
 func TestProtectedArtifacts(t *testing.T) {
