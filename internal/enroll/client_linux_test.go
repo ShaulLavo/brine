@@ -129,6 +129,9 @@ func (f *operatorFake) RunInput(ctx context.Context, c localexec.Command) (local
 		}
 		var request dispatch.Request
 		_ = json.Unmarshal(c.Stdin, &request)
+		if request.Op == "inventory" && request.Source != enrolledSource {
+			return localexec.Output{}, errors.New("inventory request not bound to the enrolled build")
+		}
 		if request.Op == "inventory" {
 			fixture, e := os.ReadFile("../target/testdata/ready-arm64.json")
 			if e != nil {
@@ -140,13 +143,17 @@ func (f *operatorFake) RunInput(ctx context.Context, c localexec.Command) (local
 			}
 			data, err = json.Marshal(result.Success("brine host inventory", snapshot))
 		} else {
-			data, err = json.Marshal(result.Success("brine host ping", dispatch.PingData{ServerVersion: "fixture", ProtocolVersions: []int{1}}))
+			source := enrolledSource
+			data, err = json.Marshal(result.Success("brine host ping", dispatch.PingData{ServerVersion: "fixture", ProtocolVersions: []int{1}, Source: &source}))
 		}
 	default:
 		return localexec.Output{}, errors.New("unexpected fake command")
 	}
 	return localexec.Output{Stdout: data}, err
 }
+// enrolledSource is the source the fake installed binary reports in ping.
+const enrolledSource = "fixture+1111111111111111111111111111111111111111"
+
 func fakeClientOptions(t *testing.T) (Options, *operatorFake) {
 	t.Helper()
 	if runtime.GOARCH != "arm64" && runtime.GOARCH != "amd64" {

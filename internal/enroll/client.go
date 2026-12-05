@@ -16,6 +16,7 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/localexec"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/transport"
 )
 
@@ -352,13 +353,20 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	target := transport.Target{Name: o.Name, Destination: "brine@" + strings.Split(o.Destination, "@")[len(strings.Split(o.Destination, "@"))-1], IdentityPath: o.IdentityPath, PinnedHostKey: f.HostKey}
 	tc := transport.Client{Runner: c.Runner, KnownHostsDir: filepath.Join(o.ConfigDir, "pins")}
 	request := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "enrollment-verification", Args: json.RawMessage(`{}`)}
-	if _, err = tc.Call(ctx, target, request); err != nil {
+	pinged, err := tc.Call(ctx, target, request)
+	if err != nil {
 		return err
 	}
 	if _, err = tc.VerifyRestriction(ctx, target, request); err != nil {
 		return err
 	}
-	request.Op = "inventory"
+	// The inventory read is bound to the build that just answered ping: the
+	// binary this enrollment installed.
+	ping, ok := pinged.Data.(dispatch.PingData)
+	if !ok || ping.Source == nil {
+		return result.New(result.HostVersionMismatch, errors.New("the installed host binary claims no source"))
+	}
+	request.Op, request.Source = "inventory", *ping.Source
 	if _, err = tc.Call(ctx, target, request); err != nil {
 		return err
 	}
