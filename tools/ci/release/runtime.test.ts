@@ -156,6 +156,29 @@ test("a draft with the release tag stops both decide and publish for manual insp
   expect(calls(fixture.root)).not.toContain("publish");
 });
 
+test("a draft beyond the first page of releases still stops decide", () => {
+  const fixture = releaseFixture();
+  const result = releaseCommand(fixture, "decide", [], "draft-page2");
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("inspect it by hand");
+});
+
+test("a push base whose cli.Version cannot be read refuses instead of counting as a bump", () => {
+  const fixture = releaseFixture();
+  writeFileSync(join(fixture.checkout, "internal/cli/root.go"), "const Version = `0.1.73`\n");
+  git(fixture.checkout, "add", "internal/cli/root.go");
+  commit(fixture.checkout, "quoting only");
+  const base = git(fixture.checkout, "rev-parse", "HEAD");
+  writeFileSync(join(fixture.checkout, "internal/cli/root.go"), 'const Version = "0.1.74"\n');
+  git(fixture.checkout, "add", "internal/cli/root.go");
+  commit(fixture.checkout, "bump");
+  const bumped = { ...fixture, base, head: git(fixture.checkout, "rev-parse", "HEAD") };
+  const result = releaseCommand(bumped, "decide", [], "clean");
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("no readable cli.Version");
+  expect(calls(fixture.root)).toEqual([]);
+});
+
 test("publish rechecks the bump before creating", async () => {
   const fixture = releaseFixture();
   const directory = await artifacts(fixture);

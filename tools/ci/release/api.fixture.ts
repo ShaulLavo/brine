@@ -40,12 +40,12 @@ function oversized() {
 async function response(input: RequestInfo | URL): Promise<Response> {
   const url = String(input);
   appendFileSync(calls, "fetch\n");
-  if (url.includes("/releases?")) return releaseResponse();
+  if (url.includes("/releases?")) return releaseResponse(url);
   if (url.includes("/git/ref/tags/")) return tagResponse();
   return Response.json({});
 }
 
-function releaseResponse() {
+function releaseResponse(url: string) {
   if (mode.startsWith("oversized")) return oversized();
   if (mode === "malformed") return new Response("private body diagnostic", { status: 200 });
   if (mode === "stream-error") return new Response(new ReadableStream({ start(controller) { controller.error(new Error("fixture stream stopped")); } }));
@@ -54,6 +54,8 @@ function releaseResponse() {
   if (mode === "unknown") return Response.json({ message: "Forbidden" }, { status: 403 });
   if (mode === "existing") return Response.json([{ tag_name: "v0.1.74", draft: false }]);
   if (mode === "draft") return Response.json([{ tag_name: "v0.1.74", draft: true }]);
+  if (mode === "draft-page2" && url.includes("page=1")) return Response.json(Array.from({ length: 100 }, (_, i) => ({ tag_name: `v0.0.${i}`, draft: false })));
+  if (mode === "draft-page2") return Response.json([{ tag_name: "v0.1.74", draft: true }]);
   return Response.json([{ tag_name: "v0.1.73", draft: false }]);
 }
 

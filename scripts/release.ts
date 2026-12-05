@@ -83,7 +83,9 @@ function absent(result: Observation) {
 }
 
 function versionAt(revision: string) {
-  return command(["git", "show", `${revision}:internal/cli/root.go`]).match(/^const Version = "([^"]+)"$/m)?.[1] ?? "";
+  const version = command(["git", "show", `${revision}:internal/cli/root.go`]).match(/^const Version = "([^"]+)"$/m)?.[1];
+  if (!version) throw new Error("push base has no readable cli.Version; refusing to guess whether this push bumps it");
+  return version;
 }
 
 // Only the push that changes cli.Version releases it. A later push still carrying the same
@@ -117,11 +119,20 @@ export function releaseDecision(releases: Observation, tagRef: Observation, sha:
   return true;
 }
 
+async function allReleases(): Promise<Observation> {
+  const entries: unknown[] = [];
+  for (let page = 1; ; page++) {
+    const result = await api(`releases?per_page=100&page=${page}`);
+    if (result.status !== 200 || !Array.isArray(result.value)) return result;
+    entries.push(...result.value);
+    if (result.value.length < 100) return { status: 200, value: entries };
+  }
+}
+
 async function observe(context: ReturnType<typeof releaseContext>) {
   await readAPI(""); // A successful repository read rules out a hidden/unauthorized repository 404.
-  // The newest releases, drafts included for a token with push access. Releases are rare, and an
-  // interrupted publish leaves its draft at the top of this list.
-  const releases = await api("releases?per_page=100");
+  // Every release, drafts included for a token with push access, so an old draft is never missed.
+  const releases = await allReleases();
   const tagRef = await api(`git/ref/tags/${context.tag}`);
   return releaseDecision(releases, tagRef, context.sha, context.tag);
 }
