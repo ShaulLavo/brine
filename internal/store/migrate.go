@@ -65,7 +65,8 @@ func migrateOne(ctx context.Context, db *sql.DB, steps []migration, target int) 
 }
 
 // StageUpgrade runs as the runner while the caller holds the exclusive
-// admission fence, so no other connection has the store open. It checkpoints
+// admission lease with admission closed (host.StageUpgradeStore), so no other
+// connection has the store open. It checkpoints
 // the live WAL into control.db, copies the store with VACUUM INTO to
 // UpgradeStageName in the same directory, migrates the copy to SchemaVersion,
 // checkpoints and closes it, and runs the open-time catalog checks on it. The
