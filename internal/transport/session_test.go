@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -402,6 +403,79 @@ func receiveWithin[T any](t *testing.T, ch <-chan T, what string) T {
 	return zero
 }
 
+// waitParked waits until want goroutines are blocked in a select inside fn,
+// called directly from caller. It reads goroutine stacks, so it observes where
+// callers wait instead of guessing from elapsed time.
+func waitParked(t *testing.T, want int, fn, caller string) {
+	t.Helper()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	limit := time.NewTimer(fixtureCap)
+	defer limit.Stop()
+	for parkedIn(fn, caller) != want {
+		select {
+		case <-limit.C:
+			t.Fatalf("waited %v for %d goroutines parked in %s from %s; found %d", fixtureCap, want, fn, caller, parkedIn(fn, caller))
+		case <-ticker.C:
+		}
+	}
+}
+
+func parkedIn(fn, caller string) int {
+	buf := make([]byte, 1<<16)
+	n := runtime.Stack(buf, true)
+	for n == len(buf) {
+		buf = make([]byte, 2*len(buf))
+		n = runtime.Stack(buf, true)
+	}
+	count := 0
+	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+		if strings.Contains(g, " [select") && calledFrom(g, fn, caller) {
+			count++
+		}
+	}
+	return count
+}
+
+// calledFrom reports whether the stack's first frame in fn is called by caller.
+// Frames alternate a function line and an indented file line.
+func calledFrom(stack, fn, caller string) bool {
+	var frames []string
+	for _, line := range strings.Split(stack, "\n") {
+		if line != "" && !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "goroutine ") {
+			frames = append(frames, line)
+		}
+	}
+	for i := 0; i+1 < len(frames); i++ {
+		if strings.Contains(frames[i], fn) {
+			return strings.Contains(frames[i+1], caller)
+		}
+	}
+	return false
+}
+
+// expiringContext ends with DeadlineExceeded when the test says so, like a
+// request whose deadline passed at a chosen moment.
+type expiringContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func newExpiringContext() (*expiringContext, func()) {
+	ctx := &expiringContext{Context: context.Background(), done: make(chan struct{})}
+	return ctx, sync.OnceFunc(func() { close(ctx.done) })
+}
+
+func (c *expiringContext) Done() <-chan struct{} { return c.done }
+func (c *expiringContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func TestSessionConcurrencyBoundAndCleanup(t *testing.T) {
 	release := make(chan struct{})
 	entered := make(chan struct{}, 16)
@@ -439,6 +513,15 @@ func TestSessionConcurrencyBoundAndCleanup(t *testing.T) {
 	for range 3 {
 		receiveWithin(t, entered, "a concurrent channel")
 	}
+	// With three channels held, the other six calls must be parked at the
+	// channel gate, and none may reach a fourth channel.
+	waitParked(t, 6, "transport.acquireChannelSlot(", "transport.(*Session).Call(")
+	h.mu.Lock()
+	running := h.channels
+	h.mu.Unlock()
+	if running != 3 {
+		t.Fatalf("%d channels started while MaxConcurrentChannels=3", running)
+	}
 	releaseChannels()
 	wg.Wait()
 	close(errs)
@@ -457,8 +540,6 @@ func TestSessionConcurrencyBoundAndCleanup(t *testing.T) {
 	if _, err := os.Stat(sockDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("socket dir survived Close: %v", err)
 	}
-	// maxInFlight is the harness's own count of channels running at once, so
-	// it proves the bound without a timing window.
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.starts != 1 || h.checks != 1 || h.exits != 1 || h.channels != 9 || h.maxInFlight != 3 {
@@ -499,13 +580,17 @@ func TestSessionCanceledCallDoesNotQueueBehindMasterStartup(t *testing.T) {
 		first <- err
 	}()
 	receiveWithin(t, entered, "the first call's master start")
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
+	ctx, expire := newExpiringContext()
+	defer expire()
 	waiter := make(chan error, 1)
 	go func() {
 		_, err := sess.Call(ctx, validTarget(), req)
 		waiter <- err
 	}()
+	// Expire the waiter only once it is parked on the startup slot, so the
+	// test exercises leaving that queue rather than an early deadline check.
+	waitParked(t, 1, "transport.acquireChannelSlot(", "transport.(*Session).ensureMaster(")
+	expire()
 	if err := receiveWithin(t, waiter, "the canceled call leaving a stalled master startup"); result.Classify(err).Code() != result.TransportFailure || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("canceled waiter returned %v", err)
 	}
