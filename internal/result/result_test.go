@@ -79,6 +79,7 @@ func TestFailureDetailsMatchErrorKind(t *testing.T) {
 		{"plain", New(InvalidUsage, nil), `{"code":"invalid_usage","message":"Invalid command or arguments. Use --help for usage.","retryable":false}`},
 		{"spec", SpecError(nil, SpecDiagnostics{Field: "domains", Reason: "spec.required", Problem: "required array of ASCII DNS domain strings is missing"}), `{"code":"spec_invalid","message":"The app spec is invalid; error.details names the field and the problem.","retryable":false,"details":{"field":"domains","reason":"spec.required","problem":"required array of ASCII DNS domain strings is missing"}}`},
 		{"transport", TransportError(nil, TransportDiagnostics{Operation: "plan", Reason: "output_limit"}), `{"code":"transport_failure","message":"The SSH transport failed; reconcile before retrying any mutation.","retryable":false,"details":{"operation":"plan","reason":"output_limit"}}`},
+		{"enrollment", EnrollmentRefusal(nil, EnrollmentDiagnostics{Facts: []RefusedFact{{Fact: "versions.podman", Reason: "unknown"}}}), `{"code":"enrollment_refused","message":"Enrollment refused by host inventory; error.details names each refused host fact.","retryable":false,"details":{"facts":[{"fact":"versions.podman","reason":"unknown"}]}}`},
 	}
 	for _, tt := range tests {
 		raw, err := json.Marshal(Failure("brine plan", tt.err).Error)
@@ -88,5 +89,9 @@ func TestFailureDetailsMatchErrorKind(t *testing.T) {
 	}
 	if got := SpecError(nil, SpecDiagnostics{Field: "name", Reason: "spec.invalid_type", Problem: "expected a string"}).Error(); got != "The app spec is invalid at name: expected a string (spec.invalid_type)." {
 		t.Fatalf("human spec error %q", got)
+	}
+	refusal := EnrollmentRefusal(nil, EnrollmentDiagnostics{Facts: []RefusedFact{{Fact: "versions.podman", Reason: "unknown"}, {Fact: "packages.uidmap", Reason: "missing"}}})
+	if got := refusal.Error(); got != "Enrollment refused by host inventory: versions.podman unknown, packages.uidmap missing." {
+		t.Fatalf("human enrollment error %q", got)
 	}
 }
