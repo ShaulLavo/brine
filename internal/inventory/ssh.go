@@ -56,9 +56,10 @@ func SSHViolation(out string, want []SSHSetting) (setting, value string) {
 	return "", ""
 }
 
-// sshKeyOnlyLogin samples the on-disk sshd configuration for the brine login.
-// -G makes -T evaluate Match without loading the root-only host keys. It does
-// not observe the running listener, which may predate the files.
+// sshKeyOnlyLogin samples the runner-visible sshd configuration for the brine
+// login. -G makes -T evaluate Match without loading the root-only host keys.
+// It does not observe the running listener, which may predate the files, and
+// sshd may skip an include the runner cannot read.
 func (c Collector) sshKeyOnlyLogin(ctx context.Context) target.Observation[bool] {
 	for _, connection := range SSHConnections {
 		out, err := c.probe(ctx, sshdOutputLimit, "/usr/sbin/sshd", "-G", "-T", "-C", connection)

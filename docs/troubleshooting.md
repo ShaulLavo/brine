@@ -103,9 +103,9 @@ For a `recovery_required` SQLite removal, use `brine archive sqlite inspect ARCH
 
 ## `doctor` reports `ssh_password_login`
 
-**Symptom:** `brine doctor --target NAME` lists `ssh_password_login`, or re-running `brine enroll` says the enrolled Brine SSH policy predates this release.
+**Symptom:** `brine doctor --target NAME` lists `ssh_password_login`, or privileged `sshd -T -C user=brine,...` on the host prints `authenticationmethods any`.
 
-The finding comes from the on-disk sshd configuration as `sshd -G -T -C user=brine,...` evaluates it. It does not observe the running listener. The brine login is key-only when its effective `AuthenticationMethods` is `publickey` and `PubkeyAuthentication` is `yes`. Hosts enrolled before Brine's policy set these keep their original `/etc/ssh/sshd_config.d/00-brine-brine.conf`, and enrollment never rewrites it in place. Leave that file and the control store alone, and add an operator-owned drop-in that sorts after it:
+The finding comes from the sshd configuration the runner can read, as `sshd -G -T -C user=brine,...` evaluates it when run as the runner. It does not observe the running listener, and an include file the runner cannot read can be skipped without an error. Privileged `sshd -T` on the host is the authority. The brine login is key-only when its effective `AuthenticationMethods` is `publickey` and `PubkeyAuthentication` is `yes`. Hosts enrolled before Brine's policy set these keep their original `/etc/ssh/sshd_config.d/00-brine-brine.conf`, and enrollment never rewrites it in place. Leave that file and the control store alone, and add an operator-owned drop-in that sorts after it:
 
 ```sshd_config
 # /etc/ssh/sshd_config.d/10-brine-key-only.conf
@@ -125,8 +125,9 @@ sudo sshd -T -C user=brine,host=localhost,addr=CLIENT_IP,laddr=SERVER_IP,lport=2
   | grep -Ei '^(authenticationmethods|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication) '
 sudo systemctl reload ssh.service
 brine status --target NAME
-brine doctor --target NAME
 ```
+
+Optionally, when the client and host run the same Brine release, also run `brine doctor --target NAME` and confirm `ssh_password_login` is gone. A host on an older release does not report the `ssh_key_only` fact, and a newer client rejects its readiness report. For such a host, the privileged `sshd -T` check and a fresh `brine status` are the verification.
 
 `sshd -T` must print `authenticationmethods publickey` and `pubkeyauthentication yes`. sshd keeps the first value it reads for each setting, so if it prints anything else, a rule that matches the brine user earlier wins. That rule is a `Match` block in `/etc/ssh/sshd_config` or a drop-in sorting before `10-brine-key-only.conf`. Fix that rule rather than adding another file. `brine status` opens a fresh login with the deploy key, which shows that key login still works after the reload.
 

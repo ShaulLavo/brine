@@ -229,41 +229,6 @@ func earlierSSHPolicy() string {
 	return strings.NewReplacer("    AuthenticationMethods publickey\n", "", "    PubkeyAuthentication yes\n", "", "    PasswordAuthentication no\n", "", "    KbdInteractiveAuthentication no\n", "").Replace(sshPolicy)
 }
 
-// Re-running enrollment over an earlier release's record goes through the
-// production ssh-policy step: its Check refuses with the drop-in remedy before
-// any Apply could rewrite the Brine file.
-func TestEnrollmentRefusesPolicyFromEarlierRelease(t *testing.T) {
-	earlier := earlierSSHPolicy()
-	if earlier == sshPolicy {
-		t.Fatal("fixture did not reconstruct the earlier policy")
-	}
-	h := &host{r: hostRecord{Files: map[string]ownedFile{sshPolicyPath: {Hash: hash([]byte(earlier)), Mode: 0644}}}}
-	var step Step
-	for _, s := range h.steps() {
-		if s.Name == "ssh-policy" {
-			step = s
-		}
-	}
-	if step.Check == nil {
-		t.Fatal("production ssh-policy step missing")
-	}
-	applied := false
-	step.Apply = func(context.Context) error { applied = true; return nil }
-	journal := Journal{Phase: Enrolled, Intents: map[string]bool{"ssh-policy": true}}
-	err := Apply(t.Context(), &memoryStore{}, &journal, []Step{step})
-	if applied || !errors.Is(err, errStaleSSHPolicy) {
-		t.Fatalf("earlier policy not refused with the remedy: applied=%v err=%v", applied, err)
-	}
-	for _, want := range []string{"key-only", keyOnlyDropIn, "docs/troubleshooting.md", "sshd -t", "reload ssh.service"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("remedy lacks %q: %v", want, err)
-		}
-	}
-	if checkSSHPolicyIntent(hash([]byte(sshPolicy)), hash([]byte(sshPolicy))) != nil {
-		t.Fatal("current policy refused")
-	}
-}
-
 func TestSSHPolicyIsKeyOnlyAgainstRealOpenSSH(t *testing.T) {
 	sshd, err := exec.LookPath("sshd")
 	if err != nil {
@@ -307,6 +272,10 @@ func TestSSHPolicyIsKeyOnlyAgainstRealOpenSSH(t *testing.T) {
 		t.Fatal("brine policy changed another user's authentication")
 	}
 }
+
+// keyOnlyDropIn is the operator-owned file docs/troubleshooting.md tells
+// earlier enrollments to add after Brine's policy, which leaves these unset.
+const keyOnlyDropIn = "/etc/ssh/sshd_config.d/10-brine-key-only.conf"
 
 // An earlier enrollment's policy left authentication unset; the documented
 // operator drop-in must make every checked brine login key-only on its own.

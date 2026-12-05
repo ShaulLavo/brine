@@ -183,7 +183,7 @@
     {
       "code": "ssh_password_login",
       "severity": "error",
-      "message": "The sampled on-disk sshd configuration for the brine user does not match Brine's key-only policy: its effective settings are not AuthenticationMethods publickey with PubkeyAuthentication yes. This reads the files, not the running listener.",
+      "message": "The runner-visible sshd configuration for the brine user does not match Brine's key-only policy: its effective settings are not AuthenticationMethods publickey with PubkeyAuthentication yes. This reads the files the runner can read, not the running listener; confirm with privileged sshd -T.",
       "next_operations": [
         "Add the operator drop-in /etc/ssh/sshd_config.d/10-brine-key-only.conf from docs/troubleshooting.md (ssh_password_login), or fix the earlier matching rule that wins; validate with sshd -t and sshd -T -C, reload ssh.service and check a fresh deploy-key login. Leave Brine's policy file and control store untouched."
       ]
