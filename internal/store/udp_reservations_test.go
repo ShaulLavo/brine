@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -13,30 +14,47 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/target"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
+// insertUDPFixture writes one staged reservation, and its app when missing, in
+// one admitted write transaction. Racing callers then wait for the write lock
+// like store writers do, so only the endpoint index can refuse one of them.
 func insertUDPFixture(t *testing.T, s *Store, id, app, op string, port target.Port) error {
 	t.Helper()
+	tx, cancel, err := s.beginWrite(testHangCap(t))
+	defer cancel()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	var incarnation string
-	err := s.db.QueryRow("SELECT id FROM apps WHERE name=? AND retired_at IS NULL", app).Scan(&incarnation)
+	err = tx.QueryRow("SELECT id FROM apps WHERE name=? AND retired_at IS NULL", app).Scan(&incarnation)
 	if errors.Is(err, sql.ErrNoRows) {
-		incarnation, err = data.NewID()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = s.db.Exec("INSERT INTO apps(id,name) VALUES(?,?)", incarnation, app); err != nil {
-			t.Fatal(err)
-		}
-	} else if err != nil {
-		t.Fatal(err)
+		incarnation, err = insertUDPFixtureApp(tx, app)
+	}
+	if err != nil {
+		return err
 	}
 	r := plan.UDPReservation{ID: id, App: app, Incarnation: incarnation, State: "staged", Owner: op, Endpoint: plan.UDPEndpoint{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: port}}
 	raw, err := json.Marshal(r)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	_, err = s.db.Exec("INSERT INTO udp_reservations(id,app,incarnation,family,bind_address,host_port,state,owner,created_by,canonical) VALUES(?,?,?,?,?,?,'staged',?,?,?)", id, app, r.Incarnation, r.Endpoint.Family, r.Endpoint.BindAddress, port, op, op, raw)
-	return err
+	if _, err = tx.Exec("INSERT INTO udp_reservations(id,app,incarnation,family,bind_address,host_port,state,owner,created_by,canonical) VALUES(?,?,?,?,?,?,'staged',?,?,?)", id, app, r.Incarnation, r.Endpoint.Family, r.Endpoint.BindAddress, port, op, op, raw); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertUDPFixtureApp(tx *sql.Tx, app string) (string, error) {
+	incarnation, err := data.NewID()
+	if err != nil {
+		return "", err
+	}
+	_, err = tx.Exec("INSERT INTO apps(id,name) VALUES(?,?)", incarnation, app)
+	return incarnation, err
 }
 func TestUDPRealSQLiteReservationInvariants(t *testing.T) {
 	s := openTest(t)
@@ -58,12 +76,8 @@ func TestUDPRealSQLiteReservationInvariants(t *testing.T) {
 			t.Fatalf("accepted illegal reservation mutation: %s", query)
 		}
 	}
-	if err := insertUDPFixture(t, s, "udp-other", "other", op, 4433); err == nil {
-		t.Fatal("duplicate endpoint accepted")
-	}
-	if err := insertUDPFixture(t, s, "udp-extra", "hello", op, 4434); err == nil {
-		t.Fatal("second staged claim accepted")
-	}
+	requireUniqueRefusal(t, insertUDPFixture(t, s, "udp-other", "other", op, 4433), udpEndpointColumns)
+	requireUniqueRefusal(t, insertUDPFixture(t, s, "udp-extra", "hello", op, 4434), udpClaimColumns)
 	for _, query := range []string{
 		"UPDATE udp_reservations SET state='active',owner=NULL WHERE id='udp-first'",
 		"UPDATE udp_reservations SET state='releasing',owner='" + op + "' WHERE id='udp-first'",
@@ -113,10 +127,28 @@ func TestUDPRealSQLiteEndpointRace(t *testing.T) {
 	for err := range results {
 		if err == nil {
 			wins++
+			continue
 		}
+		requireUniqueRefusal(t, err, udpEndpointColumns)
 	}
 	if wins != 1 {
 		t.Fatal("endpoint race winners", wins)
+	}
+}
+
+// Columns SQLite names when a partial unique index refuses a reservation.
+const (
+	udpEndpointColumns = "udp_reservations.bind_address, udp_reservations.host_port"
+	udpClaimColumns    = "udp_reservations.app"
+)
+
+// requireUniqueRefusal accepts only the reservation insert being refused by the
+// unique index over columns, so a setup failure cannot pass as a refusal.
+func requireUniqueRefusal(t *testing.T, err error, columns string) {
+	t.Helper()
+	var refused *sqlite.Error
+	if !errors.As(err, &refused) || refused.Code() != sqlite3.SQLITE_CONSTRAINT_UNIQUE || !strings.Contains(err.Error(), "UNIQUE constraint failed: "+columns+" (") {
+		t.Fatalf("want a unique-index refusal on %s, got %v", columns, err)
 	}
 }
 func TestUDPIncarnationFoundedKeptAndReadBack(t *testing.T) {

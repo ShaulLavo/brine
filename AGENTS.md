@@ -35,13 +35,13 @@ When an operation's state is unknown after a timeout, inspect and reconcile it. 
 For code changes run at least:
 
 ```sh
-go test ./...
+go test -p 1 -timeout 30m ./...
 go vet ./...
 go build ./cmd/brine
 git diff --check
 ```
 
-`./scripts/check.sh` runs the full CI set. Add tests from `.internal/TEST_MATRIX.md` for the affected behavior. Report which checks ran and what was not verified. Mock tests are not evidence of a working deploy or a successful R2 restore.
+The test line is the one `./scripts/check.sh test-normal` runs. A bare `go test ./...` keeps Go's 10-minute package limit, which `internal/host` can exceed on a loaded host. `./scripts/check.sh` runs the full CI set. Add tests from `.internal/TEST_MATRIX.md` for the affected behavior. Report which checks ran and what was not verified. Mock tests are not evidence of a working deploy or a successful R2 restore.
 
 ## Docs traps
 

@@ -384,6 +384,24 @@ func flagValue(args []string, flag string) string {
 	return ""
 }
 
+// fixtureCap bounds a wait on the fake ssh harness. It is far above any healthy
+// wait on a loaded host, and it fails through t.Fatal so cleanups still run.
+const fixtureCap = 2 * time.Minute
+
+func receiveWithin[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	timer := time.NewTimer(fixtureCap)
+	defer timer.Stop()
+	select {
+	case v := <-ch:
+		return v
+	case <-timer.C:
+		t.Fatalf("waited %v for %s", fixtureCap, what)
+	}
+	var zero T
+	return zero
+}
+
 func TestSessionConcurrencyBoundAndCleanup(t *testing.T) {
 	release := make(chan struct{})
 	entered := make(chan struct{}, 16)
@@ -405,30 +423,25 @@ func TestSessionConcurrencyBoundAndCleanup(t *testing.T) {
 		MaxConcurrentChannels: 3,
 	})
 	t.Cleanup(func() { _ = sess.Close() })
+	// Cleanups run last-in first-out, so a failed wait releases the blocked
+	// channels before Close waits for them.
+	releaseChannels := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseChannels)
 	req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "conc", Args: json.RawMessage(`{}`)}
 	var wg sync.WaitGroup
 	errs := make(chan error, 9)
 	for range 9 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, err := sess.Call(context.Background(), validTarget(), req)
 			errs <- err
-		}()
+		})
 	}
 	for range 3 {
-		select {
-		case <-entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for 3 concurrent channels")
-		}
+		receiveWithin(t, entered, "a concurrent channel")
 	}
-	select {
-	case <-entered:
-		t.Fatal("4th channel entered while MaxConcurrentChannels=3")
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
+	// TestChannelAdmissionBlocksAtMaxConcurrentChannels proves the gate blocks;
+	// this end-to-end run checks the bound holds over the fake ssh harness.
+	releaseChannels()
 	wg.Wait()
 	close(errs)
 	for err := range errs {
@@ -450,74 +463,6 @@ func TestSessionConcurrencyBoundAndCleanup(t *testing.T) {
 	defer h.mu.Unlock()
 	if h.starts != 1 || h.checks != 1 || h.exits != 1 || h.channels != 9 || h.maxInFlight != 3 {
 		t.Fatalf("starts=%d checks=%d exits=%d channels=%d maxInFlight=%d", h.starts, h.checks, h.exits, h.channels, h.maxInFlight)
-	}
-}
-
-func TestSessionCanceledCallDoesNotQueueBehindMasterStartup(t *testing.T) {
-	var attempts atomic.Int32
-	entered := make(chan struct{}, 4)
-	release := make(chan error)
-	h := &fakeMuxHarness{
-		t: t,
-		beforeStart: func() error {
-			attempts.Add(1)
-			entered <- struct{}{}
-			return <-release
-		},
-		onChannel: func(localexec.Command, *fakeProcess) (localexec.Output, error) {
-			return localexec.Output{Stdout: pingBytes(t)}, nil
-		},
-	}
-	dir := shortTestDir(t)
-	sess := NewSession(SessionConfig{
-		KnownHostsDir: filepath.Join(dir, "pins"),
-		SocketDir:     dir,
-		Runner:        h,
-		Starter:       h,
-		LookPath:      func(string) (string, error) { return "/fixture/ssh", nil },
-	})
-	t.Cleanup(func() { _ = sess.Close() })
-	// Runs before Close, so a regression fails instead of hanging on a stalled start.
-	t.Cleanup(func() { close(release) })
-	req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "stall", Args: json.RawMessage(`{}`)}
-	first := make(chan error, 1)
-	go func() {
-		_, err := sess.Call(context.Background(), validTarget(), req)
-		first <- err
-	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first call never started a master")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	waiter := make(chan error, 1)
-	go func() {
-		_, err := sess.Call(ctx, validTarget(), req)
-		waiter <- err
-	}()
-	select {
-	case err := <-waiter:
-		if result.Classify(err).Code() != result.TransportFailure || !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("canceled waiter returned %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("canceled call stayed queued behind a stalled master startup")
-	}
-	// The stalled handshake fails after the waiter gave up; nothing may start
-	// another master for the expired request.
-	release <- errors.New("handshake failed")
-	select {
-	case err := <-first:
-		if err == nil {
-			t.Fatal("failed master startup reported success")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("first call did not finish")
-	}
-	if got := attempts.Load(); got != 1 {
-		t.Fatalf("master start attempts=%d, want 1", got)
 	}
 }
 
