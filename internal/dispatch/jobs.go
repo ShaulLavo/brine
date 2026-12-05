@@ -85,17 +85,7 @@ func decodeAccepted(raw json.RawMessage) (jobs.Accepted, error) {
 }
 func decodeStatus(raw json.RawMessage) (jobs.Status, error) {
 	bad := func() (jobs.Status, error) { return jobs.Status{}, strictjson.ErrObject }
-	var outer map[string]json.RawMessage
-	if json.Unmarshal(raw, &outer) != nil {
-		return bad()
-	}
-	fields := []string{"operation", "events", "next_cursor"}
-	for _, optional := range []string{"outcome", "resolved_by"} {
-		if _, ok := outer[optional]; ok {
-			fields = append(fields, optional)
-		}
-	}
-	f, err := strictjson.Object(raw, fields...)
+	f, err := strictjson.OptionalObject(raw, []string{"operation", "events", "next_cursor"}, []string{"outcome", "resolved_by"})
 	if err != nil {
 		return bad()
 	}

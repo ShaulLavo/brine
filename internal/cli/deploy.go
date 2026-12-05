@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
@@ -38,10 +37,27 @@ type deploymentReport struct {
 type deploymentFailure struct {
 	error
 	report deploymentReport
+	// observed is the step whose operation observation failed, or -1.
+	observed int
 }
 
-func (e *deploymentFailure) Unwrap() error           { return e.error }
-func (e *deploymentFailure) machineFailureData() any { return e.report }
+// reportedStep is presentation only; the persisted journal never records it.
+type reportedStep struct {
+	deploymentStep
+	Failed bool `json:"failed,omitempty"`
+}
+
+func (e *deploymentFailure) Unwrap() error { return e.error }
+func (e *deploymentFailure) machineFailureData() any {
+	steps := make([]reportedStep, len(e.report.Steps))
+	for i, step := range e.report.Steps {
+		steps[i] = reportedStep{deploymentStep: step, Failed: i == e.observed}
+	}
+	return struct {
+		Review deploymentReview `json:"review"`
+		Steps  []reportedStep   `json:"steps"`
+	}{e.report.Review, steps}
+}
 
 // fileDigests binds deploy resume to delivered file content, not source names.
 func fileDigests(app spec.App) []string {
@@ -95,20 +111,25 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 			return err
 		}
 		defer resume.close()
+		observed := -1
+		observe := func(i int, err error) error {
+			if err != nil {
+				observed = i
+			}
+			return err
+		}
 		report := deploymentReport{Review: deploymentReview{App: string(app.Name), Image: string(app.Image), Initializers: []data.SchemaInitializer{}}, Steps: resume.journal.Steps}
 		defer func() {
 			if retErr == nil {
 				return
 			}
-			report.Steps = slices.Clone(report.Steps)
-			for i, step := range report.Steps {
+			for _, step := range report.Steps {
 				if step.OperationID != "" && !step.Complete {
-					report.Steps[i].Failed = true
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Inspect unfinished %s with: %s\n", step.Name, flags.command("status", "--operation", step.OperationID))
 					break
 				}
 			}
-			retErr = &deploymentFailure{error: retErr, report: report}
+			retErr = &deploymentFailure{error: retErr, report: report, observed: observed}
 		}()
 		for i := range resume.journal.Steps {
 			step := &resume.journal.Steps[i]
@@ -147,13 +168,13 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 			}
 			retry, err := flags.settledDeploymentFailure(cmd.Context(), deps, *step, string(app.Name))
 			if err != nil {
-				return err
+				return observe(i, err)
 			}
 			if retry {
 				continue
 			}
 			if err = flags.waitDeployment(cmd.Context(), deps, *step); err != nil {
-				return err
+				return observe(i, err)
 			}
 			step.Complete = true
 			if err = resume.save(); err != nil {
@@ -161,7 +182,7 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 			}
 		}
 		checkpointPlans := map[string]*dispatch.Planned{}
-		for _, step := range resume.journal.Steps {
+		for i, step := range resume.journal.Steps {
 			if step.PlanID == "" {
 				continue
 			}
@@ -175,7 +196,7 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 			if step.OperationID != "" {
 				retry, err := flags.settledDeploymentFailure(cmd.Context(), deps, step, string(app.Name))
 				if err != nil {
-					return err
+					return observe(i, err)
 				}
 				if step.Complete && retry {
 					return result.New(result.Conflict, nil)
@@ -364,11 +385,11 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 				if step.OperationID != "" {
 					retry, err := flags.settledDeploymentFailure(cmd.Context(), deps, *step, string(app.Name))
 					if err != nil {
-						return err
+						return observe(i, err)
 					}
 					if !retry {
 						if err = flags.waitDeployment(cmd.Context(), deps, *step); err != nil {
-							return err
+							return observe(i, err)
 						}
 						step.Complete = true
 						if err = resume.save(); err != nil {
@@ -509,7 +530,7 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 					return err
 				}
 				if err = flags.waitDeployment(cmd.Context(), deps, *step); err != nil {
-					return err
+					return observe(i, err)
 				}
 				step.Complete = true
 				if err = resume.save(); err != nil {
@@ -517,11 +538,12 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 				}
 			}
 		}
-		step := &resume.journal.Steps[len(resume.journal.Steps)-1]
+		last := len(resume.journal.Steps) - 1
+		step := &resume.journal.Steps[last]
 		if step.OperationID != "" && !step.Complete {
 			retry, err := flags.settledDeploymentFailure(cmd.Context(), deps, *step, string(app.Name))
 			if err != nil {
-				return err
+				return observe(last, err)
 			}
 			if retry {
 				*step = deploymentStep{Name: "release"}
@@ -589,7 +611,7 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 			}
 			if !step.Complete {
 				if err = flags.waitDeployment(cmd.Context(), deps, *step); err != nil {
-					return err
+					return observe(last, err)
 				}
 				step.Complete = true
 			}
@@ -780,7 +802,11 @@ func printDeploymentReview(ctx context.Context, w io.Writer, review deploymentRe
 	return err
 }
 
-// Only explicitly settled failures, or a recovery settled by a succeeded resolve,
+// resolutionSettled mirrors the host review gate: a resolve that committed or
+// restored the previous state settles its whole family.
+func resolutionSettled(s ops.State) bool { return s == ops.Succeeded || s == ops.RolledBack }
+
+// Only explicitly settled failures, or a recovery settled by its resolve family,
 // can admit a fresh attempt on a rerun. Live affirmative facts and the existing
 // engines still own mutation admission.
 func (f operationFlags) settledDeploymentFailure(ctx context.Context, deps Dependencies, step deploymentStep, app string) (bool, error) {
@@ -803,9 +829,10 @@ func (f operationFlags) settledDeploymentFailure(ctx context.Context, deps Depen
 		return false, result.New(result.TransportInvalidResponse, nil)
 	}
 	if s.Operation.State == ops.RecoveryRequired {
-		// A succeeded resolve settled the journaled operation. Live facts decide
-		// whether its release committed or a fresh attempt is needed.
-		if s.ResolvedBy != nil && s.ResolvedBy.State == ops.Succeeded {
+		// A settled resolve in the family settled the journaled operation, as the
+		// host review gate counts it. Live facts decide whether a release
+		// committed or a fresh attempt is needed.
+		if s.ResolvedBy != nil && resolutionSettled(s.ResolvedBy.State) {
 			return true, nil
 		}
 		return false, result.New(result.RecoveryRequired, nil)

@@ -72,15 +72,38 @@ func resolutionFamilyAvailable(ctx context.Context, tx *sql.Tx, source Operation
 	return rows.Err()
 }
 
-// NewestResolution returns the newest resolve descended from source through
-// recovery_of, so a client journal holding the source can follow its settlement.
+// NewestResolution reports the resolve that decides a recovery_required
+// source, read across its whole family from the shared root as the host review
+// gate does. A settled member (succeeded or rolled_back) wins; otherwise the
+// most recently inserted member. Insertion order, not wall-clock time, breaks
+// ties, so a clock step cannot hide a settled receipt.
 func (s *Store) NewestResolution(ctx context.Context, source string) (*ops.Resolution, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	op, err := scanOperation(tx.QueryRowContext(ctx, "SELECT id,COALESCE(plan_id,''),requester,idempotency_key,state,created_at,updated_at,kind,app,secret_ref,recovery_of FROM operations WHERE id=?", source))
+	if err != nil {
+		return nil, err
+	}
+	root, err := resolveFamilyRoot(ctx, tx, op)
+	if errors.Is(err, ErrConflict) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	var r ops.Resolution
-	err := s.db.QueryRowContext(ctx, `WITH RECURSIVE family(id,depth) AS (
-  SELECT id,0 FROM operations WHERE id=?
+	err = tx.QueryRowContext(ctx, `WITH RECURSIVE family(id,depth) AS (
+  SELECT id,0 FROM operations
+  WHERE recovery_of=? AND kind='resolve' AND app=? AND COALESCE(plan_id,'')=? AND secret_ref=?
   UNION ALL
-  SELECT o.id,f.depth+1 FROM operations o JOIN family f ON o.recovery_of=f.id WHERE f.depth<64 AND o.kind='resolve'
- ) SELECT o.id,o.state FROM operations o JOIN family f ON o.id=f.id WHERE f.depth>0 ORDER BY julianday(o.created_at) DESC,o.created_at DESC,o.id DESC LIMIT 1`, source).Scan(&r.ID, &r.State)
+  SELECT o.id,f.depth+1 FROM operations o JOIN family f ON o.recovery_of=f.id
+  WHERE f.depth<64 AND o.kind='resolve' AND o.app=? AND COALESCE(o.plan_id,'')=? AND o.secret_ref=?
+ ) SELECT o.id,o.state FROM operations o JOIN family f ON o.id=f.id WHERE o.id<>?
+ ORDER BY o.state IN ('succeeded','rolled_back') DESC,o.rowid DESC LIMIT 1`,
+		root.ID, root.App, root.PlanID, root.SecretRef, root.App, root.PlanID, root.SecretRef, source).Scan(&r.ID, &r.State)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

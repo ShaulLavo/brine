@@ -107,4 +107,11 @@ func TestOperationStatusResolvedByRoundTrip(t *testing.T) {
 	if _, err := DecodeResponse(extra, "operation"); err == nil {
 		t.Fatal("accepted unknown resolved_by field")
 	}
+	null := bytes.Replace(raw, []byte(`{"id":"successor","state":"succeeded"}`), []byte(`null`), 1)
+	if bytes.Equal(null, raw) {
+		t.Fatal("fixture did not null the field")
+	}
+	if _, err := DecodeResponse(null, "operation"); err == nil {
+		t.Fatal("accepted null resolved_by")
+	}
 }

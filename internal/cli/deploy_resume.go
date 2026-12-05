@@ -21,7 +21,6 @@ type deploymentStep struct {
 	Key         string `json:"idempotency_key,omitempty"`
 	OperationID string `json:"operation_id,omitempty"`
 	Complete    bool   `json:"complete"`
-	Failed      bool   `json:"failed,omitempty"`
 }
 type deploymentJournal struct {
 	ReviewHash string           `json:"review_hash"`

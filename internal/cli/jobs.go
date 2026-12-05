@@ -13,7 +13,6 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/jobs"
-	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/systemd"
 	"github.com/ShaulLavo/brine/internal/transport"
@@ -229,13 +228,14 @@ func newOperationStatusCmd(machine *bool, modes *machineModes, deps Dependencies
 		if err != nil {
 			return err
 		}
+		guidance := recoveryGuidance(flags, status.Operation, status.Events, cursor == 0 && len(status.Events) < jobs.EventPageLimit)
 		if r := status.ResolvedBy; r != nil {
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "Resolved by %s: %s\n", r.ID, r.State); err != nil {
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "Resolution %s: %s\n", r.ID, r.State); err != nil {
 				return err
 			}
+			guidance = familyGuidance(flags, *r, guidance)
 		}
-		guidance := recoveryGuidance(flags, status.Operation, status.Events, cursor == 0 && len(status.Events) < jobs.EventPageLimit)
-		if guidance != "" && (status.ResolvedBy == nil || status.ResolvedBy.State != ops.Succeeded) {
+		if guidance != "" {
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), guidance)
 		}
 		return err

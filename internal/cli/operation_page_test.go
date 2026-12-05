@@ -140,24 +140,37 @@ func checkOperationPageCase(t *testing.T, tc operationPageCase) {
 	}
 }
 
-func TestStatusNamesSucceededResolution(t *testing.T) {
-	for _, state := range []ops.State{ops.Succeeded, ops.Failed} {
-		t.Run(string(state), func(t *testing.T) {
+func TestStatusGuidanceFollowsTheResolutionFamily(t *testing.T) {
+	inspect := "brine status --operation op2 --target fixture"
+	for _, tc := range []struct {
+		state   ops.State
+		want    string
+		refused []string
+	}{
+		{ops.Succeeded, "Resolution op2: succeeded", []string{"brine resolve", "Inspect the full recorded history"}},
+		{ops.RolledBack, "Resolution op2: rolled_back", []string{"brine resolve", "Inspect the full recorded history"}},
+		{ops.Preflight, inspect, []string{"brine resolve", "Inspect the full recorded history"}},
+		{ops.RecoveryRequired, inspect, []string{"brine resolve op1", "Inspect the full recorded history"}},
+		{ops.Failed, "Inspect the full recorded history", nil},
+	} {
+		t.Run(string(tc.state), func(t *testing.T) {
 			var out, stderr bytes.Buffer
 			deps := testDependencies(t, &out, &stderr)
 			deps.LoadOperationTarget = func(string, string) (transport.Target, error) { return transport.Target{Name: "fixture"}, nil }
-			status := jobs.Status{Operation: ops.Operation{ID: "op1", Kind: ops.Deploy, State: ops.RecoveryRequired}, Events: []ops.Event{}, ResolvedBy: &ops.Resolution{ID: "op2", State: state}}
+			status := jobs.Status{Operation: ops.Operation{ID: "op1", Kind: ops.Deploy, State: ops.RecoveryRequired}, Events: []ops.Event{}, ResolvedBy: &ops.Resolution{ID: "op2", State: tc.state}}
 			deps.OperationClient = callFunc(func(context.Context, transport.Target, dispatch.Request) (result.Envelope, error) {
 				return result.Success("fixture", status), nil
 			})
 			if err := Execute(deps, []string{"status", "--operation", "op1", "--target", "fixture"}); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(out.String(), "Resolved by op2: "+string(state)) {
+			if !strings.Contains(out.String(), "Resolution op2: "+string(tc.state)) || !strings.Contains(out.String(), tc.want) {
 				t.Fatal(out.String())
 			}
-			if strings.Contains(out.String(), "Inspect the full recorded history") == (state == ops.Succeeded) {
-				t.Fatal("guidance does not follow the resolution", out.String())
+			for _, refused := range tc.refused {
+				if strings.Contains(out.String(), refused) {
+					t.Fatalf("suggested %q: %s", refused, out.String())
+				}
 			}
 		})
 	}

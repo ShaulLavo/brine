@@ -97,3 +97,46 @@ func TestNewestResolutionFollowsTheSourceFamily(t *testing.T) {
 		t.Fatal("resolution reported itself", r)
 	}
 }
+
+func TestNewestResolutionReadsTheWholeFamily(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	root := operation(t, s)
+	advanceAncestryStates(t, s, ctx, root, ops.Preflight, ops.RecoveryRequired)
+	source, err := s.GetOperation(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(of, key string, states ...ops.State) Operation {
+		op, _, e := s.CreateOperation(ctx, ops.Intent{Kind: ops.Resolve, PlanID: source.PlanID, RecoveryOf: of}, "fixture", key)
+		if e != nil {
+			t.Fatal(e)
+		}
+		advanceAncestryStates(t, s, ctx, op.ID, states...)
+		return op
+	}
+	newest := func(id string) *ops.Resolution {
+		t.Helper()
+		r, e := s.NewestResolution(ctx, id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r
+	}
+	failed := resolve(root, "failed", ops.Preflight, ops.Failed)
+	a := resolve(root, "a", ops.Preflight, ops.RecoveryRequired)
+	if r := newest(a.ID); r == nil || *r != (ops.Resolution{ID: failed.ID, State: ops.Failed}) {
+		t.Fatal("unsettled family", r)
+	}
+	b := resolve(root, "b", ops.Preflight, ops.Preparing, ops.RollingBack, ops.RolledBack)
+	// A backwards clock must not hide the settled receipt behind an older failure.
+	if _, err = s.db.ExecContext(ctx, "UPDATE operations SET created_at='2000-01-01T00:00:00Z' WHERE id=?", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := ops.Resolution{ID: b.ID, State: ops.RolledBack}
+	for _, id := range []string{root, a.ID} {
+		if r := newest(id); r == nil || *r != want {
+			t.Fatal("sibling settlement not reported for", id, r)
+		}
+	}
+}

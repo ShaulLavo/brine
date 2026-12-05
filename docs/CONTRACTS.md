@@ -408,7 +408,7 @@ Human output identifies the local scope and shows each tool's requirement and ve
 | `backup_admission_refresh_required` | 4 | false | Backup credential delivery refused: the operator policy changed. An explicit approved admission refresh is required before continuing. |
 | `conflict` | 5 | true | The plan is stale or another operation holds the lock. |
 | `recovery_required` | 6 | false | Manual recovery is required before continuing. |
-| `deploy_step_failed` | 1 | false | A deploy step ended failed or rolled back and needs no recovery. Fix the cause and run the same deploy again. |
+| `deploy_step_failed` | 1 | false | A preparation or release step ended failed or rolled back. Inspect its operation, fix the cause, then run the same deploy again. |
 | `interrupted` | 130 | false | The client was interrupted. |
 | `tui_interactive` | 2 | false | tui is interactive; remove --json, --jsonl and --no-input |
 | `tui_terminal_required` | 2 | false | tui requires terminal input and output. |
@@ -538,7 +538,7 @@ The unit name is `brine-op-<operation-id>`. Operation IDs use the same colon-fre
 
 The hidden `host run-op` refuses root and invalid operation IDs. systemd starts it before the launcher journals `launch completed` and closes its store, so the worker opens the control store as a writer and waits on SQLite locks as a write does. If it then cannot compose its runtime, it records a value-free `worker_start_failed` failure whose `stage` is `control_store`, `runner_storage`, `policy` or `runtime` (the dependency that refused) together with the transition of a queued or launch-unknown deploy, resolution or reconcile record to `failed`. The event and the transition commit in one conditional store write (`FailOperation`); if the launcher, reconcile or another worker moved the record first, the worker writes nothing. Nothing has changed at that point, so the retry is the same request under a new idempotency key. Task operations keep their own completion records and stay queued for `brine reconcile`. A worker that fails its first control-store open or cannot read its own operation exits before it can journal anything; that record stays queued or launch-unknown until `brine reconcile` settles it. The worker waits up to one minute for the host mutation lock, or the job's earlier deadline, to serialize behind another mutation. The bound is injectable through `Runner.LockWaitTimeout` for tests, never through request input. On timeout, cancellation or acquisition error, it uses a separate five-second journal context to append a value-free `lock_unavailable` failure and conditionally transition `queued` to `failed`. A state conflict causes a re-read without overwriting another runner's progress. Reusing the same idempotency key returns the existing failed operation without relaunching it. After acquiring the lock, it settles only its own app's other interrupted operations ([D16](DECISIONS.md#d16-a-deploy-recovers-only-its-own-app)). If another app's or a host-wide operation needs recovery, it changes nothing else, appends one `recovery_blocker` event per blocking operation (at most 32, each with `operation_id` and `app`, empty for host-wide), appends a `host_recovery_pending` failure and transitions its own queued or launch-unknown record to `failed`. A run that never left those states staged no UDP reservation, so its terminal edge checks only its own reservations; a resolution source keeps its staged reservation for a later resolution. Foreign queued, launch-unknown and still-running operations do not block. Only `brine reconcile` settles other apps. It then re-reads the operation and loads its exact plan and retained desired input from the target store, then calls the executor. Only queued or launch-unknown operations can enter this path. The executor owns freshness checking and terminal state. The runner never invents success if an executor returns without a terminal record; it journals a fixed failure code and marks failed before external effects or recovery-required after execution has advanced. Finished states and another lock holder cannot start a second execution.
 
-`operation` requires exactly `args: {"operation_id":"<id>","after_cursor":0}`. It returns `data: {"operation":<record>,"events":[<event>],"next_cursor":<sequence>}`. Records contain ID, kind, app, secret reference, plan ID, state and creation/update timestamps; requester and idempotency key are omitted. Each poll returns at most 128 append-only events with increasing per-operation sequences. `next_cursor` is the last returned sequence, or the supplied cursor when the page is empty. A `recovery_required` deploy, resolve or `secret_set` record adds `resolved_by: {"id","state"}` once a resolve descends from it through `recovery_of`; it names the newest such resolve, which the source record itself never shows because terminal receipts stay immutable. Events use the closed, value-free schemas in `internal/ops`; free text, raw logs, credentials and environment values are refused. The journal remains authoritative after transient-unit collection or reboot.
+`operation` requires exactly `args: {"operation_id":"<id>","after_cursor":0}`. It returns `data: {"operation":<record>,"events":[<event>],"next_cursor":<sequence>}`. Records contain ID, kind, app, secret reference, plan ID, state and creation/update timestamps; requester and idempotency key are omitted. Each poll returns at most 128 append-only events with increasing per-operation sequences. `next_cursor` is the last returned sequence, or the supplied cursor when the page is empty. A `recovery_required` deploy, resolve or `secret_set` record adds `resolved_by: {"id","state"}` once its resolve family has another member. The family is read from its shared root, as the host review gate reads it, so a sibling resolve counts. A settled member (`succeeded` or `rolled_back`) is reported first; otherwise the most recently inserted member. Insertion order, never wall-clock time, picks it. Terminal receipts stay immutable, so the source record itself never shows this. Events use the closed, value-free schemas in `internal/ops`; free text, raw logs, credentials and environment values are refused. The journal remains authoritative after transient-unit collection or reboot.
 
 `brine apply PLAN_ID --target NAME [--idempotency-key KEY]` uses the existing pinned SSH transport. Without an explicit key, it generates a random 128-bit key and prints that generated, nonsecret correlation ID on stderr before contacting the host. An explicit key is not echoed. Reuse the generated or explicit key to recover the same operation after a lost response. A fresh invocation without that key is a distinct operation, not an automatic retry. Client files stay in the enrollment target directory, with the same optional `--config-dir` override; no local operation database is created.
 
@@ -1550,19 +1550,23 @@ plan before the client uses them.
 A rerun polls unfinished work before advancing. Explicitly settled failed or
 rolled-back work can receive a fresh plan only after affirmative unfenced host
 observations; recovery-required or unknown work is never blindly replayed.
-A journaled recovery-required operation whose `resolved_by` names a succeeded
-resolve counts as settled: the rerun plans again from live facts, so a release
-the resolve committed is a `no-op` and a rolled-back one gets a fresh attempt.
-A failed, refused or still-running resolve keeps `recovery_required`.
-A step that ends `failed` or `rolled_back` returns `deploy_step_failed` (exit 1);
-only a step that ends `recovery_required` returns `recovery_required` (exit 6).
+A journaled recovery-required operation whose `resolved_by` is `succeeded` or
+`rolled_back` counts as settled, as in the host review gate. The rerun plans
+again from live facts, so a release the resolve committed is a `no-op` and one
+it rolled back gets a fresh attempt. A failed, refused or still-running resolve
+keeps `recovery_required`. A preparation or release step that ends `failed` or
+`rolled_back` returns `deploy_step_failed` (exit 1). Credential delivery and
+initialization keep the typed error from their task outcome. A step that ends
+`recovery_required` returns `recovery_required` (exit 6). A settled failure can
+still need host work first, for example a `host_recovery_pending` failure code.
 Initialization still allows one mutation attempt per immutable plan. A held
 fence requires the existing inspect/reconcile flow, not a new initializer.
 Initialized and stateless applications use ordinary release planning/apply.
 Machine results, including interrupted/failure results, list every step with
 its accepted operation ID so observers can inspect independent host journals.
-On failure the unfinished step whose operation the client was observing has
-`"failed": true`.
+On failure, `"failed": true` marks the step whose operation observation
+failed. Other failures, such as a stale checkpoint, mark no step. The marker is
+presentation only and never enters the resume journal.
 
 When fresh data needs credentials, `--backup-credentials FILE` accepts only a
 bounded regular 0600 file in the same JSON packet format as `backup credentials

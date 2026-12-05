@@ -31,6 +31,21 @@ func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, co
 	return "Inspect the full recorded history and live app state; supported automatic resolution is not established for this receipt."
 }
 
+// familyGuidance never suggests a resolve the host would refuse. A settled or
+// active member fences the whole family; a recovery_required member is the
+// newer receipt to inspect. Only a failed latest member leaves the source's
+// own guidance in force.
+func familyGuidance(f operationFlags, r ops.Resolution, own string) string {
+	switch {
+	case resolutionSettled(r.State):
+		return ""
+	case r.State == ops.Failed:
+		return own
+	default:
+		return "Inspect the newer resolution with: " + f.command("status", "--operation", r.ID)
+	}
+}
+
 // This is journal eligibility, not a live-state safety assessment. Status only
 // offers inspection for a complete supported prefix; diagnose has no prefix
 // evidence and therefore directs the operator to status instead.

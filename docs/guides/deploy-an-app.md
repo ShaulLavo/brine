@@ -172,7 +172,7 @@ Add `--json --no-input`:
 ./brine deploy brine.toml --target mybox --yes --json --no-input
 ```
 
-stdout carries one JSON envelope. `data.steps` lists each step with its `name` and `complete`, plus `plan_id`, `idempotency_key` and `operation_id` once that step has them. `data.review.release` holds the release plan (`plan_id`, `kind`, `diff`) when one was built. Expect any of these to be absent: a first persistent deploy reviews data preparation before any release plan exists, and an early failure stops before a step gets an ID or key. Without `--yes`, the same command returns only the review and does not apply changes, so an agent can show the review before it deploys. A failure envelope carries the same `data.steps`, so read the operation ID from it when present. The step whose operation Brine was watching when it stopped has `"failed": true`.
+stdout carries one JSON envelope. `data.steps` lists each step with its `name` and `complete`, plus `plan_id`, `idempotency_key` and `operation_id` once that step has them. `data.review.release` holds the release plan (`plan_id`, `kind`, `diff`) when one was built. Expect any of these to be absent: a first persistent deploy reviews data preparation before any release plan exists, and an early failure stops before a step gets an ID or key. Without `--yes`, the same command returns only the review and does not apply changes, so an agent can show the review before it deploys. A failure envelope carries the same `data.steps`, so read the operation ID from it when present. When Brine stopped because watching a step's operation failed, that step has `"failed": true`.
 
 Common cases:
 
@@ -182,8 +182,8 @@ Common cases:
 | 2 | `spec_invalid`, `invalid_usage` | `brine.toml` or the arguments are invalid. | Fix the field the error names. |
 | 4 | `policy_refused` | The operator policy does not allow the image registry or a domain. | [Allow your registry and domain](#allow-your-registry-and-domain). |
 | 5 | `conflict` | The plan is a conflict, the server changed after the review, or another `brine deploy` of the same file to the same target is running. | Read the review, fix the input or wait, and run the command again. |
-| 1 | `deploy_step_failed` | A step ended `failed` or `rolled_back`. Nothing needs recovery. | Run `brine status --operation OPERATION_ID` and `brine logs` to find the cause, fix it, and run the same command again. |
-| 6 | `recovery_required` | A step ended `recovery_required`. Brine could not prove the server's state. | Use the [recovery commands](#recover-from-an-uncertain-outcome). After `resolve` succeeds, run the same command again. |
+| 1 | `deploy_step_failed` | The data preparation or release ended `failed` or `rolled_back`. Credential delivery and schema initialization return their own typed errors instead. | Run `brine status --operation OPERATION_ID` and `brine logs` to find the cause, fix it, and run the same command again. A `host_recovery_pending` failure code means another operation needs `brine reconcile` first. |
+| 6 | `recovery_required` | A step ended `recovery_required`. Brine could not prove the server's state. | Use the [recovery commands](#recover-from-an-uncertain-outcome). Once the resolve ends `succeeded` or `rolled_back`, run the same command again. |
 | 130 | `interrupted` | You pressed Ctrl-C, or the wait for one operation ran past 16 minutes. The operation keeps running on the server. | Run the same command again. |
 
 Other typed errors exist, for example `policy_registry_denied` (exit 4), `input_required` (exit 2) and `transport_failure` (exit 1, also returned when an SSH poll hits its deadline). [CONTRACTS](../CONTRACTS.md#error-codes-and-exit-categories) lists every code.
@@ -200,7 +200,7 @@ Brine keeps a private journal of each step's plan ID, idempotency key and operat
 
 - waits for an operation it already started, using the saved key, and never starts a second one;
 - starts a fresh attempt after a release that ended `failed` or `rolled_back`;
-- stops with exit 6 when a step is `recovery_required`, until a `brine resolve` of that operation succeeds. Then it plans again from the server's state: a release the resolve committed needs nothing more, and a rolled-back one gets a fresh attempt;
+- stops with exit 6 when a step is `recovery_required`, until a `brine resolve` in that operation's family ends `succeeded` or `rolled_back`. Then it plans again from the server's state: a release the resolve committed needs nothing more, and one it rolled back gets a fresh attempt;
 - applies nothing when the new plan is `no-op`, so a repeat of a finished deploy exits 0 and does not apply changes.
 
 Changing `brine.toml` or a file it delivers starts a new journal, and the next run is a new deployment.
