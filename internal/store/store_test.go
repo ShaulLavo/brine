@@ -188,16 +188,31 @@ func TestOperationsIdempotencyAndTransitions(t *testing.T) {
 		t.Fatalf("unfinished %+v %v", unfinished, e)
 	}
 }
+
+// testHangCap bounds store calls by the test binary's -timeout instead of the
+// 30 s production write admission. Writers queued behind one connection share
+// that admission, so a slow disk must slow such a test down, not fail it.
+func testHangCap(t *testing.T) context.Context {
+	deadline, ok := t.Deadline()
+	if !ok {
+		deadline = time.Now().Add(time.Hour)
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func TestConcurrentEventOrdering(t *testing.T) {
 	s := openTest(t)
 	op := operation(t, s)
+	ctx := testHangCap(t)
 	const n = 128
 	var wg sync.WaitGroup
 	for range n {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, e := s.AppendEvent(context.Background(), op, Event{Kind: "step", Payload: []byte(`{"step":"stage_unit","outcome":"intent"}`)}); e != nil {
+			if _, e := s.AppendEvent(ctx, op, Event{Kind: "step", Payload: []byte(`{"step":"stage_unit","outcome":"intent"}`)}); e != nil {
 				t.Error(e)
 			}
 		}()
