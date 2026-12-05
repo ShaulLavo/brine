@@ -82,14 +82,19 @@ func (c Collector) probeTimeout() time.Duration {
 	return defaultProbeTimeout
 }
 
-// versionProbeBudget gives the concurrent version probes at most a third of
-// the time left, so a hung probe still leaves the sequential probes after it
-// enough time to return a partial snapshot. It never drops below the
-// collector's per-probe timeout, and the caller's deadline still applies.
+// probesAfterVersionJoin counts the probes that run after the version probes
+// join: the passt package fallback, which needs passt's probed version.
+const probesAfterVersionJoin = 1
+
+// versionProbeBudget bounds the version probes, which run alongside the serial
+// probes. They may use only time that the probes after their join cannot need
+// at their own caps, so they never end a collection that would otherwise fit
+// its deadline. The budget never drops below the collector's per-probe
+// timeout, and the caller's deadline still bounds every probe.
 func (c Collector) versionProbeBudget(ctx context.Context) time.Duration {
 	budget := versionProbeTimeout
 	if deadline, ok := ctx.Deadline(); ok {
-		budget = min(budget, time.Until(deadline)/3)
+		budget = min(budget, time.Until(deadline)-probesAfterVersionJoin*c.probeTimeout())
 	}
 	return max(budget, c.probeTimeout())
 }
@@ -218,13 +223,9 @@ func (c Collector) collect(ctx context.Context, req collectionRequest) (target.S
 	if e != nil {
 		return s, e
 	}
-	s.Versions = c.runtimeVersions(ctx)
-	s.Versions.Litestream = c.litestreamVersion(ctx)
-	if s.Versions.Passt.Status == target.Unknown {
-		if out, err := c.probe(ctx, versionOutputLimit, "dpkg-query", "-W", "-f=${Version}", "passt"); err == nil && versionToken.MatchString(out) && regexp.MustCompile(`^[0-9]`).MatchString(out) {
-			s.Versions.Passt = target.Known(out)
-		}
-	}
+	versions := c.startRuntimeVersions(ctx)
+	defer versions.stop()
+	litestream := c.litestreamVersion(ctx)
 	if _, e = c.FS.ReadFile(ctx, "/sys/fs/cgroup/cgroup.controllers"); e == nil {
 		s.CgroupV2 = target.Known(true)
 	} else if errors.Is(e, fs.ErrNotExist) {
@@ -261,10 +262,17 @@ func (c Collector) collect(ctx context.Context, req collectionRequest) (target.S
 		attachCommittedPorts(&s, control)
 	}
 	if e = c.caddy(ctx, &s); e != nil {
+		s.Versions = versions.stop()
+		s.Versions.Litestream = litestream
 		return s, e
 	}
 	if !c.hostOnly {
 		c.images(ctx, &s, home, req, artifacts)
+	}
+	s.Versions = versions.wait()
+	s.Versions.Litestream = litestream
+	if s.Versions.Passt.Status == target.Unknown {
+		s.Versions.Passt = c.passtPackageVersion(ctx)
 	}
 	if err := ctx.Err(); err != nil {
 		return s, err
@@ -302,26 +310,54 @@ func osRelease(data string) (map[string]string, error) {
 
 var versionToken = regexp.MustCompile(`^[!-~]{1,128}$`)
 
-// runtimeVersions runs the systemd, podman, caddy and passt version probes
-// concurrently, so the slowest one, not their sum, sets the phase's duration.
-func (c Collector) runtimeVersions(ctx context.Context) target.Versions {
-	var v target.Versions
-	var wg sync.WaitGroup
+// startRuntimeVersions starts the systemd, podman, caddy and passt version
+// probes alongside the rest of collection, so a slow or hung one costs only
+// the time by which it outlasts the serial probes.
+func (c Collector) startRuntimeVersions(ctx context.Context) *pendingVersions {
 	budget := c.versionProbeBudget(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	p := &pendingVersions{cancel: cancel}
 	for _, probe := range []struct {
 		observation *target.Observation[string]
 		path        string
 		args        []string
 	}{
-		{&v.Systemd, "systemctl", []string{"--version"}},
-		{&v.Podman, "podman", []string{"version", "--format", "json"}},
-		{&v.Passt, "passt", []string{"--version"}},
-		{&v.Caddy, "caddy", []string{"version"}},
+		{&p.versions.Systemd, "systemctl", []string{"--version"}},
+		{&p.versions.Podman, "podman", []string{"version", "--format", "json"}},
+		{&p.versions.Passt, "passt", []string{"--version"}},
+		{&p.versions.Caddy, "caddy", []string{"version"}},
 	} {
-		wg.Go(func() { *probe.observation = c.version(ctx, budget, probe.path, probe.args) })
+		p.probes.Go(func() { *probe.observation = c.version(ctx, budget, probe.path, probe.args) })
 	}
-	wg.Wait()
-	return v
+	return p
+}
+
+// pendingVersions holds version probes still running alongside collection.
+type pendingVersions struct {
+	versions target.Versions
+	probes   sync.WaitGroup
+	cancel   context.CancelFunc
+}
+
+// wait returns the versions once every probe has answered or hit its budget.
+func (p *pendingVersions) wait() target.Versions {
+	p.probes.Wait()
+	p.cancel()
+	return p.versions
+}
+
+// stop ends the probes still running, leaving their versions unknown.
+func (p *pendingVersions) stop() target.Versions {
+	p.cancel()
+	return p.wait()
+}
+
+func (c Collector) passtPackageVersion(ctx context.Context) target.Observation[string] {
+	out, err := c.probe(ctx, versionOutputLimit, "dpkg-query", "-W", "-f=${Version}", "passt")
+	if err != nil || !versionToken.MatchString(out) || !regexp.MustCompile(`^[0-9]`).MatchString(out) {
+		return unknown[string]()
+	}
+	return target.Known(out)
 }
 
 func (c Collector) version(ctx context.Context, timeout time.Duration, p string, args []string) target.Observation[string] {

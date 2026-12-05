@@ -642,7 +642,10 @@ func (r *batchFakeRunner) CaptureStdout(ctx context.Context, limit int, p string
 		}
 		return fixtureCapture(strings.Join(lines, "\n")+"\n", limit), nil
 	}
+	// Hooks rewrite base under mu while version probes read it concurrently.
+	r.mu.Lock()
 	out, ok := r.base[full]
+	r.mu.Unlock()
 	if !ok {
 		return localexec.Capture{}, fs.ErrNotExist
 	}
