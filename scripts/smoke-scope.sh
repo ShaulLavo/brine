@@ -23,7 +23,7 @@ while IFS= read -r -d '' change; do
     *) printf 'run\n'; exit ;;
   esac
   case "$path" in
-    *.go|go.mod|go.sum|integration/smoke/*|scripts/smoke-vm.sh|scripts/smoke-scope.sh|scripts/build-cli-pair.sh|.github/workflows/ci.yml|.github/actions/*)
+    *.go|go.mod|go.sum|integration/smoke/*|scripts/smoke-vm.sh|scripts/smoke-scope.sh|scripts/lint-base.sh|scripts/build-cli-pair.sh|.github/workflows/ci.yml|.github/actions/*)
       printf 'run\n'; exit ;;
   esac
 done < "$paths"

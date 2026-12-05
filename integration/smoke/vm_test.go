@@ -27,6 +27,9 @@ type vm struct {
 	// sshConfig is the harness's own admin route to the guest.
 	sshConfig string
 	cmd       *exec.Cmd
+	// exited closes when QEMU exits; exitErr is its Wait result.
+	exited  chan struct{}
+	exitErr error
 }
 
 // newVM reserves the VM's forwarded port and host key before boot, so the
@@ -73,25 +76,21 @@ func (v *vm) boot(t, owner *testing.T, g guestConfig) {
 	if err = v.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	v.exited = make(chan struct{})
+	go func() {
+		v.exitErr = v.cmd.Wait()
+		close(v.exited)
+	}()
 	owner.Cleanup(func() {
 		_ = v.cmd.Process.Kill()
-		_ = v.cmd.Wait()
+		<-v.exited
 		_ = log.Close()
 		if owner.Failed() {
-			t.Logf("%s serial console tail:\n%s", v.name, tail(filepath.Join(v.dir, "serial.log"), 60))
+			owner.Logf("%s serial console tail:\n%s", v.name, tail(filepath.Join(v.dir, "serial.log"), 60))
 		}
 	})
-	deadline := time.Now().Add(5 * time.Minute)
-	for {
-		if _, err = v.root(t, 20*time.Second, "true"); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: SSH did not come up: %v", v.name, err)
-		}
-		time.Sleep(3 * time.Second)
-	}
-	if out, err := v.root(t, 10*time.Minute, "cloud-init status --wait --long"); err != nil {
+	v.awaitSSH(t)
+	if out, err := v.root(t, 5*time.Minute, "cloud-init status --wait --long"); err != nil {
 		schema, _ := v.root(t, time.Minute, "cloud-init schema --system --annotate")
 		t.Fatalf("%s: cloud-init: %v\n%s\n%s", v.name, err, out, schema)
 	}
@@ -138,12 +137,42 @@ func (v *vm) serveSeed(t *testing.T, g guestConfig) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
+// awaitSSH polls SSH until the guest answers, failing at once with QEMU's
+// own log if the VM exits instead of booting.
+func (v *vm) awaitSSH(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Minute)
+	for {
+		out, err := v.root(t, 20*time.Second, "true")
+		if err == nil {
+			return
+		}
+		select {
+		case <-v.exited:
+			t.Fatalf("%s: QEMU exited during boot: %v\nqemu.log:\n%s\nlast SSH attempt: %v\n%s", v.name, v.exitErr, tail(filepath.Join(v.dir, "qemu.log"), 40), err, out)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: SSH did not come up: %v\n%s", v.name, err, out)
+		}
+		time.Sleep(3 * time.Second)
+	}
+}
+
 // root runs a command on the guest as root over the admin key.
 func (v *vm) root(t *testing.T, timeout time.Duration, command string) ([]byte, error) {
 	t.Helper()
+	return v.rootInput(timeout, command, nil)
+}
+
+func (v *vm) rootInput(timeout time.Duration, command string, stdin []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return exec.CommandContext(ctx, "ssh", "-F", v.sshConfig, "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", "root@"+v.name, command).CombinedOutput()
+	cmd := exec.CommandContext(ctx, "ssh", "-F", v.sshConfig, "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", "root@"+v.name, command)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	return cmd.CombinedOutput()
 }
 
 func (v *vm) mustRoot(t *testing.T, command string) string {
@@ -153,6 +182,15 @@ func (v *vm) mustRoot(t *testing.T, command string) string {
 		t.Fatalf("%s: %s: %v\n%s", v.name, command, err, out)
 	}
 	return string(out)
+}
+
+// mustRootSecret feeds secret on stdin and reports failures by label, so the
+// secret never reaches the command line or the test log.
+func (v *vm) mustRootSecret(t *testing.T, label, command string, secret []byte) {
+	t.Helper()
+	if out, err := v.rootInput(2*time.Minute, command, secret); err != nil {
+		t.Fatalf("%s: %s: %v\n%s", v.name, label, err, out)
+	}
 }
 
 // writeSSHConfig pins every guest under its own alias with absolute paths,

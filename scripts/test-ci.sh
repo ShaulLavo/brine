@@ -65,7 +65,7 @@ if "$root/scripts/ci-scope.sh" > "$scratch/invalid" 2>&1; then
 fi
 
 smoke_scope() { classifier=smoke-scope.sh unchanged=skip check_scope "$@"; }
-for path in internal/example.go go.mod go.sum integration/smoke/testdata/fixture/main.go scripts/smoke-vm.sh scripts/smoke-scope.sh scripts/build-cli-pair.sh .github/workflows/ci.yml .github/actions/go-ci/action.yml; do
+for path in internal/example.go go.mod go.sum integration/smoke/testdata/fixture/main.go integration/smoke/go.mod scripts/smoke-vm.sh scripts/smoke-scope.sh scripts/lint-base.sh scripts/build-cli-pair.sh .github/workflows/ci.yml .github/actions/go-ci/action.yml; do
   smoke_scope "$path" "$path" run
 done
 for path in README.md docs/CONTRACTS.md scripts/release.ts tools/ci/release/gates.test.ts .github/workflows/release.yml mise.toml; do

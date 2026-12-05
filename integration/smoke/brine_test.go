@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -117,7 +116,7 @@ func (c client) enroll(t *testing.T, extra ...string) string {
 	master, slave := openPTY(t)
 	defer master.Close()
 	args := append([]string{"enroll", c.admin, "--target-name", c.target}, extra...)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	cmd := c.command(ctx, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
@@ -126,8 +125,8 @@ func (c client) enroll(t *testing.T, extra ...string) string {
 		t.Fatal(err)
 	}
 	slave.Close()
+	// The reader goroutine owns the transcript until done closes.
 	var transcript bytes.Buffer
-	var mu sync.Mutex
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -135,11 +134,8 @@ func (c client) enroll(t *testing.T, extra ...string) string {
 		confirmed := false
 		for {
 			n, err := master.Read(buffer)
-			mu.Lock()
 			transcript.Write(buffer[:n])
-			prompt := !confirmed && strings.Contains(transcript.String(), "to confirm: ")
-			mu.Unlock()
-			if prompt {
+			if !confirmed && strings.Contains(transcript.String(), "to confirm: ") {
 				confirmed = true
 				_, _ = io.WriteString(master, c.target+"\n")
 			}
@@ -150,8 +146,6 @@ func (c client) enroll(t *testing.T, extra ...string) string {
 	}()
 	err := cmd.Wait()
 	<-done
-	mu.Lock()
-	defer mu.Unlock()
 	out := transcript.String()
 	if err != nil {
 		t.Fatalf("brine %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -186,7 +180,7 @@ func openPTY(t *testing.T) (*os.File, *os.File) {
 // await polls an accepted operation until it settles and returns its state.
 func (c client) await(t *testing.T, operation string) string {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Minute)
+	deadline := time.Now().Add(5 * time.Minute)
 	for {
 		data := c.json(t, time.Minute, "status", "--operation", operation)
 		state := field(t, data, "operation", "state")

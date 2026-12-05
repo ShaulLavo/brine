@@ -36,9 +36,11 @@ fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/brine-smoke-XXXXXX")
 run=$(basename "$work" | tr -cd 'a-zA-Z0-9' | tr 'A-Z' 'a-z')
+# Keep the test's exit status and attempt every removal even if one fails.
 cleanup() {
   status=$?
-  docker ps -aq --filter "label=brine-smoke-run=$run" | xargs -r docker rm -f > /dev/null
+  set +e
+  docker ps -aq --filter "label=brine-smoke-run=$run" | xargs -r docker rm -fv > /dev/null
   rm -rf -- "$work"
   exit "$status"
 }
@@ -56,5 +58,8 @@ else
   install -m 0755 -- "$1" "$binary"
 fi
 
+# The 20-minute cap leaves the 30-minute CI job time for setup, logs and
+# teardown. A passing hosted run takes about 2 minutes.
+cd integration/smoke
 BRINE_SMOKE_BINARY=$binary BRINE_SMOKE_IMAGE=$image BRINE_SMOKE_RUN=$run TMPDIR=$work \
-  go test -tags smoke -count=1 -timeout 40m -v ./integration/smoke/
+  go test -tags smoke -count=1 -timeout 20m -v .
