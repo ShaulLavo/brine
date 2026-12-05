@@ -38,6 +38,8 @@ type firstDeployHost struct {
 	changeAfterInit                    bool
 	reviewChanged                      bool
 	recoveryFailure                    bool
+	failState                          ops.State
+	failCheckpoint                     bool
 	stateless                          bool
 	released                           bool
 	t                                  *testing.T
@@ -59,6 +61,9 @@ func (h *firstDeployHost) Call(ctx context.Context, _ transport.Target, r dispat
 	}
 	switch r.Op {
 	case "deploy_checkpoint":
+		if h.failCheckpoint {
+			return result.Envelope{}, result.New(result.Conflict, nil)
+		}
 		var q dispatch.DeploymentCheckpointArgs
 		if json.Unmarshal(r.Args, &q) != nil {
 			h.t.Fatal("invalid checkpoint query")
@@ -303,6 +308,9 @@ func (h *firstDeployHost) Call(ctx context.Context, _ transport.Target, r dispat
 		}
 		if failed {
 			status.Operation.State = ops.Failed
+			if h.failState != "" {
+				status.Operation.State = h.failState
+			}
 			if kind.IsTask() {
 				status.Outcome = &ops.TaskOutcome{Error: result.PolicyRefused}
 			}
@@ -870,4 +878,149 @@ func (h *lockedReleaseHost) Call(ctx context.Context, target transport.Target, r
 		}
 	}
 	return h.firstDeployHost.Call(ctx, target, r)
+}
+
+func TestDeploySettledReleaseFailureIsNotRecovery(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		state ops.State
+		code  result.Code
+		exit  int
+	}{
+		{"failed", ops.Failed, result.DeployStepFailed, 1},
+		{"rolled_back", ops.RolledBack, result.DeployStepFailed, 1},
+		{"recovery_required", ops.RecoveryRequired, result.RecoveryRequired, 6},
+	} {
+		for _, step := range []string{"preparation", "release"} {
+			t.Run(test.name+"/"+step, func(t *testing.T) {
+				host, deps, args, out, _ := deploymentFixture(t)
+				host.failAt = step
+				host.terminalFailure = true
+				host.failState = test.state
+				err := Execute(deps, args)
+				if result.Classify(err).Code() != test.code || result.ExitCode(err) != test.exit {
+					t.Fatal(err, result.ExitCode(err))
+				}
+				var envelope struct {
+					Error struct {
+						Code result.Code `json:"code"`
+					} `json:"error"`
+				}
+				if json.Unmarshal(out.Bytes(), &envelope) != nil || envelope.Error.Code != test.code {
+					t.Fatal(out.String())
+				}
+			})
+		}
+	}
+}
+
+func TestDeployAcceptedTaskFailureKeepsEveryStep(t *testing.T) {
+	for i, step := range []string{"credentials", "initialization"} {
+		t.Run(step, func(t *testing.T) {
+			host, deps, args, out, _ := deploymentFixture(t)
+			host.failAt = step
+			host.terminalFailure = true
+			if err := Execute(deps, args); err == nil {
+				t.Fatal("failure ignored")
+			}
+			var envelope struct {
+				OK   bool `json:"ok"`
+				Data struct {
+					Steps []reportedStep `json:"steps"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(out.Bytes(), &envelope) != nil || envelope.OK || len(envelope.Data.Steps) != 4 {
+				t.Fatal(out.String())
+			}
+			for j, s := range envelope.Data.Steps {
+				if s.Name != deploymentStepNames[j] || s.Failed != (j == i+1) {
+					t.Fatal(j, s)
+				}
+			}
+			if envelope.Data.Steps[i+1].OperationID != step+"-op" {
+				t.Fatal(envelope.Data.Steps[i+1])
+			}
+		})
+	}
+}
+
+func TestDeployRerunFollowsResolution(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		state     ops.State
+		committed bool
+		code      result.Code
+		releases  int
+	}{
+		{"committed", ops.Succeeded, true, "", 1},
+		{"rolled_back", ops.RolledBack, false, "", 2},
+		{"failed_resolution", ops.Failed, false, result.RecoveryRequired, 1},
+		{"running_resolution", ops.Preflight, false, result.RecoveryRequired, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			host, deps, args, out, stderr := deploymentFixture(t)
+			host.failAt = "release"
+			host.terminalFailure = true
+			host.recoveryFailure = true
+			if err := Execute(deps, args); result.ExitCode(err) != 6 {
+				t.Fatal(err)
+			}
+			source := host.accepted["release-op"]
+			source.ResolvedBy = &ops.Resolution{ID: "resolve-op", State: test.state}
+			host.accepted["release-op"] = source
+			host.released = test.committed
+			out.Reset()
+			stderr.Reset()
+			err := Execute(deps, args)
+			if test.code == "" && err != nil || test.code != "" && result.Classify(err).Code() != test.code {
+				t.Fatal(err, stderr.String())
+			}
+			if host.counts["release"] != test.releases || host.counts["initialization"] != 1 {
+				t.Fatal(host.counts)
+			}
+		})
+	}
+}
+
+func TestDeployFailureMarksOnlyTheObservedStep(t *testing.T) {
+	host, deps, args, out, _ := deploymentFixture(t)
+	host.failAt = "release"
+	host.terminalFailure = true
+	host.recoveryFailure = true
+	if err := Execute(deps, args); result.ExitCode(err) != 6 {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		Data struct {
+			Steps []map[string]any `json:"steps"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(out.Bytes(), &envelope) != nil || len(envelope.Data.Steps) != 4 || envelope.Data.Steps[3]["failed"] != true {
+		t.Fatal("observed release not marked", out.String())
+	}
+	source := host.accepted["release-op"]
+	source.ResolvedBy = &ops.Resolution{ID: "resolve-op", State: ops.Succeeded}
+	host.accepted["release-op"] = source
+	host.failCheckpoint = true
+	out.Reset()
+	if err := Execute(deps, args); result.Classify(err).Code() != result.Conflict {
+		t.Fatal(err)
+	}
+	envelope.Data.Steps = nil
+	if json.Unmarshal(out.Bytes(), &envelope) != nil || len(envelope.Data.Steps) != 4 {
+		t.Fatal(out.String())
+	}
+	for _, step := range envelope.Data.Steps {
+		if _, marked := step["failed"]; marked {
+			t.Fatal("checkpoint failure blamed an observed step", out.String())
+		}
+	}
+	journals, err := filepath.Glob(filepath.Join(args[5], "deploys", "*", "journal.json"))
+	if err != nil || len(journals) != 1 {
+		t.Fatal(journals, err)
+	}
+	raw, err := os.ReadFile(journals[0])
+	if err != nil || strings.Contains(string(raw), "failed") {
+		t.Fatal("failure marker persisted", string(raw), err)
+	}
 }

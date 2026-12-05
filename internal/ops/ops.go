@@ -145,6 +145,12 @@ type RecoveryPendingError struct{ Blockers []RecoveryBlockerPayload }
 
 func (*RecoveryPendingError) Error() string { return "host recovery pending" }
 
+// Resolution names the newest resolve descended from a recovery_required source.
+type Resolution struct {
+	ID    string `json:"id"`
+	State State  `json:"state"`
+}
+
 type ResolutionPayload struct {
 	OperationID string `json:"operation_id"`
 }
