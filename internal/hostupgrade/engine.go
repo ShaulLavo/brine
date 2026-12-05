@@ -3,10 +3,14 @@ package hostupgrade
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/buildsource"
@@ -212,6 +216,9 @@ func (e *Engine) upgrade(ctx context.Context, req Request) (Outcome, error) {
 	if installed == req.Build {
 		return e.alreadyCurrent(ctx, req)
 	}
+	if err := e.refuseDowngrade(ctx, req); err != nil {
+		return refuse(StepStage, err)
+	}
 	if err := e.fence(ctx); err != nil {
 		return refuse(StepFence, errors.Join(err, e.reopen(ctx)))
 	}
@@ -261,6 +268,47 @@ func (e *Engine) journal(r Record) error {
 // durable.
 func unknownRecord(step string, err error) error {
 	return result.UpgradeError(result.RecoveryRequired, errors.Join(errors.New("upgrade record state unknown; run brine upgrade again to reconcile"), err), result.UpgradeDiagnostics{Step: step})
+}
+
+// refuseDowngrade refuses a staged release older than the installed one, so
+// an upgrade never moves a host back to an older release. Equal versions go
+// on to the build comparison: the same release is the same build and changes
+// nothing, and a local build of the same version is the operator's choice. An
+// installed binary that does not answer ping is not compared, so a broken
+// install can still be replaced.
+func (e *Engine) refuseDowngrade(ctx context.Context, req Request) error {
+	ping, err := e.Host.Ping(ctx)
+	if err != nil {
+		return nil
+	}
+	staged, _, _ := strings.Cut(req.Source, "+")
+	if olderRelease(staged, ping.ServerVersion) {
+		return fmt.Errorf("the staged release %s is older than the installed %s", staged, ping.ServerVersion)
+	}
+	return nil
+}
+
+// olderRelease reports whether release version a sorts before b. Versions
+// that are not MAJOR.MINOR.PATCH are not compared.
+func olderRelease(a, b string) bool {
+	x, y := parseRelease(a), parseRelease(b)
+	return x != nil && y != nil && slices.Compare(x, y) < 0
+}
+
+func parseRelease(v string) []int {
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return nil
+	}
+	numbers := make([]int, 0, len(parts))
+	for _, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || strconv.Itoa(n) != part {
+			return nil
+		}
+		numbers = append(numbers, n)
+	}
+	return numbers
 }
 
 // alreadyCurrent covers a rerun after success and a kill before publishing,

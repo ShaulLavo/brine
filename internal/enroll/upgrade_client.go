@@ -166,11 +166,17 @@ func (c UpgradeClient) upgrade(ctx context.Context, target transport.Target, con
 	return hostupgrade.Outcome{}, decodeErr
 }
 
+// hostBinary returns local, or this client's release for arch. A release
+// failure names the release step, so the caller can offer --host-binary.
 func (c UpgradeClient) hostBinary(ctx context.Context, local *HostBinary, arch string) (HostBinary, error) {
 	if local != nil {
 		return *local, nil
 	}
-	return c.releaseBinary(ctx, arch)
+	binary, err := c.releaseBinary(ctx, arch)
+	if err != nil {
+		return HostBinary{}, result.UpgradeError(result.Classify(err).Code(), err, result.UpgradeDiagnostics{Step: hostupgrade.StepRelease})
+	}
+	return binary, nil
 }
 
 func (c UpgradeClient) admin(ctx context.Context, admin, pin, command string, stdin []byte, timeout time.Duration, includeFork *bool) (localexec.Output, error) {

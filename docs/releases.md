@@ -129,19 +129,22 @@ Download a binary with its receipt and checksums, and verify the attestations
 before trusting the checksums. For Linux amd64:
 
 ```sh
-gh release download v0.1.77 --repo ShaulLavo/brine --pattern brine-linux-amd64 --pattern receipt.json --pattern SHA256SUMS
-commit=$(gh api repos/ShaulLavo/brine/commits/v0.1.77 --jq .sha)
+gh release download v0.1.77 --repo github.com/ShaulLavo/brine --pattern brine-linux-amd64 --pattern receipt.json --pattern SHA256SUMS
+commit=$(gh api --hostname github.com repos/ShaulLavo/brine/commits/refs/tags/v0.1.77 --jq .sha)
 for file in brine-linux-amd64 receipt.json SHA256SUMS; do
-  gh attestation verify "$file" --repo ShaulLavo/brine \
-    --signer-workflow ShaulLavo/brine/.github/workflows/ci.yml \
-    --source-ref refs/heads/main --source-digest "$commit"
+  gh attestation verify "$file" --repo ShaulLavo/brine --hostname github.com \
+    --cert-identity https://github.com/ShaulLavo/brine/.github/workflows/ci.yml@refs/heads/main \
+    --deny-self-hosted-runners --source-ref refs/heads/main --source-digest "$commit"
 done
 sha256sum --ignore-missing -c SHA256SUMS
 chmod +x brine-linux-amd64 && ./brine-linux-amd64 version
 ```
 
-The flags require the provenance to name the `ci.yml` workflow, a build of
-`main`, and the commit the tag points to. Check that `receipt.json` records that
+Use `gh` 2.102.0 or later: older releases could match `--signer-workflow`
+against another workflow of the same repository, and the exact
+`--cert-identity` above avoids that flag altogether. The flags require the
+provenance to name the `ci.yml` workflow, a build of `main` on a GitHub-hosted
+runner, and the commit the tag points to. Check that `receipt.json` records that
 same commit, the version and the binary hash, and that `brine version` prints
 `source <version>+<commit>`. Attestations use GitHub OIDC, not a held signing
 key. A matching checksum alone does not prove who built the file.

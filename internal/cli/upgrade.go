@@ -120,7 +120,7 @@ func runUpgrade(ctx context.Context, deps Dependencies, flags operationFlags, ad
 	}
 	outcome, err := upgradeClient(deps).Upgrade(ctx, target, dir, admin, hostBinary)
 	if err != nil {
-		return UpgradeResult{}, withReconcileCommands(err, flags, admin, hostBinary)
+		return UpgradeResult{}, withRecoveryCommands(err, flags, admin, hostBinary)
 	}
 	if err := confirmRestrictedLogin(ctx, deps, dir, target, outcome); err != nil {
 		return UpgradeResult{}, err
@@ -128,26 +128,34 @@ func runUpgrade(ctx context.Context, deps Dependencies, flags operationFlags, ad
 	return UpgradeResult{Target: target.Name, Source: outcome.Source, Build: outcome.Build, Changed: outcome.Changed}, nil
 }
 
-// withReconcileCommands adds the commands that settle the operations a
-// refused upgrade names and then retry it. The host still runs its installed
-// build, so they settle through that build's own reconcile over admin SSH
-// instead of a source-checked request, and keep the operator's target
-// selection.
-func withReconcileCommands(err error, flags operationFlags, admin, hostBinary string) error {
+// withRecoveryCommands adds the commands that get a stopped upgrade going
+// again, keeping the operator's target selection. A failed release download
+// offers --host-binary. Unsettled operations are settled through the
+// installed build's own reconcile over admin SSH, since the host still runs
+// it and a client of another build cannot reach it through dispatch, and
+// then the upgrade is retried.
+func withRecoveryCommands(err error, flags operationFlags, admin, hostBinary string) error {
 	var domain *result.Error
 	if !errors.As(err, &domain) {
 		return err
 	}
 	details, ok := domain.Details().(*result.UpgradeDiagnostics)
-	if !ok || len(details.Operations) == 0 {
+	if !ok {
 		return err
 	}
 	withCommands := *details
-	retry := []string{"upgrade", "--admin", admin}
-	if hostBinary != "" {
-		retry = append(retry, "--host-binary", hostBinary)
+	switch {
+	case details.Step == hostupgrade.StepRelease:
+		withCommands.Commands = []string{flags.command("upgrade", "--admin", admin, "--host-binary", "PATH")}
+	case len(details.Operations) != 0:
+		retry := []string{"upgrade", "--admin", admin}
+		if hostBinary != "" {
+			retry = append(retry, "--host-binary", hostBinary)
+		}
+		withCommands.Commands = []string{flags.command("upgrade", "--admin", admin, "--reconcile"), flags.command(retry...)}
+	default:
+		return err
 	}
-	withCommands.Commands = []string{flags.command("upgrade", "--admin", admin, "--reconcile"), flags.command(retry...)}
 	return result.UpgradeError(domain.Code(), errors.Unwrap(err), withCommands)
 }
 

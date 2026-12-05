@@ -226,6 +226,39 @@ func TestUpgradeRefusalPrintsRecoveryCommandsWithoutJSON(t *testing.T) {
 	}
 }
 
+// A release that cannot be downloaded or verified, for example without gh,
+// names the release step and offers --host-binary in both output modes.
+func TestUpgradeReleaseFailureOffersAHostBinary(t *testing.T) {
+	missing := upgradeCallFunc(func(context.Context, transport.Target, string, string, string) (hostupgrade.Outcome, error) {
+		return hostupgrade.Outcome{}, result.UpgradeError(result.DependencyMissing, errors.New("no gh"), result.UpgradeDiagnostics{Step: hostupgrade.StepRelease})
+	})
+	var out bytes.Buffer
+	_ = Execute(upgradeDeps(&out, missing, &pingHost{}), []string{"upgrade", "--target", "box", "--admin", "root@box", "--json"})
+	var envelope struct {
+		Error struct {
+			Code    string
+			Details struct {
+				Step     string
+				Commands []string
+			}
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &envelope); err != nil {
+		t.Fatal(err, out.String())
+	}
+	want := "brine upgrade --admin root@box --host-binary PATH --target box"
+	if envelope.Error.Code != string(result.DependencyMissing) || envelope.Error.Details.Step != hostupgrade.StepRelease || !slices.Equal(envelope.Error.Details.Commands, []string{want}) {
+		t.Fatalf("%+v", envelope.Error)
+	}
+	deps := upgradeDeps(&bytes.Buffer{}, missing, &pingHost{})
+	var stderr bytes.Buffer
+	deps.Stderr = &stderr
+	_ = Execute(deps, []string{"upgrade", "--target", "box", "--admin", "root@box"})
+	if !strings.Contains(stderr.String(), "  run: "+want+"\n") {
+		t.Fatal("terminal output", stderr.String())
+	}
+}
+
 // shellWords splits a command printed by shellCommand.
 func shellWords(t *testing.T, command string) []string {
 	t.Helper()

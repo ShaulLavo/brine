@@ -84,10 +84,10 @@ func TestSmoke(t *testing.T) {
 // env is what every VM's legs share.
 type env struct {
 	binary, baseline, fault, sshConfig, deployKey string
-	guest                                  guestConfig
-	caddyCA                                authority
-	registry                               registry
-	v1, v2                                 string
+	guest                                         guestConfig
+	caddyCA                                       authority
+	registry                                      registry
+	v1, v2                                        string
 }
 
 // deployLegs enrolls one VM with the release baseline and deploys the

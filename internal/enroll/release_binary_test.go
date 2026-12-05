@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/ShaulLavo/brine/internal/buildsource"
+	"github.com/ShaulLavo/brine/internal/hostupgrade"
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/result"
 )
@@ -26,6 +27,7 @@ func releaseIdentity(revision string) buildsource.Identity {
 type fakeGH struct {
 	commit    string
 	refuse    string // file name whose attestation fails
+	version   string // gh --version output; empty means a current gh
 	calls     [][]string
 	assetData []byte
 }
@@ -33,6 +35,10 @@ type fakeGH struct {
 func (f *fakeGH) RunInput(_ context.Context, c localexec.Command) (localexec.Output, error) {
 	f.calls = append(f.calls, c.Args)
 	switch {
+	case c.Args[0] == "--version" && f.version != "":
+		return localexec.Output{Stdout: []byte(f.version)}, nil
+	case c.Args[0] == "--version":
+		return localexec.Output{Stdout: []byte("gh version 2.106.1 (2026-12-04)\nhttps://github.com/cli/cli/releases/tag/v2.106.1\n")}, nil
 	case c.Args[0] == "release":
 		dir := c.Args[slices.Index(c.Args, "--dir")+1]
 		for name, data := range map[string][]byte{"brine-linux-amd64": f.assetData, "receipt.json": []byte("{}"), "SHA256SUMS": nil} {
@@ -56,15 +62,16 @@ func TestReleaseBinaryVerifiesProvenanceOfEveryFile(t *testing.T) {
 	if !errors.As(err, &domain) || domain.Code() != result.InvalidUsage {
 		t.Fatal("an unreadable asset must be refused after verification", err)
 	}
-	attest := "--repo ShaulLavo/brine --signer-workflow ShaulLavo/brine/.github/workflows/ci.yml --source-ref refs/heads/main --source-digest " + releaseCommit
+	attest := "--repo ShaulLavo/brine --hostname github.com --cert-identity https://github.com/ShaulLavo/brine/.github/workflows/ci.yml@refs/heads/main --deny-self-hosted-runners --source-ref refs/heads/main --source-digest " + releaseCommit
 	want := []string{
-		"release download v0.1.78 --repo ShaulLavo/brine --dir DIR --pattern brine-linux-amd64 --pattern receipt.json --pattern SHA256SUMS",
-		"api repos/ShaulLavo/brine/commits/v0.1.78 --jq .sha",
+		"--version",
+		"release download v0.1.78 --repo github.com/ShaulLavo/brine --dir DIR --pattern brine-linux-amd64 --pattern receipt.json --pattern SHA256SUMS",
+		"api --hostname github.com repos/ShaulLavo/brine/commits/refs/tags/v0.1.78 --jq .sha",
 		"attestation verify DIR/brine-linux-amd64 " + attest,
 		"attestation verify DIR/receipt.json " + attest,
 		"attestation verify DIR/SHA256SUMS " + attest,
 	}
-	dir := gh.calls[0][slices.Index(gh.calls[0], "--dir")+1]
+	dir := gh.calls[1][slices.Index(gh.calls[1], "--dir")+1]
 	got := make([]string, 0, len(gh.calls))
 	for _, call := range gh.calls {
 		got = append(got, strings.ReplaceAll(strings.Join(call, " "), dir, "DIR"))
@@ -83,20 +90,52 @@ func TestReleaseBinaryRefusals(t *testing.T) {
 		release buildsource.Identity
 		gh      fakeGH
 		calls   int
+		code    result.Code
 	}{
-		{"client is not a release build", buildsource.Identity{Version: "0.1.78", Modified: true}, fakeGH{commit: releaseCommit}, 0},
-		{"tag names another commit", releaseIdentity(releaseCommit), fakeGH{commit: strings.Repeat("2", 40)}, 2},
-		{"receipt provenance fails", releaseIdentity(releaseCommit), fakeGH{commit: releaseCommit, refuse: "receipt.json"}, 4},
+		{"client is not a release build", buildsource.Identity{Version: "0.1.78", Modified: true}, fakeGH{commit: releaseCommit}, 0, result.InvalidUsage},
+		{"gh before the signer fix", releaseIdentity(releaseCommit), fakeGH{commit: releaseCommit, version: "gh version 2.101.0 (2026-10-01)\n"}, 1, result.DependencyMissing},
+		{"gh version unreadable", releaseIdentity(releaseCommit), fakeGH{commit: releaseCommit, version: "gh\n"}, 1, result.DependencyMissing},
+		{"tag names another commit", releaseIdentity(releaseCommit), fakeGH{commit: strings.Repeat("2", 40)}, 3, result.InvalidUsage},
+		{"receipt provenance fails", releaseIdentity(releaseCommit), fakeGH{commit: releaseCommit, refuse: "receipt.json"}, 5, result.InvalidUsage},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := UpgradeClient{Runner: &tt.gh, Release: tt.release, GH: "gh"}
 			_, err := client.releaseBinary(t.Context(), "amd64")
 			var domain *result.Error
-			if !errors.As(err, &domain) || domain.Code() != result.InvalidUsage || len(tt.gh.calls) != tt.calls {
+			if !errors.As(err, &domain) || domain.Code() != tt.code || len(tt.gh.calls) != tt.calls {
 				t.Fatal(err, tt.gh.calls)
 			}
 		})
+	}
+}
+
+// A failed release download names the release step, which the CLI turns
+// into the --host-binary command.
+func TestReleaseFailureNamesTheReleaseStep(t *testing.T) {
+	client := UpgradeClient{Runner: &fakeGH{version: "gh version 2.90.0 (2026-01-01)\n"}, Release: releaseIdentity(releaseCommit), GH: "gh"}
+	_, err := client.hostBinary(t.Context(), nil, "amd64")
+	var domain *result.Error
+	if !errors.As(err, &domain) || domain.Code() != result.DependencyMissing {
+		t.Fatal(err)
+	}
+	if details, ok := domain.Details().(*result.UpgradeDiagnostics); !ok || details.Step != hostupgrade.StepRelease {
+		t.Fatalf("details %+v", domain.Details())
+	}
+}
+
+func TestGHVersionFloor(t *testing.T) {
+	for output, ok := range map[string]bool{
+		"gh version 2.102.0 (2026-10-20)\n": true,
+		"gh version 3.0.0 (2027-01-01)\n":   true,
+		"gh version 2.101.9 (2026-10-10)\n": false,
+		"gh version 1.200.0 (2020-01-01)\n": false,
+		"gh version 2.102 (2026-10-20)\n":   false,
+	} {
+		client := UpgradeClient{Runner: &fakeGH{version: output}}
+		if err := client.checkGHVersion(t.Context(), "gh"); (err == nil) != ok {
+			t.Fatalf("%q: %v", output, err)
+		}
 	}
 }
 

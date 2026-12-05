@@ -1236,12 +1236,17 @@ and control store together. It uses the operator's admin SSH with the target's
 pinned host key, as `brine permissions` does; the restricted deploy key cannot
 start an upgrade. By default the host binary is the client's own release for the
 host's `uname -m`. The client downloads it, its `receipt.json` and `SHA256SUMS`
-with the GitHub CLI (`gh`, logged in, found only at `/usr/bin/gh`,
-`/usr/local/bin/gh` or `/opt/homebrew/bin/gh`). It requires that the tag points
-at the client's own revision, verifies all three files' build provenance with
-`gh attestation verify` for the `ci.yml` workflow on `refs/heads/main` at that
-commit, and checks the checksums, the receipt and the binary's own source stamp.
-A client that is not a clean release build refuses the default.
+with the GitHub CLI (`gh` 2.102.0 or later, logged in, found only at
+`/usr/bin/gh`, `/usr/local/bin/gh` or `/opt/homebrew/bin/gh`). Every `gh` call
+names `github.com`, so a `gh` configured for another GitHub host never answers.
+It requires that `refs/tags/vVERSION` points at the client's own revision, and
+verifies all three files' build provenance with `gh attestation verify` for the
+exact certificate identity
+`https://github.com/ShaulLavo/brine/.github/workflows/ci.yml@refs/heads/main`
+on a GitHub-hosted runner at that commit. It then checks the checksums, the
+receipt and the binary's own source stamp. A client that is not a clean release
+build refuses the default. Any failure here, including a missing or older `gh`,
+reports step `release` with the command that uploads a local build instead.
 `--host-binary PATH` uploads a local build instead. Either way the client
 refuses a host binary without Go build information, without a VCS revision or
 built from a modified tree, and one whose ELF machine differs from the host's
@@ -1319,7 +1324,12 @@ version-only answer from a binary that predates `source` and `build`. It records
 reopens admission and deletes the record; it never restores again, so writes
 made after the first reopen survive.
 
-Refusals before anything live changed fail with `upgrade_refused`. Its
+Refusals before anything live changed fail with `upgrade_refused`. The host
+refuses at step `stage`, before the fence, a staged release whose
+`MAJOR.MINOR.PATCH` is older than the version the installed binary reports in
+`ping`. Equal versions go on to the build comparison, so the same release is
+a no-op. An installed binary that does not answer `ping` is not compared, so a
+broken install can still be replaced. Its
 `error.details` names the `step` (`fence`, `stage` or `backup`), the unfinished
 `operations` and, from the client, the `commands` that settle them and retry,
 keeping the operator's target selection. Without `--json`, the error line is

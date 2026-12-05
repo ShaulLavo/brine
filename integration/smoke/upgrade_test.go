@@ -79,12 +79,22 @@ func rollBackToBaseline(t *testing.T, c client, fault string, want fixtureReply)
 	if after := installedBuild(t, g); after != before {
 		t.Fatalf("rollback left %s installed, want the baseline %s", after, before)
 	}
-	g.mustRoot(t, fmt.Sprintf(`grep -Eq '"open": *true' %s
-test ! -e /var/lib/brine/upgrade.json
-test ! -e /var/lib/brine/rollback
-test -z "$(ls -A /var/lib/brine/stage)"`, admissionState))
+	assertUpgradeSettled(t, g)
 	probe(t, g, want)
 	refuseOtherBuild(t, c)
+}
+
+// assertUpgradeSettled checks that admission is open and the upgrade left no
+// record, backups or uploads behind. Under set -e every check, including the
+// listing of the stage directory, fails the command on its own.
+func assertUpgradeSettled(t *testing.T, g *vm) {
+	t.Helper()
+	g.mustRoot(t, fmt.Sprintf(`set -eu
+grep -Eq '"open": *true' %s
+test ! -e /var/lib/brine/upgrade.json
+test ! -e /var/lib/brine/rollback
+uploads=$(ls -A /var/lib/brine/stage)
+test -z "$uploads"`, admissionState))
 }
 
 // installedBuild is the SHA-256 of the guest's installed Brine binary.
@@ -108,32 +118,25 @@ setsid flock -s %[3]s sh -c 'touch %[1]s; while [ ! -e %[2]s ]; do sleep 0.2; do
 	t.Cleanup(func() { _, _ = g.root(t, time.Minute, "touch "+leaseRelease) })
 	awaitGuest(t, g, "test -e "+leaseHeld, nil)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-	cmd := c.command(ctx, "upgrade", "--admin", c.admin, "--host-binary", c.binary, "--target", c.target, "--json", "--no-input")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	upgrade := startCommand(t, c.command, 15*time.Minute, "upgrade", "--admin", c.admin, "--host-binary", c.binary, "--target", c.target, "--json", "--no-input")
 	failed := func(err error) {
-		t.Fatalf("brine upgrade: %v\nstdout: %s\nstderr: %s\n%s", err, stdout.Bytes(), stderr.Bytes(), c.diagnose(t, stderr.String()))
+		stdout, stderr := upgrade.output()
+		t.Fatalf("brine upgrade: %v\nstdout: %s\nstderr: %s\n%s", err, stdout, stderr, c.diagnose(t, string(stderr)))
 	}
 
-	awaitGuest(t, g, `grep -Eq '"open": *false' `+admissionState, done)
+	awaitGuest(t, g, `grep -Eq '"open": *false' `+admissionState, upgrade)
 	probe(t, g, want)
 	g.mustRoot(t, "test ! -e /var/lib/brine/upgrade.json")
 	g.mustRoot(t, "touch "+leaseRelease)
 	select {
-	case err := <-done:
-		if err != nil {
-			failed(err)
-		}
+	case <-upgrade.done:
 	case <-time.After(10 * time.Minute):
-		failed(fmt.Errorf("still running after the lease was released"))
+		failed(fmt.Errorf("still running after the lease was released: %w", upgrade.stop()))
 	}
+	if upgrade.err != nil {
+		failed(upgrade.err)
+	}
+	stdout, _ := upgrade.output()
 	var envelope struct {
 		OK   bool `json:"ok"`
 		Data struct {
@@ -142,14 +145,62 @@ setsid flock -s %[3]s sh -c 'touch %[1]s; while [ ! -e %[2]s ]; do sleep 0.2; do
 			Changed bool   `json:"changed"`
 		} `json:"data"`
 	}
-	if json.Unmarshal(stdout.Bytes(), &envelope) != nil || !envelope.OK || !envelope.Data.Changed || envelope.Data.Source != source {
+	if json.Unmarshal(stdout, &envelope) != nil || !envelope.OK || !envelope.Data.Changed || envelope.Data.Source != source {
 		failed(fmt.Errorf("unexpected outcome"))
 	}
 	probe(t, g, want)
-	g.mustRoot(t, fmt.Sprintf(`grep -Eq '"open": *true' %s
-test ! -e /var/lib/brine/upgrade.json
-test ! -e /var/lib/brine/rollback
-printf '%%s  /usr/local/bin/brine\n' %s | sha256sum -c --status`, admissionState, envelope.Data.Build))
+	assertUpgradeSettled(t, g)
+	g.mustRoot(t, fmt.Sprintf(`printf '%%s  /usr/local/bin/brine\n' %s | sha256sum -c --status`, envelope.Data.Build))
+}
+
+// running is a started command. Its output is read only after it exited,
+// and the test's cleanup cancels and waits for it on every path.
+type running struct {
+	cancel         context.CancelFunc
+	done           chan struct{}
+	err            error
+	stdout, stderr bytes.Buffer
+}
+
+func startCommand(t *testing.T, command func(context.Context, ...string) *exec.Cmd, timeout time.Duration, args ...string) *running {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	r := &running{cancel: cancel, done: make(chan struct{})}
+	cmd := command(ctx, args...)
+	cmd.Stdout, cmd.Stderr = &r.stdout, &r.stderr
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	go func() {
+		r.err = cmd.Wait()
+		close(r.done)
+	}()
+	t.Cleanup(func() { _ = r.stop() })
+	return r
+}
+
+// exited reports whether the command has exited.
+func (r *running) exited() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// stop cancels the command and waits for it to exit.
+func (r *running) stop() error {
+	r.cancel()
+	<-r.done
+	return r.err
+}
+
+// output stops the command if it still runs and returns what it wrote.
+func (r *running) output() (stdout, stderr []byte) {
+	_ = r.stop()
+	return r.stdout.Bytes(), r.stderr.Bytes()
 }
 
 // upgradeAgain reruns the same upgrade, which finds the host current.
@@ -160,19 +211,18 @@ func upgradeAgain(t *testing.T, c client, source string) {
 	}
 }
 
-// awaitGuest polls a root command on the guest until it succeeds. A
-// command that exits first fails the wait.
-func awaitGuest(t *testing.T, g *vm, check string, done <-chan error) {
+// awaitGuest polls a root command on the guest until it succeeds. When
+// command is set, its exiting first fails the wait.
+func awaitGuest(t *testing.T, g *vm, check string, command *running) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Minute)
 	for {
 		if _, err := g.root(t, time.Minute, check); err == nil {
 			return
 		}
-		select {
-		case err := <-done:
-			t.Fatalf("command ended before %q held: %v", check, err)
-		default:
+		if command != nil && command.exited() {
+			stdout, stderr := command.output()
+			t.Fatalf("command ended before %q held: %v\nstdout: %s\nstderr: %s", check, command.err, stdout, stderr)
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%q never held", check)

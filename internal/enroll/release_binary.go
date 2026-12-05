@@ -6,9 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,16 +24,38 @@ import (
 const ReleaseRepository = "ShaulLavo/brine"
 
 const (
-	releaseWorkflow = ReleaseRepository + "/.github/workflows/ci.yml"
-	releaseTimeout  = 5 * time.Minute
+	// releaseHost is pinned on every gh call, so a gh configured for another
+	// GitHub instance never answers for Brine's releases.
+	releaseHost = "github.com"
+	// releaseSigner is the exact certificate identity of ci.yml on main. gh
+	// up to 2.101.0 could match --signer-workflow against another workflow
+	// of the same repository (GHSA-wjmr-j3rp-mh2g).
+	releaseSigner  = "https://" + releaseHost + "/" + ReleaseRepository + "/.github/workflows/ci.yml@refs/heads/main"
+	releaseTimeout = 5 * time.Minute
 )
+
+// minGH is the oldest GitHub CLI whose attestation checks Brine relies on.
+var minGH = [3]int{2, 102, 0}
+
+var ghVersion = regexp.MustCompile(`^gh version ([0-9]+)\.([0-9]+)\.([0-9]+)[ \n]`)
 
 // ghPaths are the fixed places a GitHub CLI install lives; PATH is never searched.
 var ghPaths = []string{"/usr/bin/gh", "/usr/local/bin/gh", "/opt/homebrew/bin/gh"}
 
 var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-func (c UpgradeClient) gh() (string, error) {
+func (c UpgradeClient) gh(ctx context.Context) (string, error) {
+	path, err := c.ghPath()
+	if err != nil {
+		return "", err
+	}
+	if err := c.checkGHVersion(ctx, path); err != nil {
+		return "", result.New(result.DependencyMissing, err)
+	}
+	return path, nil
+}
+
+func (c UpgradeClient) ghPath() (string, error) {
 	if c.GH != "" {
 		return c.GH, nil
 	}
@@ -40,6 +65,28 @@ func (c UpgradeClient) gh() (string, error) {
 		}
 	}
 	return "", result.New(result.DependencyMissing, errors.New("downloading the release host binary needs the GitHub CLI (gh); install and log in to it, or pass --host-binary"))
+}
+
+// checkGHVersion refuses a GitHub CLI older than minGH.
+func (c UpgradeClient) checkGHVersion(ctx context.Context, gh string) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	out, err := c.runner().RunInput(ctx, localexec.Command{Path: gh, Args: []string{"--version"}, OutputLimit: 4 << 10})
+	if err != nil {
+		return errors.Join(errors.New("gh --version failed"), err)
+	}
+	match := ghVersion.FindSubmatch(out.Stdout)
+	if match == nil {
+		return errors.New("gh --version printed no version")
+	}
+	var version [3]int
+	for i := range version {
+		version[i], _ = strconv.Atoi(string(match[i+1]))
+	}
+	if slices.Compare(version[:], minGH[:]) < 0 {
+		return fmt.Errorf("gh %d.%d.%d is older than %d.%d.%d, whose attestation checks this needs; update gh or pass --host-binary", version[0], version[1], version[2], minGH[0], minGH[1], minGH[2])
+	}
+	return nil
 }
 
 func (c UpgradeClient) runGH(ctx context.Context, gh string, args ...string) ([]byte, error) {
@@ -68,7 +115,7 @@ func (c UpgradeClient) releaseBinary(ctx context.Context, arch string) (HostBina
 	if release.Source == nil || release.Revision == nil {
 		return HostBinary{}, result.New(result.InvalidUsage, errors.New("this client is not a release build ("+release.Unclaimed()+"); pass --host-binary"))
 	}
-	gh, err := c.gh()
+	gh, err := c.gh(ctx)
 	if err != nil {
 		return HostBinary{}, err
 	}
@@ -82,10 +129,10 @@ func (c UpgradeClient) releaseBinary(ctx context.Context, arch string) (HostBina
 	unavailable := func(err error) (HostBinary, error) {
 		return HostBinary{}, result.New(result.DependencyMissing, errors.Join(errors.New("release "+tag+" host binary unavailable; pass --host-binary"), err))
 	}
-	if _, err := c.runGH(ctx, gh, "release", "download", tag, "--repo", ReleaseRepository, "--dir", dir, "--pattern", asset, "--pattern", "receipt.json", "--pattern", "SHA256SUMS"); err != nil {
+	if _, err := c.runGH(ctx, gh, "release", "download", tag, "--repo", releaseHost+"/"+ReleaseRepository, "--dir", dir, "--pattern", asset, "--pattern", "receipt.json", "--pattern", "SHA256SUMS"); err != nil {
 		return unavailable(err)
 	}
-	out, err := c.runGH(ctx, gh, "api", "repos/"+ReleaseRepository+"/commits/"+tag, "--jq", ".sha")
+	out, err := c.runGH(ctx, gh, "api", "--hostname", releaseHost, "repos/"+ReleaseRepository+"/commits/refs/tags/"+tag, "--jq", ".sha")
 	if err != nil {
 		return unavailable(err)
 	}
@@ -94,7 +141,7 @@ func (c UpgradeClient) releaseBinary(ctx context.Context, arch string) (HostBina
 		return HostBinary{}, result.New(result.InvalidUsage, errors.New("release "+tag+" does not point at this client's revision; pass --host-binary"))
 	}
 	for _, name := range []string{asset, "receipt.json", "SHA256SUMS"} {
-		if _, err := c.runGH(ctx, gh, "attestation", "verify", filepath.Join(dir, name), "--repo", ReleaseRepository, "--signer-workflow", releaseWorkflow, "--source-ref", "refs/heads/main", "--source-digest", commit); err != nil {
+		if _, err := c.runGH(ctx, gh, "attestation", "verify", filepath.Join(dir, name), "--repo", ReleaseRepository, "--hostname", releaseHost, "--cert-identity", releaseSigner, "--deny-self-hosted-runners", "--source-ref", "refs/heads/main", "--source-digest", commit); err != nil {
 			return HostBinary{}, result.New(result.InvalidUsage, errors.Join(errors.New("release "+name+" provenance did not verify"), err))
 		}
 	}

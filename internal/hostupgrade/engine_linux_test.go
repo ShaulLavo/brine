@@ -773,6 +773,38 @@ func TestConcurrentAttemptKeepsTheRunningUpload(t *testing.T) {
 	assertPair(t, f, true)
 }
 
+// An upgrade never moves a host back to an older release: the refusal comes
+// before the fence, so nothing changes and admission stays open.
+func TestUpgradeRefusesAnOlderRelease(t *testing.T) {
+	f := setup(t, t.TempDir(), newBinary)
+	f.req.Source = "0.1.76+1111111111111111111111111111111111111111"
+	_, err := f.engine.Run(t.Context(), f.req)
+	if code, details := upgradeCode(t, err); code != result.UpgradeRefused || details == nil || details.Step != StepStage {
+		t.Fatal("downgrade", err)
+	}
+	assertPair(t, f, false)
+}
+
+func TestOlderRelease(t *testing.T) {
+	for _, tt := range []struct {
+		a, b  string
+		older bool
+	}{
+		{"0.1.76", "0.1.77", true},
+		{"0.1.77", "0.1.77", false},
+		{"0.2.0", "0.1.77", false},
+		{"0.1.9", "0.1.10", true},
+		{"1.0.0", "0.99.99", false},
+		{"0.1.76", "dev", false},
+		{"0.1.076", "0.1.77", false},
+		{"0.1", "0.1.77", false},
+	} {
+		if olderRelease(tt.a, tt.b) != tt.older {
+			t.Fatal(tt.a, tt.b)
+		}
+	}
+}
+
 func TestUpgradeRefusesABinaryOutsideTheStageDirectory(t *testing.T) {
 	f := setup(t, t.TempDir(), newBinary)
 	f.req.Staged = f.engine.Paths.Binary
