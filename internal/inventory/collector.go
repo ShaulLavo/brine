@@ -61,14 +61,23 @@ type Collector struct {
 	// RegistryAuth names Podman's --authfile for registry reads; nil uses the
 	// runner's registry auth file, the one apply pulls with.
 	RegistryAuth func(context.Context, string) (string, error)
+	// ProbeTimeout bounds each probe command. Zero keeps defaultProbeTimeout,
+	// which fits collections answering a bounded SSH request.
+	ProbeTimeout time.Duration
 }
+
+const defaultProbeTimeout = 3 * time.Second
 
 func unknown[T any]() target.Observation[T] { return target.Observation[T]{Status: target.Unknown} }
 func absent[T any]() target.Observation[T]  { return target.Observation[T]{Status: target.Absent} }
 func digest(b []byte) string                { h := sha256.Sum256(b); return "sha256:" + hex.EncodeToString(h[:]) }
 
 func (c Collector) probe(ctx context.Context, limit int, p string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	timeout := c.ProbeTimeout
+	if timeout <= 0 {
+		timeout = defaultProbeTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, e := c.Runner.CaptureStdout(ctx, limit, p, args...)
 	if out.Overflow {

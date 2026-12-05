@@ -184,6 +184,48 @@ func InitializeStore(ctx context.Context, check bool) error {
 	return store.CheckInitialized(ctx, dir)
 }
 
+// ErrUpgradeUnfenced refuses store staging without the upgrade fence.
+var ErrUpgradeUnfenced = errors.New("store staging needs closed admission and the updater's exclusive admission lease")
+
+// UpgradeLeaseFD is the descriptor on which the root updater hands the
+// staging child its locked admission lease.
+const UpgradeLeaseFD = 3
+
+// StageUpgradeStore stages the migrated control store for a host upgrade. The
+// root updater closes admission, drains every lease, and runs it as the runner
+// with its own exclusive lease on UpgradeLeaseFD.
+func StageUpgradeStore(ctx context.Context) error {
+	dir, err := enrolledControlStateDir()
+	if err != nil {
+		return err
+	}
+	return stageUpgradeStore(ctx, dir, UpgradeLeaseFD)
+}
+
+// stageUpgradeStore refuses unless lease is a description of the admission
+// lock that holds the exclusive lease, and admission is closed. The updater
+// never releases that lease while a stage runs, so the stage it publishes was
+// written under its own lease: a stage left behind by a killed updater keeps
+// the inherited description, and the retry cannot take the lease until that
+// stage has exited. The descriptor stays open until this process exits.
+func stageUpgradeStore(ctx context.Context, dir string, lease int) error {
+	directory, err := admission.OpenDirectory(admissionRoot)
+	if err != nil {
+		return err
+	}
+	if err := directory.HoldsExclusive(ctx, lease); err != nil {
+		return errors.Join(ErrUpgradeUnfenced, err, directory.Close())
+	}
+	state, err := directory.Read(ctx)
+	if err = errors.Join(err, directory.Close()); err != nil {
+		return err
+	}
+	if state.Open {
+		return ErrUpgradeUnfenced
+	}
+	return store.StageUpgrade(ctx, dir)
+}
+
 func InspectInitializedStore(ctx context.Context) (*store.BootstrapProof, error) {
 	dir, err := enrolledControlStateDir()
 	if err != nil {

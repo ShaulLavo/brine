@@ -55,6 +55,7 @@ type Dependencies struct {
 	HostInitializeStore    func(context.Context, bool) error
 	HostInspectStore       func(context.Context) (*store.BootstrapProof, error)
 	HostUndoStore          func(context.Context, store.BootstrapProof) error
+	HostStageUpgradeStore  func(context.Context) error
 	HostWriterAttempt      func(context.Context, string) error
 	HostBackupCredentials  dispatch.BackupCredentialOperations
 	HostArchiveMaintenance ArchiveMaintenanceOperations
