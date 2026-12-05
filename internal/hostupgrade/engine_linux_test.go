@@ -135,7 +135,7 @@ func (h *testHost) CheckStore(ctx context.Context) error {
 
 func (h *testHost) Ping(context.Context) (dispatch.PingData, error) {
 	installed := h.path("bin/brine")
-	raw, err := os.ReadFile(installed)
+	raw, err := os.ReadFile(installed) // #nosec G304 -- Fake installed binary in this test's temp host.
 	if err != nil {
 		return dispatch.PingData{}, err
 	}
@@ -188,18 +188,18 @@ func setup(t testing.TB, root, staged string) *fixture {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(paths.Binary, []byte(legacyBinary), 0755); err != nil {
+	if err := os.WriteFile(paths.Binary, []byte(legacyBinary), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(paths.Staged(), []byte(staged), 0755); err != nil {
+	if err := os.WriteFile(paths.Staged(), []byte(staged), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
 		t.Fatal(err)
 	}
 	for _, name := range []string{"control.db", "control.db-wal"} {
-		raw, err := os.ReadFile(filepath.Join("../store/testdata/v38-populated", name))
+		raw, err := os.ReadFile(filepath.Join("../store/testdata/v38-populated", name)) // #nosec G304 -- Fixed committed fixture file.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(paths.StateDir, name), raw, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(paths.StateDir, name), raw, 0600); err != nil { // #nosec G703 -- Fixed file name in this test's temp host.
 			t.Fatal(err)
 		}
 	}
@@ -263,7 +263,7 @@ func liveRows(t *testing.T, dir string) string {
 
 func applicationID(t *testing.T, path string) int {
 	t.Helper()
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G304 -- File in this test's temp host.
 	if err != nil || len(raw) < 72 {
 		t.Fatal("store header", err)
 	}
@@ -328,7 +328,7 @@ func TestUpgradePublishesBinaryAndStoreTogether(t *testing.T) {
 
 func reloadStaged(t *testing.T, f *fixture, staged string) *fixture {
 	t.Helper()
-	if err := os.WriteFile(f.req.Staged, []byte(staged), 0755); err != nil {
+	if err := os.WriteFile(f.req.Staged, []byte(staged), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
 		t.Fatal(err)
 	}
 	return reload(t, f.host.root)
@@ -427,7 +427,7 @@ func killAt(t *testing.T, root, point string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), helperTimeout)
 	defer cancel()
-	// #nosec G204 -- Re-executes this test binary with a fixed test filter.
+	// #nosec G204 G702 -- Re-executes this test binary with a fixed helper selection.
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestUpgradeHelperProcess$", "-test.count=1")
 	cmd.Env = append(os.Environ(), helperEnv+"="+root, helperPoint+"="+point)
 	out, err := cmd.CombinedOutput()
