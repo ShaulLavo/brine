@@ -18,15 +18,12 @@ const (
 	controlStageFilename = ".control.db.init"
 )
 
-// SQLite file-lock waits. A connection that closes last checkpoints the WAL
-// while holding the database file's exclusive lock, so every opener can meet a
-// short lock. Passive readers (status, diagnose, previews) give up quickly. A
-// mutating open, including the read-only verification that precedes its
-// writer, waits as long as that writer's own statements would.
-const (
-	readerLockWait = 100 * time.Millisecond
-	writerLockWait = 5 * time.Second
-)
+// lockWait is SQLite's busy timeout for every control store connection. The
+// connection that closes last checkpoints the WAL while holding the database
+// file's exclusive lock, so any open or read can meet that short lock: an
+// operation poll as its run-op worker finishes, a worker as its launcher
+// closes. Readers wait it out as long as writers do instead of failing.
+const lockWait = 5 * time.Second
 
 var (
 	bootstrapLocks    = [...]string{"mutation.lock", "launch.lock"}
@@ -285,7 +282,7 @@ func publishStagedBaseline(ctx context.Context, dir string) (retErr error) {
 }
 
 func stageBaselineSchema(ctx context.Context, stagePath string) error {
-	db, err := openControlFile(stagePath, true, writerLockWait)
+	db, err := openControlFile(stagePath, true)
 	if err != nil {
 		return err
 	}
@@ -446,14 +443,10 @@ func privateRegularFile(path string) error {
 }
 
 func openControlDB(dir string, write bool) (*sql.DB, error) {
-	wait := readerLockWait
-	if write {
-		wait = writerLockWait
-	}
-	return openControlFile(filepath.Join(dir, controlFilename), write, wait)
+	return openControlFile(filepath.Join(dir, controlFilename), write)
 }
 
-func openControlFile(path string, write bool, lockWait time.Duration) (*sql.DB, error) {
+func openControlFile(path string, write bool) (*sql.DB, error) {
 	u := url.URL{Scheme: "file", Path: path}
 	q := u.Query()
 	if write {

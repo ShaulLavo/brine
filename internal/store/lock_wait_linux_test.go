@@ -10,9 +10,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // HoldCheckpointLock takes the database file's exclusive lock, as the last
@@ -48,15 +45,13 @@ func holdCheckpointLock(t *testing.T, dir string) func() {
 	return release
 }
 
-func busy(err error) bool {
-	var e *sqlite.Error
-	return errors.As(err, &e) && e.Code()&0xff == sqlite3.SQLITE_BUSY
-}
-
-// A detached worker starts while its launcher may still be checkpointing on
-// close. A passive reader gives up on that lock, but a mutating open must wait
-// as long as its writer would instead of refusing startup.
-func TestMutatingOpenWaitsOutACheckpointLock(t *testing.T) {
+// The last connection to close checkpoints the WAL under the database file's
+// exclusive lock. A run-op worker does that right after recording its final
+// state, while a client is polling that operation, and a detached worker starts
+// while its launcher may still be closing. Every open and every read waits out
+// that short lock instead of failing with SQLITE_BUSY. A connection that is
+// already open keeps the closer from being last, so only opens meet it.
+func TestOpensAndReadsWaitOutACheckpointLock(t *testing.T) {
 	s := openTest(t)
 	id := operation(t, s)
 	dir := s.dir
@@ -64,15 +59,25 @@ func TestMutatingOpenWaitsOutACheckpointLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	release := holdCheckpointLock(t, dir)
-	if read, err := OpenReadOnly(ctx, dir); !busy(err) {
-		if read != nil {
-			_ = read.Close()
-		}
-		t.Fatalf("passive reader waited out the lock: %v", err)
+	held := func() {
+		t.Helper()
+		release := holdCheckpointLock(t, dir)
+		time.AfterFunc(300*time.Millisecond, release)
 	}
-	timer := time.AfterFunc(300*time.Millisecond, release)
-	defer timer.Stop()
+
+	held()
+	poll, err := OpenReadOnly(ctx, dir)
+	if err != nil {
+		t.Fatalf("operation poll refused to open behind a checkpoint: %v", err)
+	}
+	if _, err := poll.GetOperation(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := poll.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	held()
 	w, err := OpenReadWrite(ctx, dir)
 	if err != nil {
 		t.Fatalf("mutating open refused behind a checkpoint: %v", err)
