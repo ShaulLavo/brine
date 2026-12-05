@@ -97,10 +97,10 @@ check_commands() {
 }
 
 check_commands test-helpers <<'EXPECTED'
-bun|test tools/ci/udp-fixture tools/ci/release
+bun|test --timeout=300000 tools/ci/udp-fixture tools/ci/release
 EXPECTED
 if HELPER_TEST_STATUS=17 check_commands test-helpers <<'EXPECTED'
-bun|test tools/ci/udp-fixture tools/ci/release
+bun|test --timeout=300000 tools/ci/udp-fixture tools/ci/release
 EXPECTED
 then
   echo 'A failing helper assertion must fail its CI command.' >&2

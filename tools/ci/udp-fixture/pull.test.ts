@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { anonymousDockerPull, cleanupImages, dockerPullStore, qualifyAnonymousPulls } from "../../../scripts/publish-udp-fixture.ts";
 
-const helperPath = resolve(import.meta.dir, "../../../scripts/publish-udp-fixture.ts");
 const repository = "ghcr.io/shaullavo/brine-udp-fixture";
 const index = `${repository}@sha256:${"1".repeat(64)}`;
 const configs = { amd64: "sha256:" + "a".repeat(64), arm64: "sha256:" + "b".repeat(64) } as const;
@@ -88,8 +88,7 @@ test("boundary control: the previous sequential index pull reproduces the run 41
   expect(store.pulls).toEqual(["amd64:skipped", "arm64:skipped"]);
 });
 
-test("anonymous pulls download each exact platform config through the immutable index", async () => {
-  const { qualifyAnonymousPulls } = await import(helperPath);
+test("anonymous pulls download each exact platform config through the immutable index", () => {
   const store = published();
   const receipts = qualifyAnonymousPulls({ reference: index, images, baseline: new Set() }, store);
   expect(store.pulls).toEqual(["amd64:downloaded", "arm64:downloaded"]);
@@ -99,8 +98,7 @@ test("anonymous pulls download each exact platform config through the immutable 
   expect(store.refs.size).toBe(0);
 });
 
-test("anonymous pulls never delete images that existed before publication", async () => {
-  const { qualifyAnonymousPulls } = await import(helperPath);
+test("anonymous pulls never delete images that existed before publication", () => {
   for (const preexisting of [configs.arm64, tags.amd64]) {
     const store = published();
     expect(() => qualifyAnonymousPulls({ reference: index, images, baseline: new Set([preexisting]) }, store)).toThrow(/existed before publication/);
@@ -109,8 +107,7 @@ test("anonymous pulls never delete images that existed before publication", asyn
   }
 });
 
-test("anonymous pull failures name the exact platform, index reference and qualified config", async () => {
-  const { qualifyAnonymousPulls } = await import(helperPath);
+test("anonymous pull failures name the exact platform, index reference and qualified config", () => {
   const substituted = published();
   substituted.resolve = { amd64: configs.amd64, arm64: configs.amd64 };
   expect(() => qualifyAnonymousPulls({ reference: index, images, baseline: new Set() }, substituted))
@@ -122,8 +119,7 @@ test("anonymous pull failures name the exact platform, index reference and quali
     .toThrow(new RegExp(`linux/amd64 ${index.replace(/[.@:]/g, "\\$&")} \\(qualified config ${configs.amd64}\\): .*unauthorized`, "s"));
 });
 
-test("anonymous pulls refuse reused layers and unremoved local images", async () => {
-  const { qualifyAnonymousPulls } = await import(helperPath);
+test("anonymous pulls refuse reused layers and unremoved local images", () => {
   const reused = published();
   reused.pullOutput = () => "abc: Already exists\nStatus: Downloaded newer image for " + index + "\n";
   expect(() => qualifyAnonymousPulls({ reference: index, images, baseline: new Set() }, reused)).toThrow(/linux\/amd64.*reused a local layer/s);
@@ -139,29 +135,41 @@ test("anonymous pulls refuse reused layers and unremoved local images", async ()
   expect(leftover.pulls).toEqual(["amd64:downloaded"]);
 });
 
-test("the Docker pull store refuses the containerd image store, where config absence proves nothing", () => {
-  const directory = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "udp-pull-store-"));
-  try {
-    writeFileSync(join(directory, "docker"), `#!/bin/sh
-[ "$*" = 'info --format {{json .DriverStatus}}' ] && printf '%s\\n' "$DRIVER_STATUS" && exit 0
-exit 1
-`);
-    chmodSync(join(directory, "docker"), 0o700);
-    const open = (status: string) => Bun.spawnSync([process.execPath, "-e", `import { dockerPullStore } from ${JSON.stringify(helperPath)}; dockerPullStore("/nonexistent", () => {});`], {
-      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, DRIVER_STATUS: status }, timeout: 5000,
-    });
-    expect(open('[["Backing Filesystem","extfs"],["Supports d_type","true"]]').exitCode).toBe(0);
-    const containerd = open('[["driver-type","io.containerd.snapshotter.v1"]]');
-    expect(containerd.exitCode).toBe(1);
-    expect(containerd.stderr.toString()).toContain("classic image store");
-  } finally {
-    rmSync(directory, { recursive: true });
-  }
+test.serial("the Docker pull store refuses the containerd image store, where config absence proves nothing", async () => {
+  const script = `[ "$*" = 'info --format {{json .DriverStatus}}' ] && printf '%s\\n' "$DRIVER_STATUS" && exit 0
+exit 1`;
+  await withFakeDocker(script, { DRIVER_STATUS: '[["Backing Filesystem","extfs"],["Supports d_type","true"]]' }, () => {
+    expect(() => dockerPullStore("/nonexistent", () => {})).not.toThrow();
+  });
+  await withFakeDocker(script, { DRIVER_STATUS: '[["driver-type","io.containerd.snapshotter.v1"]]' }, () => {
+    expect(() => dockerPullStore("/nonexistent", () => {})).toThrow("classic image store");
+  });
 });
 
+// Runs body with a fake docker first on PATH, then restores the environment it changed.
+// It mutates process-wide env, so its callers are test.serial.
+async function withFakeDocker(script: string, env: Record<string, string>, body: () => unknown): Promise<void> {
+  const directory = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "udp-pull-docker-"));
+  const saved = Object.fromEntries(Object.keys(env).concat("PATH").map(name => [name, process.env[name]]));
+  try {
+    writeFileSync(join(directory, "docker"), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
+    Object.assign(process.env, env, { PATH: `${directory}:${process.env.PATH}` });
+    await body();
+  } finally {
+    for (const [name, value] of Object.entries(saved)) restoreEnv(name, value);
+    rmSync(directory, { recursive: true });
+  }
+}
 
-test("unknown references added after baseline prevent qualification and final cleanup", async () => {
-  const { qualifyAnonymousPulls, cleanupImages } = await import(helperPath);
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value !== undefined) {
+    process.env[name] = value;
+    return;
+  }
+  delete process.env[name];
+}
+
+test("unknown references added after baseline prevent qualification and final cleanup", () => {
   for (const unknown of [`${repository}:another-consumer`, index]) {
     const store = published();
     store.refs.set(unknown, configs.amd64);
@@ -177,47 +185,37 @@ test("unknown references added after baseline prevent qualification and final cl
   }
 });
 
-test("owned local reference must still resolve to its expected image before removal", async () => {
-  const { qualifyAnonymousPulls } = await import(helperPath);
+test("owned local reference must still resolve to its expected image before removal", () => {
   const store = published();
   store.refs.set(tags.amd64, configs.arm64);
   expect(() => qualifyAnonymousPulls({ reference: index, images, baseline: new Set() }, store)).toThrow(/binding/);
   expect(store.removed).toEqual([]);
 });
 
-function guardFailureCase(status: string, error: string): void {
-  const directory = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "udp-pull-guard-"));
-  const output = join(directory, "output");
-  mkdirSync(output);
-  try {
-    writeFileSync(join(directory, "docker"), `#!/bin/sh
-[ "$1" = info ] || exit 91
+async function guardFailureCase(status: string, error: string): Promise<void> {
+  const output = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "udp-pull-guard-"));
+  const script = `[ "$1" = info ] || exit 91
 printf '%s\\n' "$DRIVER_STATUS"
-exit "$INFO_EXIT"
-`);
-    chmodSync(join(directory, "docker"), 0o700);
-    const source = `import { anonymousDockerPull } from ${JSON.stringify(helperPath)}; await anonymousDockerPull(Object.assign(${JSON.stringify({ reference: index, release, source: "2".repeat(40), images, output })}, { baseline: new Set(), owned: new Set() }));`;
-    const result = Bun.spawnSync([process.execPath, "-e", source], {
-      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, DRIVER_STATUS: status, INFO_EXIT: error === "info failed" ? "1" : "0" }, timeout: 5000,
-    });
-    expect(result.exitCode).toBe(1);
+exit "$INFO_EXIT"`;
+  try {
+    const pull = () => anonymousDockerPull({ reference: index, release, source: "2".repeat(40), images, output, baseline: new Set(), owned: new Set() });
+    await withFakeDocker(script, { DRIVER_STATUS: status, INFO_EXIT: error === "info failed" ? "1" : "0" }, () => expect(pull()).rejects.toThrow());
     expect(existsSync(join(output, `${release}-anonymous-docker`))).toBe(false);
     const receipt = JSON.parse(readFileSync(join(output, `${release}-anonymous-pull-failure.json`), "utf8"));
     expect(receipt.reference).toBe(index);
     expect(receipt.error).toContain(error === "info failed" ? "docker info" : "classic image store");
   } finally {
-    rmSync(directory, { recursive: true });
+    rmSync(output, { recursive: true });
   }
 }
 
-test("unsupported stores and docker info failures retain evidence and remove empty auth config", () => {
-  guardFailureCase('[["driver-type","io.containerd.snapshotter.v1"]]', "unsupported");
-  guardFailureCase("", "info failed");
+test.serial("unsupported stores and docker info failures retain evidence and remove empty auth config", async () => {
+  await guardFailureCase('[["driver-type","io.containerd.snapshotter.v1"]]', "unsupported");
+  await guardFailureCase("", "info failed");
 });
 
 
-test("cleanup removes only exclusively owned images and preserves baseline aliases", async () => {
-  const { cleanupImages } = await import(helperPath);
+test("cleanup removes only exclusively owned images and preserves baseline aliases", () => {
   const owned = new Set(images.flatMap(item => [item.config, item.tag, item.manifest]));
   const store = published();
   expect(cleanupImages(owned, new Set(), store)).toEqual([]);
@@ -229,8 +227,7 @@ test("cleanup removes only exclusively owned images and preserves baseline alias
   expect(shared.removed).not.toContain(tags.amd64);
 });
 
-test("references added during pull verification remain protected during final cleanup", async () => {
-  const { qualifyAnonymousPulls, cleanupImages } = await import(helperPath);
+test("references added during pull verification remain protected during final cleanup", () => {
   const store = published();
   const unknown = `${repository}:late-consumer`;
   store.verify = id => { store.refs.set(unknown, id); };
