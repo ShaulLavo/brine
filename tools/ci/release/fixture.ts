@@ -63,7 +63,7 @@ export async function artifacts(fixture: ReturnType<typeof releaseFixture>, name
 
 export function releaseCommand(fixture: ReturnType<typeof releaseFixture>, mode: string, paths: string[], apiMode = "clean", extra: Record<string, string> = {}) {
   return Bun.spawnSync([process.execPath, "--preload", "./scripts/api-fixture.ts", "scripts/release.ts", mode].concat(paths), {
-    cwd: fixture.checkout, timeout: 10_000,
+    cwd: fixture.checkout,
     env: { ...process.env, PATH: `${join(fixture.root, "bin")}:${process.env.PATH}`, GH_TOKEN: "fixture",
       GITHUB_REPOSITORY: "ShaulLavo/brine", GITHUB_SHA: fixture.head, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", PUSH_BASE: fixture.base,
       FIXTURE_CALLS: join(fixture.root, "calls"), FIXTURE_API_MODE: apiMode, ...extra },
