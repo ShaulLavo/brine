@@ -13,30 +13,47 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/target"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
+// insertUDPFixture writes one staged reservation, and its app when missing, in
+// one admitted write transaction. Racing callers then wait for the write lock
+// like store writers do, so only the endpoint index can refuse one of them.
 func insertUDPFixture(t *testing.T, s *Store, id, app, op string, port target.Port) error {
 	t.Helper()
+	tx, cancel, err := s.beginWrite(testHangCap(t))
+	defer cancel()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	var incarnation string
-	err := s.db.QueryRow("SELECT id FROM apps WHERE name=? AND retired_at IS NULL", app).Scan(&incarnation)
+	err = tx.QueryRow("SELECT id FROM apps WHERE name=? AND retired_at IS NULL", app).Scan(&incarnation)
 	if errors.Is(err, sql.ErrNoRows) {
-		incarnation, err = data.NewID()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = s.db.Exec("INSERT INTO apps(id,name) VALUES(?,?)", incarnation, app); err != nil {
-			t.Fatal(err)
-		}
-	} else if err != nil {
-		t.Fatal(err)
+		incarnation, err = insertUDPFixtureApp(tx, app)
+	}
+	if err != nil {
+		return err
 	}
 	r := plan.UDPReservation{ID: id, App: app, Incarnation: incarnation, State: "staged", Owner: op, Endpoint: plan.UDPEndpoint{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: port}}
 	raw, err := json.Marshal(r)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	_, err = s.db.Exec("INSERT INTO udp_reservations(id,app,incarnation,family,bind_address,host_port,state,owner,created_by,canonical) VALUES(?,?,?,?,?,?,'staged',?,?,?)", id, app, r.Incarnation, r.Endpoint.Family, r.Endpoint.BindAddress, port, op, op, raw)
-	return err
+	if _, err = tx.Exec("INSERT INTO udp_reservations(id,app,incarnation,family,bind_address,host_port,state,owner,created_by,canonical) VALUES(?,?,?,?,?,?,'staged',?,?,?)", id, app, r.Incarnation, r.Endpoint.Family, r.Endpoint.BindAddress, port, op, op, raw); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertUDPFixtureApp(tx *sql.Tx, app string) (string, error) {
+	incarnation, err := data.NewID()
+	if err != nil {
+		return "", err
+	}
+	_, err = tx.Exec("INSERT INTO apps(id,name) VALUES(?,?)", incarnation, app)
+	return incarnation, err
 }
 func TestUDPRealSQLiteReservationInvariants(t *testing.T) {
 	s := openTest(t)
@@ -111,8 +128,12 @@ func TestUDPRealSQLiteEndpointRace(t *testing.T) {
 	close(results)
 	wins := 0
 	for err := range results {
-		if err == nil {
+		var refused *sqlite.Error
+		switch {
+		case err == nil:
 			wins++
+		case !errors.As(err, &refused) || refused.Code() != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+			t.Fatal("endpoint race loser must be refused by the live endpoint index", err)
 		}
 	}
 	if wins != 1 {
