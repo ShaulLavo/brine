@@ -168,6 +168,8 @@ Resource, disk, port and database authority remain outside its editable action
 set. Other policy fields remain semantically unchanged.
 An optional app label is audit metadata, not a new application authorization model.
 
+**Registry logins.** `brine registry-login` is an operator admin command that carries a secret value, so it is not a `permissions` action. It uses the same pinned admin channel, and its root helper writes the host's one registry credential file, `/etc/brine/registry-auth.json` (root-owned, runner-group-readable, mode 0640). The resolver and the runner's Podman read only that file; the runner can't change it, and agents rotate a login by running the command again. A login grants no registry: `permissions` still decides which registries a deploy may use.
+
 ## D9. Drops and git previews: Vercel-fast deploys on our own server
 
 Deploying a website should take one command or one `git push`. Two new concepts sit beside full apps:

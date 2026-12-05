@@ -15,16 +15,32 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/podman"
+	"github.com/ShaulLavo/brine/internal/registryauth"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
 // Registry verifies raw registry bytes. Podman's formatted manifest inspection
 // cannot prove a content digest. No image is pulled while planning.
-type Registry struct{ Transport http.RoundTripper }
+type Registry struct {
+	Transport http.RoundTripper
+	// Credentials returns the host's registry logins by exact registry host.
+	// Nil reads registryauth.Path, the file Podman's pull also uses.
+	Credentials func(context.Context) (map[string]registryauth.Credential, error)
+}
 
 var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 var bearerPattern = regexp.MustCompile(`^Bearer realm="([^"]+)",service="([^"]+)"(?:,scope="[^"]*")?$`)
+var basicPattern = regexp.MustCompile(`^Basic realm="[^"]*"$`)
+
+// registryAuth carries one resolution's login and the Authorization header
+// earned with it. The header is reused for every fetch of the same image.
+type registryAuth struct {
+	host, repository string
+	credential       *registryauth.Credential
+	header           string
+}
 
 func (r Registry) Resolve(ctx context.Context, ref spec.ImageReference, platform target.Platform) (plan.Image, error) {
 	var out plan.Image
@@ -36,6 +52,11 @@ func (r Registry) Resolve(ctx context.Context, ref spec.ImageReference, platform
 	host, repository, _ := strings.Cut(name, "/")
 	// A tag accompanying the immutable pin does not enter the registry API path.
 	repository = strings.Split(repository, ":")[0]
+	// Logins are keyed by the registry as the image names it, as Podman keys them.
+	credential, err := r.credential(ctx, host)
+	if err != nil {
+		return out, err
+	}
 	if host == "docker.io" {
 		host = "registry-1.docker.io"
 		if !strings.Contains(repository, "/") {
@@ -53,9 +74,9 @@ func (r Registry) Resolve(ctx context.Context, ref spec.ImageReference, platform
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	base := "https://" + host + "/v2/" + repository
-	token := ""
+	auth := &registryAuth{host: host, repository: repository, credential: credential}
 	fetch := func(kind, digest string) ([]byte, error) {
-		return registryFetch(ctx, client, base+"/"+kind+"/"+digest, digest, &token, host, repository)
+		return registryFetch(ctx, client, base+"/"+kind+"/"+digest, digest, auth)
 	}
 	raw, err := fetch("manifests", digest)
 	if err != nil {
@@ -121,7 +142,27 @@ func (r Registry) Resolve(ctx context.Context, ref spec.ImageReference, platform
 	return plan.Image{Digest: digest, Platform: platform, ManifestDigest: target.Known(selected)}, nil
 }
 
-func registryFetch(ctx context.Context, client *http.Client, endpoint, digest string, token *string, host, repository string) ([]byte, error) {
+func (r Registry) credential(ctx context.Context, registry string) (*registryauth.Credential, error) {
+	load := r.Credentials
+	if load == nil {
+		load = registryauth.Load
+	}
+	creds, err := load(ctx)
+	if err != nil {
+		return nil, result.New(result.DependencyMissing, err)
+	}
+	credential, ok := creds[registry]
+	if !ok {
+		return nil, nil
+	}
+	return &credential, nil
+}
+
+// errCredentialsRequired is returned when a registry refuses anonymous access
+// or the stored login. The fixed message names brine registry-login.
+func errCredentialsRequired() error { return result.New(result.RegistryCredentialsRequired, nil) }
+
+func registryFetch(ctx context.Context, client *http.Client, endpoint, digest string, auth *registryAuth) ([]byte, error) {
 	if !digestPattern.MatchString(digest) {
 		return nil, errors.New("host: invalid registry digest")
 	}
@@ -131,21 +172,25 @@ func registryFetch(ctx context.Context, client *http.Client, endpoint, digest st
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json")
-		if *token != "" {
-			req.Header.Set("Authorization", "Bearer "+*token)
+		if auth.header != "" {
+			req.Header.Set("Authorization", auth.header)
 		}
 		res, err := client.Do(req)
 		if err != nil {
 			return nil, errors.New("host: registry request failed")
 		}
-		if res.StatusCode == http.StatusUnauthorized && attempt == 0 && *token == "" {
+		if res.StatusCode == http.StatusUnauthorized && attempt == 0 && auth.header == "" {
 			challenge := res.Header.Get("WWW-Authenticate")
 			res.Body.Close()
-			*token, err = registryToken(ctx, client, challenge, host, repository)
+			auth.header, err = registryAuthorization(ctx, client, challenge, auth)
 			if err != nil {
 				return nil, err
 			}
 			continue
+		}
+		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+			res.Body.Close()
+			return nil, errCredentialsRequired()
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
 		res.Body.Close()
@@ -154,7 +199,24 @@ func registryFetch(ctx context.Context, client *http.Client, endpoint, digest st
 		}
 		return raw, nil
 	}
-	return nil, errors.New("host: registry authentication failed")
+	return nil, errCredentialsRequired()
+}
+
+// registryAuthorization answers one 401 challenge. Basic credentials go only
+// to the registry origin itself; a token service gets them only when it is
+// that origin or Docker Hub's fixed auth service.
+func registryAuthorization(ctx context.Context, client *http.Client, challenge string, auth *registryAuth) (string, error) {
+	if basicPattern.MatchString(challenge) {
+		if auth.credential == nil {
+			return "", errCredentialsRequired()
+		}
+		return auth.credential.BasicAuthorization(), nil
+	}
+	token, err := registryToken(ctx, client, challenge, auth)
+	if err != nil {
+		return "", err
+	}
+	return "Bearer " + token, nil
 }
 func registryRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) == 0 || len(via) > 3 || req.URL.Scheme != "https" || req.URL.User != nil {
@@ -178,14 +240,15 @@ func registryRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-func registryToken(ctx context.Context, client *http.Client, challenge, host, repository string) (string, error) {
+func registryToken(ctx context.Context, client *http.Client, challenge string, auth *registryAuth) (string, error) {
+	host, repository := auth.host, auth.repository
 	m := bearerPattern.FindStringSubmatch(challenge)
 	if m == nil {
 		return "", errors.New("host: unsupported registry authentication")
 	}
 	realm, err := url.Parse(m[1])
-	// Docker Hub's anonymous token service is separate from its registry origin.
-	// No operator credentials or arbitrary challenge destinations are consulted.
+	// Docker Hub's token service is separate from its registry origin. Stored
+	// credentials never go to any other challenge destination.
 	if err != nil || realm.Scheme != "https" || realm.User != nil || realm.Fragment != "" {
 		return "", errors.New("host: untrusted registry token service")
 	}
@@ -201,11 +264,17 @@ func registryToken(ctx context.Context, client *http.Client, challenge, host, re
 	if err != nil {
 		return "", err
 	}
+	if auth.credential != nil {
+		req.Header.Set("Authorization", auth.credential.BasicAuthorization())
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return "", errors.New("host: registry token request failed")
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return "", errCredentialsRequired()
+	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
 	var t struct {
 		Token       string `json:"token"`

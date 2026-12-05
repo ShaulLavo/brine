@@ -53,6 +53,7 @@ const (
 	DependencyMissing            Code = "dependency_missing"
 	PolicyRefused                Code = "policy_refused"
 	PolicyRegistryDenied         Code = "policy_registry_denied"
+	RegistryCredentialsRequired  Code = "registry_credentials_required"
 	Conflict                     Code = "conflict"
 	RecoveryRequired             Code = "recovery_required"
 	DeployStepFailed             Code = "deploy_step_failed"
@@ -118,6 +119,7 @@ var descriptions = map[Code]description{
 	DependencyMissing:              {Dependency, "A required dependency is missing or incompatible.", false},
 	PolicyRefused:                  {Policy, "The operation was refused by policy.", false},
 	PolicyRegistryDenied:           {Policy, "The image registry or repository is not allowed by operator policy.", false},
+	RegistryCredentialsRequired:    {Dependency, "The image registry refused anonymous access or the stored login. Store a login with brine registry-login, then plan again.", false},
 	Conflict:                       {StateConflict, "The plan is stale or another operation holds the lock.", true},
 	RecoveryRequired:               {Recovery, "Manual recovery is required before continuing.", false},
 	DeployStepFailed:               {Operational, "A preparation or release step ended failed or rolled back. Inspect its operation, fix the cause, then run the same deploy again.", false},

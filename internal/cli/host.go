@@ -23,7 +23,7 @@ func newHostCmd(deps Dependencies) *cobra.Command {
 	host.AddCommand(serve, newHostEnrollmentCmd(deps), newHostRunOpCmd(deps), newHostReconcileCmd(deps))
 	host.AddCommand(newHostPermitCommands(deps)...)
 	host.AddCommand(newHostInitStoreCmd(deps))
-	host.AddCommand(newHostPermissionsCmd(deps), newHostUDPGrantCheckCmd())
+	host.AddCommand(newHostPermissionsCmd(deps), newHostRegistryLoginCmd(deps), newHostUDPGrantCheckCmd())
 	host.AddCommand(newArchiveStatusCmd(deps), newArchiveCredentialsCmd(deps))
 	return host
 }

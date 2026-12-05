@@ -13,7 +13,7 @@ Brine is pre-1.0 and experimental. It has one maintainer. This page says what wo
 | Area | State |
 | --- | --- |
 | Validation and planning, offline and connected | Implemented. |
-| Enrollment, restricted dispatcher, operator permissions | Implemented. |
+| Enrollment, restricted dispatcher, operator permissions, registry logins | Implemented. The CI smoke deploy pulls from a registry that refuses anonymous reads. |
 | One-command deploy (`brine deploy --yes`): review, apply, wait and resume | Implemented. Owns the idempotency key and a resumable client journal; the release commits only after routed HTTPS health passes. |
 | Detached plan, apply, status, logs, diagnose, reconcile, resolve | Implemented. |
 | Config and secret changes, start, stop, restart, rollback | Implemented. |
@@ -32,7 +32,7 @@ Brine is pre-1.0 and experimental. It has one maintainer. This page says what wo
 | --- | --- | --- |
 | Server | Debian 13 on amd64 or arm64 | Systemd 257, cgroup v2, Podman 5.4, `passt`, `uidmap` and Caddy 2.6 from the distribution. Other distributions return `unsupported` from inventory. |
 | Client | macOS arm64, Linux | CI runs the tests on Linux and vets the macOS arm64 build. Windows is untested. |
-| Container images | Linux amd64 and arm64 | Pinned by digest, from a registry that allows anonymous pulls. Private registries that need credentials are not wired. |
+| Container images | Linux amd64 and arm64 | Pinned by digest. Private registries work after `brine registry-login` stores a login on the host. |
 | Build | Go 1.26 or newer | `mise.toml` pins Go 1.27.4 for CI. |
 
 ## Limits by design

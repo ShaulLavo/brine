@@ -23,6 +23,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/podman"
 	"github.com/ShaulLavo/brine/internal/quadlet"
 	"github.com/ShaulLavo/brine/internal/reconcile"
+	"github.com/ShaulLavo/brine/internal/registryauth"
 	"github.com/ShaulLavo/brine/internal/replicapermits"
 	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/result"
@@ -167,7 +168,7 @@ func composePreviewRuntime(ctx context.Context, deps previewDeps) (_ *Runtime, e
 	}
 	runtimePodman := deps.podman
 	if runtimePodman == nil {
-		runtimePodman = podman.New(session)
+		runtimePodman = podman.New(session).WithRegistryAuth(registryauth.PodmanAuthFile)
 	}
 	replicaServices := deps.services
 	if replicaServices == nil {
