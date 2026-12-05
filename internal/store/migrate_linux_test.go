@@ -1,0 +1,405 @@
+//go:build linux
+
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ShaulLavo/brine/internal/ops"
+)
+
+const v38FixtureDir = "testdata/v38-populated"
+
+// v38Expectations names the records the populated v38 fixture holds.
+type v38Expectations struct {
+	App             string `json:"app"`
+	CurrentRelease  string `json:"current_release"`
+	PreviousRelease string `json:"previous_release"`
+	RetainedPlan    string `json:"retained_plan"`
+	RecoveryOp      string `json:"recovery_operation"`
+}
+
+// probeMigration is the test-only step 38 -> 39. It adds an index, which the
+// catalog check allows, so the real open path accepts the migrated store.
+func probeMigration(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "CREATE INDEX migration_probe ON events (kind)")
+	return err
+}
+
+// useMigrations installs steps for one test. t.Setenv refuses parallel tests,
+// which would otherwise share the package-level migration list.
+func useMigrations(t *testing.T, steps ...migration) {
+	t.Helper()
+	t.Setenv("BRINE_TEST_MIGRATIONS", "1")
+	saved, savedVersion := migrations, schemaVersion
+	migrations = slices.Concat(migrations, steps)
+	schemaVersion = baselineVersion + len(migrations)
+	t.Cleanup(func() { migrations, schemaVersion = saved, savedVersion })
+}
+
+func TestSchemaVersionCountsMigrations(t *testing.T) {
+	if schemaVersion != SchemaVersion || SchemaVersion != baselineVersion+len(migrations) {
+		t.Fatal("SchemaVersion must equal the baseline plus every migration", SchemaVersion, baselineVersion, len(migrations))
+	}
+}
+
+// TestWriteV38Fixture regenerates the committed fixture. It only runs on
+// request and only while the build still writes v38, since later builds
+// cannot produce a v38 store.
+func TestWriteV38Fixture(t *testing.T) {
+	if os.Getenv("BRINE_WRITE_V38_FIXTURE") != "1" {
+		t.Skip("set BRINE_WRITE_V38_FIXTURE=1 to regenerate")
+	}
+	if SchemaVersion != 38 {
+		t.Fatal("the v38 fixture can only be written by a v38 build")
+	}
+	s := openTest(t)
+	ctx := t.Context()
+	first := commitTestRelease(t, s, "hello", release(t, s, "release-0001"), "fixture-r1")
+	second := commitTestRelease(t, s, "hello", first, "fixture-r2")
+	planID, _ := saved(t, s)
+	recovery, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.Deploy, PlanID: planID}, "fixture-requester", "fixture-recovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionOperation(ctx, recovery.ID, ops.Queued, ops.Preflight); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, recovery.ID, ops.RecoveryRequired); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(v38FixtureDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(v38FixtureDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Copy while the writer is open so committed frames stay in control.db-wal.
+	for _, name := range []string{"control.db", "control.db-wal"} {
+		raw, err := os.ReadFile(filepath.Join(s.dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(v38FixtureDir, name), raw, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect, err := json.MarshalIndent(v38Expectations{App: "hello", CurrentRelease: second.ID, PreviousRelease: first.ID, RetainedPlan: first.PlanID, RecoveryOp: recovery.ID}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(v38FixtureDir, "expect.json"), append(expect, '\n'), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loadV38Fixture(t *testing.T) (string, v38Expectations) {
+	t.Helper()
+	dir := stateDir(t)
+	for _, name := range []string{"control.db", "control.db-wal"} {
+		raw, err := os.ReadFile(filepath.Join(v38FixtureDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range bootstrapLocks {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(v38FixtureDir, "expect.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expect v38Expectations
+	if err := json.Unmarshal(raw, &expect); err != nil {
+		t.Fatal(err)
+	}
+	return dir, expect
+}
+
+// tableRows renders every row of every table, sorted, so two stores compare
+// equal exactly when they hold the same rows.
+func tableRows(t *testing.T, db *sql.DB) map[string][]string {
+	t.Helper()
+	names := []string{}
+	rows, err := db.Query("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		t.Fatal(err)
+	}
+	dump := map[string][]string{}
+	for _, name := range names {
+		dump[name] = tableDump(t, db, name)
+	}
+	return dump
+}
+
+func tableDump(t *testing.T, db *sql.DB, table string) []string {
+	t.Helper()
+	rows, err := db.Query("SELECT * FROM " + table) // #nosec G202 -- table names come from sqlite_schema.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for rows.Next() {
+		values := make([]any, len(columns))
+		pointers := make([]any, len(columns))
+		for i := range values {
+			pointers[i] = &values[i]
+		}
+		if err := rows.Scan(pointers...); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fmt.Sprintf("%q", values))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func dumpFile(t *testing.T, path string) (map[string][]string, int) {
+	t.Helper()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openImmutableControlFile(abs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	return tableRows(t, db), version
+}
+
+func dumpLive(t *testing.T, dir string) map[string][]string {
+	t.Helper()
+	snap, cleanup, err := copyControlSnapshot(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cleanup() }()
+	db, err := openControlDB(snap, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	return tableRows(t, db)
+}
+
+func readFixtureRecords(t *testing.T, dir string, expect v38Expectations) {
+	t.Helper()
+	ctx := t.Context()
+	s, err := OpenReadOnly(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	current, err := s.CurrentRelease(ctx, expect.App)
+	if err != nil || current.ID != expect.CurrentRelease {
+		t.Fatal("current release", current.ID, err)
+	}
+	previous, err := s.PreviousRelease(ctx, expect.App)
+	if err != nil || previous.ID != expect.PreviousRelease {
+		t.Fatal("previous release", previous.ID, err)
+	}
+	if _, _, err := s.LoadPlan(ctx, expect.RetainedPlan); err != nil {
+		t.Fatal("retained plan", err)
+	}
+	op, err := s.GetOperation(ctx, expect.RecoveryOp)
+	if err != nil || op.State != ops.RecoveryRequired {
+		t.Fatal("recovery record", op.State, err)
+	}
+}
+
+func publishStaged(t *testing.T, dir string) {
+	t.Helper()
+	for _, name := range controlSidecars {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(filepath.Join(dir, UpgradeStageName), filepath.Join(dir, controlFilename)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestV38FixtureKeepsCommittedFramesInWAL(t *testing.T) {
+	info, err := os.Stat(filepath.Join(v38FixtureDir, "control.db-wal"))
+	if err != nil || info.Size() == 0 {
+		t.Fatal("fixture WAL is empty", err)
+	}
+	mainOnly, _ := dumpFile(t, filepath.Join(v38FixtureDir, "control.db"))
+	if len(mainOnly["releases"]) != 0 {
+		t.Fatal("fixture releases were checkpointed out of the WAL")
+	}
+	dir, expect := loadV38Fixture(t)
+	readFixtureRecords(t, dir, expect)
+}
+
+func TestStageUpgradeMigratesV38FixtureAndRollsBack(t *testing.T) {
+	dir, expect := loadV38Fixture(t)
+	before := dumpLive(t, dir)
+	useMigrations(t, probeMigration)
+	if err := StageUpgrade(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, controlFilename+"-wal")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("live WAL was not checkpointed into control.db", err)
+	}
+	live, version := dumpFile(t, filepath.Join(dir, controlFilename))
+	if version != 38 || !equalDumps(live, before) {
+		t.Fatal("staging changed the live store", version)
+	}
+	staged, version := dumpFile(t, filepath.Join(dir, UpgradeStageName))
+	if version != 39 || !equalDumps(staged, before) {
+		t.Fatal("migration did not preserve every row", version)
+	}
+	info, err := os.Stat(filepath.Join(dir, UpgradeStageName))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("staged store is not private", info, err)
+	}
+	// The live checkpoint is the rollback source: control.db alone holds every row.
+	checkpointed, err := os.ReadFile(filepath.Join(dir, controlFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishStaged(t, dir)
+	if err := CheckInitialized(t.Context(), dir); err != nil {
+		t.Fatal("migrated store fails the open-time check", err)
+	}
+	readFixtureRecords(t, dir, expect)
+
+	migrations, schemaVersion = migrations[:len(migrations)-1], schemaVersion-1
+	if err := os.WriteFile(filepath.Join(dir, controlFilename), checkpointed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckInitialized(t.Context(), dir); err != nil {
+		t.Fatal("restored v38 store fails the v38 check", err)
+	}
+	readFixtureRecords(t, dir, expect)
+}
+
+func TestStageUpgradeMigrationErrorLeavesLiveStore(t *testing.T) {
+	dir, expect := loadV38Fixture(t)
+	before := dumpLive(t, dir)
+	failed := errors.New("step failed")
+	useMigrations(t, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM events"); err != nil {
+			return err
+		}
+		return failed
+	})
+	if err := StageUpgrade(t.Context(), dir); !errors.Is(err, failed) {
+		t.Fatal("migration error was not returned", err)
+	}
+	for _, name := range []string{UpgradeStageName, UpgradeStageName + "-wal", UpgradeStageName + "-shm"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("failed staging left", name, err)
+		}
+	}
+	live, version := dumpFile(t, filepath.Join(dir, controlFilename))
+	if version != 38 || !equalDumps(live, before) {
+		t.Fatal("failed migration changed the live store")
+	}
+	migrations, schemaVersion = migrations[:len(migrations)-1], schemaVersion-1
+	readFixtureRecords(t, dir, expect)
+}
+
+func TestStageUpgradeReplacesLeftoverStage(t *testing.T) {
+	dir, _ := loadV38Fixture(t)
+	if err := os.WriteFile(filepath.Join(dir, UpgradeStageName), []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := StageUpgrade(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	staged, version := dumpFile(t, filepath.Join(dir, UpgradeStageName))
+	if version != SchemaVersion || len(staged["releases"]) != 2 {
+		t.Fatal("leftover stage was not replaced", version, len(staged["releases"]))
+	}
+}
+
+func TestStageUpgradeRefusesUnknownVersions(t *testing.T) {
+	for _, version := range []int{37, SchemaVersion + 1} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			dir, _ := loadV38Fixture(t)
+			db, err := openControlDB(dir, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			var schemaErr *SchemaError
+			if err := StageUpgrade(t.Context(), dir); !errors.As(err, &schemaErr) || schemaErr.Version != version {
+				t.Fatal("unknown version staged", err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, UpgradeStageName)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("refused staging left a copy", err)
+			}
+		})
+	}
+}
+
+func TestInitializeAppliesMigrations(t *testing.T) {
+	useMigrations(t, probeMigration)
+	dir := stateDir(t)
+	if err := Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckInitialized(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	_, version := dumpFile(t, filepath.Join(dir, controlFilename))
+	if version != 39 {
+		t.Fatal("fresh store skipped the migration", version)
+	}
+}
+
+func equalDumps(a, b map[string][]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for table, rows := range a {
+		if strings.Join(rows, "\n") != strings.Join(b[table], "\n") {
+			return false
+		}
+	}
+	return true
+}

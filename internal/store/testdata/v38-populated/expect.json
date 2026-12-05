@@ -1,0 +1,7 @@
+{
+  "app": "hello",
+  "current_release": "01a245a9ba35b336f5017001b438deb982b3e706ccaa",
+  "previous_release": "01a245a9ba0d268192dfd7c434537c0b1e4114d07944",
+  "retained_plan": "sha256:9d8a416170d933ebb048110bdf29c86ca0cf484cdd8fdc9d53adcfef79759a1e",
+  "recovery_operation": "01a245a9ba57f1929c5e68ecdced3a6da7828374055f"
+}

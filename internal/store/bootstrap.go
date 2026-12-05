@@ -29,7 +29,7 @@ var (
 	bootstrapLocks    = [...]string{"mutation.lock", "launch.lock"}
 	controlSidecars   = [...]string{controlFilename + "-wal", controlFilename + "-shm"}
 	controlStageFiles = [...]string{controlStageFilename, controlStageFilename + "-wal", controlStageFilename + "-shm"}
-	expectedV38Tables = [...]string{
+	expectedTables    = [...]string{
 		"apps",
 		"backup_points",
 		"databases",
@@ -123,7 +123,7 @@ func verifyInitializedCatalog(ctx context.Context, dir string, walExists bool) e
 	if err != nil {
 		return err
 	}
-	err = verifyV38Catalog(ctx, db)
+	err = verifyCatalog(ctx, db)
 	return errors.Join(err, db.Close())
 }
 
@@ -134,7 +134,7 @@ func rejectLegacyWALHeader(dir string) error {
 	}
 	defer func() { _ = root.Close() }()
 	version, ok := headerUserVersion(root)
-	if ok && version != 0 && version != SchemaVersion {
+	if ok && version != 0 && version != uint32(schemaVersion) {
 		return &SchemaError{Version: int(version)}
 	}
 	return nil
@@ -153,7 +153,7 @@ func inspectBootstrap(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	if version == SchemaVersion {
+	if version == schemaVersion {
 		return nil
 	}
 	if version != 0 {
@@ -181,8 +181,8 @@ func snapshotCatalogVersion(ctx context.Context, dir string) (int, error) {
 		return 0, err
 	}
 	version, err := controlCatalogVersion(ctx, db)
-	if err == nil && version == SchemaVersion {
-		err = verifyV38Catalog(ctx, db)
+	if err == nil && version == schemaVersion {
+		err = verifyCatalog(ctx, db)
 	}
 	return version, errors.Join(err, db.Close())
 }
@@ -229,7 +229,7 @@ func ensureBootstrapDatabase(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	if version == SchemaVersion {
+	if version == schemaVersion {
 		return removeNamedFiles(dir, controlStageFiles[:])
 	}
 	if version != 0 {
@@ -361,8 +361,11 @@ func installBaseline(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, schemaV38); err != nil {
 			return err
 		}
-		return tx.Commit()
-	case SchemaVersion:
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return migrate(ctx, db, migrations)
+	case schemaVersion:
 		return nil
 	default:
 		return &SchemaError{Version: version}
@@ -470,7 +473,11 @@ func openControlFile(path string, write bool) (*sql.DB, error) {
 }
 
 func openImmutableControlDB(dir string) (*sql.DB, error) {
-	u := url.URL{Scheme: "file", Path: filepath.Join(dir, controlFilename)}
+	return openImmutableControlFile(filepath.Join(dir, controlFilename))
+}
+
+func openImmutableControlFile(path string) (*sql.DB, error) {
+	u := url.URL{Scheme: "file", Path: path}
 	q := u.Query()
 	q.Set("mode", "ro")
 	q.Set("immutable", "1")
@@ -514,21 +521,25 @@ func classifyLiveSchemaWithoutSidecars(ctx context.Context, dir string) error {
 	if walErr != nil {
 		return walErr
 	}
-	if version, ok := headerUserVersion(root); ok && version == SchemaVersion {
+	if version, ok := headerUserVersion(root); ok && version == uint32(schemaVersion) {
 		return nil
 	}
 	return inspectSnapshotSchema(ctx, dir)
 }
 
-func verifyV38Catalog(ctx context.Context, db *sql.DB) error {
+func verifyCatalog(ctx context.Context, db *sql.DB) error {
+	return verifyCatalogAt(ctx, db, schemaVersion)
+}
+
+func verifyCatalogAt(ctx context.Context, db *sql.DB, want int) error {
 	version, err := controlCatalogVersion(ctx, db)
 	if err != nil {
 		return err
 	}
-	if version != SchemaVersion {
+	if version != want {
 		return &SchemaError{Version: version}
 	}
-	if err := verifyV38Tables(ctx, db); err != nil {
+	if err := verifyTables(ctx, db); err != nil {
 		return err
 	}
 	var generation, revision int64
@@ -539,7 +550,7 @@ func verifyV38Catalog(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
-func verifyV38Tables(ctx context.Context, db *sql.DB) error {
+func verifyTables(ctx context.Context, db *sql.DB) error {
 	rows, err := db.QueryContext(ctx, `SELECT type, name FROM sqlite_schema
 		WHERE type='trigger' OR (type='table' AND substr(name, 1, 7) <> 'sqlite_')
 		ORDER BY type, name`)
@@ -553,7 +564,7 @@ func verifyV38Tables(ctx context.Context, db *sql.DB) error {
 		if err := rows.Scan(&kind, &name); err != nil {
 			return err
 		}
-		if kind != "table" || index >= len(expectedV38Tables) || name != expectedV38Tables[index] {
+		if kind != "table" || index >= len(expectedTables) || name != expectedTables[index] {
 			return ErrInvalid
 		}
 		index++
@@ -561,7 +572,7 @@ func verifyV38Tables(ctx context.Context, db *sql.DB) error {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	if index != len(expectedV38Tables) {
+	if index != len(expectedTables) {
 		return ErrInvalid
 	}
 	return nil
@@ -572,7 +583,7 @@ func inspectImmutableSchema(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	err = verifyV38Catalog(ctx, db)
+	err = verifyCatalog(ctx, db)
 	return errors.Join(err, db.Close())
 }
 
@@ -586,6 +597,6 @@ func inspectSnapshotSchema(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	err = verifyV38Catalog(ctx, db)
+	err = verifyCatalog(ctx, db)
 	return errors.Join(err, db.Close())
 }
