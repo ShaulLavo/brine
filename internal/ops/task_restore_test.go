@@ -27,10 +27,14 @@ func TestFailedRestoreTestKeepsItsDiagnostics(t *testing.T) {
 		t.Fatalf("rebuilt error %v %+v", got, got.Details())
 	}
 	refused := map[string]Operation{
-		`{"error":"policy_refused","details":{"check":"timeout","reason":"deadline"}}`:                failed,
-		`{"error":"restore_test_failed","details":{"check":"timeout","reason":"Late"}}`:               failed,
-		`{"error":"restore_test_failed","details":{"check":"timeout","reason":"deadline"},"extra":1}`: failed,
-		`{"error":"restore_test_failed","details":{"check":"timeout","reason":"deadline"}}`:           {ID: "op1", Kind: SQLitePrepare, App: "notes", SecretRef: "input1", State: Failed},
+		`{"error":"policy_refused","details":{"check":"timeout","reason":"deadline"}}`:                                                                                                    failed,
+		`{"error":"restore_test_failed","details":{"check":"timeout","reason":"Late"}}`:                                                                                                   failed,
+		`{"error":"restore_test_failed","details":{"check":"timeout","reason":"deadline"},"extra":1}`:                                                                                     failed,
+		`{"error":"restore_test_failed","details":{"check":"timeout","Reason":"deadline"}}`:                                                                                               failed,
+		`{"error":"restore_test_failed","details":{"check":"timeout","check":"source","reason":"deadline"}}`:                                                                              failed,
+		`{"error":"restore_test_failed","details":{"check":"invariant","reason":"invariant_failed","invariant":{"kind":"row_count","table":"notes","actual":3}}}`:                         failed,
+		`{"error":"restore_test_failed","details":{"check":"invariant","reason":"invariant_failed","invariant":{"kind":"row_count","table":"notes","expected":4,"actual":3,"Kind":"x"}}}`: failed,
+		`{"error":"restore_test_failed","details":{"check":"timeout","reason":"deadline"}}`:                                                                                               {ID: "op1", Kind: SQLitePrepare, App: "notes", SecretRef: "input1", State: Failed},
 	}
 	for raw, op := range refused {
 		if _, err := DecodeTaskOutcome(op, []byte(raw)); err == nil {

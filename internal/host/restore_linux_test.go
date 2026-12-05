@@ -5,7 +5,10 @@ package host
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -89,13 +92,63 @@ func TestRestoreTestNamesItsMissingSource(t *testing.T) {
 func TestRestoreFailurePastItsDeadlineIsATimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), -time.Second)
 	defer cancel()
-	err := restoreFailure(ctx, &restore.Error{Code: "ltx_restore_failed"})
-	details, ok := result.Classify(err).Details().(*result.RestoreTestDiagnostics)
-	if !ok || *details != (result.RestoreTestDiagnostics{Check: result.RestoreCheckTimeout, Reason: "ltx_restore_failed"}) {
-		t.Fatalf("expired restore: %+v", details)
+	err := timedOutAfter(ctx, sourceFailure("control_store_unavailable", context.DeadlineExceeded))
+	assertRestoreDiagnostics(t, err, result.RestoreTestDiagnostics{Check: result.RestoreCheckTimeout, Reason: "control_store_unavailable"})
+	err = timedOutAfter(context.Background(), restoreFailure(&restore.Error{Code: "ltx_plan_failed"}))
+	assertRestoreDiagnostics(t, err, result.RestoreTestDiagnostics{Check: result.RestoreCheckRestorePoint, Reason: "ltx_plan_failed"})
+	if err := timedOutAfter(ctx, result.New(result.PolicyRefused, nil)); result.Classify(err).Code() != result.PolicyRefused {
+		t.Fatalf("a policy denial became %v", err)
 	}
-	err = restoreFailure(context.Background(), &restore.Error{Code: "ltx_plan_failed"})
-	if details, _ := result.Classify(err).Details().(*result.RestoreTestDiagnostics); details == nil || details.Check != result.RestoreCheckRestorePoint {
-		t.Fatalf("missing restore point: %+v", details)
+}
+
+func TestRestoreSourceFailuresAreHonest(t *testing.T) {
+	two := []store.CredentialScope{{Database: data.SQLiteDatabaseBinding{Name: "main"}}, {Database: data.SQLiteDatabaseBinding{Name: "audit"}}}
+	_, ambiguous := selectRestoreScope(two, "")
+	_, missing := selectRestoreScope(two, "cache")
+	if scope, err := selectRestoreScope(two, "audit"); err != nil || scope.Database.Name != "audit" {
+		t.Fatalf("named database: %+v %v", scope, err)
+	}
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{ambiguous, "database_ambiguous"},
+		{missing, "database_not_found"},
+		{lookupFailure("point_not_found", "point_not_ready", store.ErrNotFound), "point_not_found"},
+		{lookupFailure("point_not_found", "point_not_ready", store.ErrConflict), "point_not_ready"},
+		{lookupFailure("app_not_found", "app_not_found", errors.New("database is locked")), "control_store_unavailable"},
+		{lookupFailure("app_not_found", "app_not_found", &store.IntegrityError{}), "control_record_invalid"},
+		{restoreInputFailure(&store.IntegrityError{}), "task_input_invalid"},
+		{restoreInputFailure(errors.New("disk I/O error")), "control_store_unavailable"},
+	}
+	for _, c := range cases {
+		assertRestoreDiagnostics(t, c.err, result.RestoreTestDiagnostics{Check: result.RestoreCheckSource, Reason: c.want})
+	}
+	for _, err := range []error{store.ErrNotFound, store.ErrConflict} {
+		if got := result.Classify(restoreInputFailure(err)).Code(); got != result.PolicyRefused {
+			t.Fatalf("%v became %s, want a policy denial", err, got)
+		}
+	}
+}
+
+// A restore directory the test cannot make private is a workspace failure,
+// not an unclassified one.
+func TestUnusableRestoreRootIsAWorkspaceFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "restores"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := ensurePrivateChild(dir, "restores")
+	if err == nil {
+		t.Fatal("a file accepted as the restore directory")
+	}
+	assertRestoreDiagnostics(t, workspaceFailure(err), result.RestoreTestDiagnostics{Check: result.RestoreCheckWorkspace, Reason: "restore_root_unavailable"})
+}
+
+func assertRestoreDiagnostics(t *testing.T, err error, want result.RestoreTestDiagnostics) {
+	t.Helper()
+	got, ok := result.Classify(err).Details().(*result.RestoreTestDiagnostics)
+	if !ok || !reflect.DeepEqual(*got, want) {
+		t.Fatalf("diagnostics of %v = %+v, want %+v", err, got, want)
 	}
 }

@@ -30,12 +30,13 @@ type restoreTests struct {
 
 // Restore tests open only the control store read-only. No live source path is
 // passed to the engine or the fixed transaction observer.
-func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, operationID string) (restore.SQLiteReceipt, error) {
+func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, operationID string) (_ restore.SQLiteReceipt, resultErr error) {
 	if !a.Valid() {
 		return restore.SQLiteReceipt{}, result.New(result.InvalidUsage, nil)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
+	defer func() { resultErr = timedOutAfter(ctx, resultErr) }()
 	state, err := openState(ctx, o.stateDir, stateReadOnly)
 	if err != nil {
 		return restore.SQLiteReceipt{}, sourceFailure("control_store_unavailable", err)
@@ -44,7 +45,7 @@ func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, ope
 	if a.Point != "" {
 		selection, err := state.ReadSQLiteRestoreSelection(ctx, a.App, a.Database, a.Point)
 		if err != nil {
-			return restore.SQLiteReceipt{}, sourceFailure("point_not_found", err)
+			return restore.SQLiteReceipt{}, lookupFailure("point_not_found", "point_not_ready", err)
 		}
 		switch source := selection.(type) {
 		case store.SQLitePreparedSource:
@@ -57,18 +58,18 @@ func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, ope
 	}
 	scopes, err := state.ReadCredentialScopes(ctx, a.App)
 	if err != nil {
-		return restore.SQLiteReceipt{}, sourceFailure("app_not_found", err)
+		return restore.SQLiteReceipt{}, lookupFailure("app_not_found", "app_not_found", err)
 	}
-	scope, err := selectCredentialScope(scopes, a.Database)
+	scope, err := selectRestoreScope(scopes, a.Database)
 	if err != nil {
-		return restore.SQLiteReceipt{}, sourceFailure("database_not_found", err)
+		return restore.SQLiteReceipt{}, err
 	}
 	if !scope.Replica.Committed {
 		return restore.SQLiteReceipt{}, sourceFailure("replica_not_committed", nil)
 	}
 	declarations, err := state.ReadWriterSchema(ctx, scope.Database.IncarnationID)
 	if err != nil {
-		return restore.SQLiteReceipt{}, sourceFailure("writer_schema_unavailable", err)
+		return restore.SQLiteReceipt{}, lookupFailure("writer_schema_unavailable", "writer_schema_unavailable", err)
 	}
 	return o.checkOrdinary(ctx, state.Store, scope, declarations, a, operationID, nil)
 }
@@ -95,11 +96,11 @@ func (o restoreTests) checkOrdinary(ctx context.Context, state *store.Store, sco
 		return readRestoreCredentials(files, scope, ref)
 	})}
 	if err := ensurePrivateChild(o.stateDir, "restores"); err != nil {
-		return restore.SQLiteReceipt{}, restoreFailure(ctx, err)
+		return restore.SQLiteReceipt{}, workspaceFailure(err)
 	}
 	receipt, err := checkSQLiteRestore(ctx, &engine, request)
 	if err != nil {
-		return restore.SQLiteReceipt{}, restoreFailure(ctx, err)
+		return restore.SQLiteReceipt{}, restoreFailure(err)
 	}
 	return receipt, nil
 }
@@ -119,11 +120,11 @@ func (o restoreTests) checkPrepared(ctx context.Context, p store.SQLitePreparedS
 	engine := pinnedRestoreEngine(filepath.Join(o.stateDir, "restores"), p.Scope.DatabaseName, p.Definitions, withTestEndpoint(restoreBinding(p.Replica), o.endpoint), credentials, data.ErrInvalid)
 	engine.CLI, engine.AllowHTTPForTests = o.cli, o.allowHTTP
 	if err = ensurePrivateChild(o.stateDir, "restores"); err != nil {
-		return restore.SQLiteReceipt{}, restoreFailure(ctx, err)
+		return restore.SQLiteReceipt{}, workspaceFailure(err)
 	}
 	receipt, err := checkSQLiteRestore(ctx, &engine, request)
 	if err != nil {
-		return restore.SQLiteReceipt{}, restoreFailure(ctx, err)
+		return restore.SQLiteReceipt{}, restoreFailure(err)
 	}
 	return receipt, nil
 }
@@ -235,6 +236,19 @@ func readRestoreCredentials(files backupcredentials.Files, scope store.Credentia
 	return credentials, nil
 }
 
+// selectRestoreScope tells an omitted --database for an app with several
+// databases apart from a database the app does not have.
+func selectRestoreScope(scopes []store.CredentialScope, database string) (store.CredentialScope, error) {
+	if database == "" && len(scopes) > 1 {
+		return store.CredentialScope{}, sourceFailure("database_ambiguous", nil)
+	}
+	scope, err := selectCredentialScope(scopes, database)
+	if err != nil {
+		return store.CredentialScope{}, sourceFailure("database_not_found", err)
+	}
+	return scope, nil
+}
+
 // sourceFailure reports a restore test that found nothing to restore from.
 func sourceFailure(reason string, cause error) error {
 	return result.RestoreTestError(cause, result.RestoreTestDiagnostics{Check: result.RestoreCheckSource, Reason: reason})
@@ -244,12 +258,42 @@ func credentialFailure(cause error) error {
 	return result.RestoreTestError(cause, result.RestoreTestDiagnostics{Check: result.RestoreCheckCredentials, Reason: "credentials_unavailable"})
 }
 
-// restoreFailure names the engine check that failed. A step that failed
-// because the test's own deadline passed is reported as the timeout.
-func restoreFailure(ctx context.Context, err error) error {
-	d := restore.Diagnose(err)
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		d = result.RestoreTestDiagnostics{Check: result.RestoreCheckTimeout, Reason: d.Reason}
+// lookupFailure separates a missing or unready source from a control store
+// that could not answer. Neither is a policy denial: the task's requester and
+// app were already matched before the test ran.
+func lookupFailure(missing, notReady string, err error) error {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return sourceFailure(missing, err)
+	case errors.Is(err, store.ErrConflict):
+		return sourceFailure(notReady, err)
+	case errors.Is(err, store.ErrInvalid) || errors.As(err, new(*store.IntegrityError)):
+		return sourceFailure("control_record_invalid", err)
+	default:
+		return sourceFailure("control_store_unavailable", err)
 	}
-	return result.RestoreTestError(err, d)
+}
+
+func workspaceFailure(cause error) error {
+	return result.RestoreTestError(cause, result.RestoreTestDiagnostics{Check: result.RestoreCheckWorkspace, Reason: "restore_root_unavailable"})
+}
+
+// restoreFailure names the engine check that failed. The engine owns its
+// deadline and reports a late failure as a timeout itself.
+func restoreFailure(err error) error {
+	return result.RestoreTestError(err, restore.Diagnose(err))
+}
+
+// timedOutAfter reports a step that failed once the test's own deadline had
+// passed as a timeout, keeping the step as the reason.
+func timedOutAfter(ctx context.Context, err error) error {
+	var failure *result.Error
+	if err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) || !errors.As(err, &failure) {
+		return err
+	}
+	d, ok := failure.Details().(*result.RestoreTestDiagnostics)
+	if !ok || d.Check == result.RestoreCheckTimeout {
+		return err
+	}
+	return result.RestoreTestError(failure.Unwrap(), result.RestoreTestDiagnostics{Check: result.RestoreCheckTimeout, Reason: d.Reason})
 }

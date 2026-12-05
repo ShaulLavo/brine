@@ -94,10 +94,30 @@ var reasonChecks = map[string]string{
 	"deadline": result.RestoreCheckTimeout,
 }
 
-// Diagnose names the check behind a failed restore test. An error that
-// carries no engine reason is a timeout when its deadline passed and an
-// internal failure otherwise.
+// timedOut marks a failure that happened after the test's deadline passed.
+// The step that failed stays its reason.
+type timedOut struct{ err error }
+
+func (t *timedOut) Error() string { return "restore test deadline: " + t.err.Error() }
+func (t *timedOut) Unwrap() error { return t.err }
+
+// Diagnose names the check behind a failed restore test. A failure after the
+// test's deadline is a timeout that keeps the failed step as its reason. An
+// error that carries no engine reason is a timeout when its deadline passed
+// and an internal failure otherwise.
 func Diagnose(err error) result.RestoreTestDiagnostics {
+	var late *timedOut
+	if errors.As(err, &late) {
+		d := diagnose(late.err)
+		if d.Check == result.RestoreCheckInternal {
+			d.Reason = "deadline"
+		}
+		return result.RestoreTestDiagnostics{Check: result.RestoreCheckTimeout, Reason: d.Reason}
+	}
+	return diagnose(err)
+}
+
+func diagnose(err error) result.RestoreTestDiagnostics {
 	var refusal *Error
 	if errors.As(err, &refusal) {
 		if check, ok := reasonChecks[refusal.Code]; ok {

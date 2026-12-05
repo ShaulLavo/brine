@@ -1065,18 +1065,18 @@ A restore test that does not pass fails with `restore_test_failed` (exit 1). Its
 
 | `check` | Meaning |
 | --- | --- |
-| `source` | Nothing to restore from: no control store, unknown app, database or point, uncommitted replica, or an invalid binding or destination. |
+| `source` | Nothing to restore from: an unreadable control store or record, an unknown app, database or point, an omitted `--database` for an app with several, a point or replica not yet ready, or an invalid binding or destination. |
 | `credentials` | The scoped backup credentials are missing, expired or refused. |
 | `restore_point` | No usable restore point: the remote backups are missing or incomplete, or Litestream or the snapshot download failed. |
-| `workspace` | The private isolated output directory or the restored file could not be prepared or opened. |
+| `workspace` | The private restore directory, the isolated output directory or the restored file could not be prepared or opened. |
 | `integrity` | `PRAGMA integrity_check` failed on the restored copy. |
 | `foreign_keys` | `PRAGMA foreign_key_check` returned rows. |
-| `schema` | The schema could not be observed or does not match the release; `schema` names the expected and found markers when they differ. |
+| `schema` | The schema could not be observed or is not one the test accepts; `schema` lists the `accepted_markers` and the `observed_marker` when the found marker is not accepted. A restore point accepts its recorded marker; the latest backup accepts every marker the release declares compatible. |
 | `invariant` | A declared invariant failed; `invariant` gives its kind, table, column and expected and actual counts. |
-| `timeout` | The test's deadline passed; `reason` names the step that was running. |
+| `timeout` | The test's deadline passed; `reason` names the step that failed. |
 | `internal` | An unclassified failure. |
 
-`reason` is a fixed engine token such as `ltx_plan_failed` or `invariant_failed`. Diagnostics never carry row values, object keys or credentials; only spec-declared identifiers, markers and counts appear. Invalid diagnostics are dropped rather than rendered.
+`reason` is a fixed engine token such as `ltx_plan_failed` or `invariant_failed`. Diagnostics never carry row values, object keys or credentials; only spec-declared identifiers, markers and counts appear. An invalid comparison is dropped and its check and reason kept. Clients decode diagnostics exactly at every level: unknown, duplicate or wrong-case keys and missing required fields are refused. A task that belongs to another requester or a retired app stays `policy_refused` (exit 4).
 
 Live restore separately journals its safety restore point, quiescence, verified isolated copy, original bundle preservation and swap. It creates a new epoch with empty local metadata before replication resumes; the pre-restore epoch remains recorded for recovery. Application rollback never rewinds data.
 ### Schema evidence and fenced backup preparation

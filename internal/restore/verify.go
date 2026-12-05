@@ -69,7 +69,7 @@ func verify(ctx context.Context, path string, observer SQLiteSchemaObserver, r S
 		return SQLiteSchemaObservation{}, nil, refuse("schema_unobservable")
 	}
 	if schema != r.ExpectedSchema && !slices.Contains(r.AcceptedSchemas, schema) {
-		return SQLiteSchemaObservation{}, nil, schemaMismatch(r.ExpectedSchema, schema)
+		return SQLiteSchemaObservation{}, nil, schemaMismatch(r, schema)
 	}
 	for _, check := range r.Invariants {
 		if err := checkInvariant(ctx, tx, check); err != nil {
@@ -138,12 +138,22 @@ func checkInvariant(ctx context.Context, tx *sql.Tx, c Invariant) error {
 	return nil
 }
 
-// schemaMismatch names both markers. A catalog that differs under the same
-// marker has nothing more specific to report than the reason.
-func schemaMismatch(expected, observed SQLiteSchemaObservation) error {
+// schemaMismatch names the accepted markers and the restored one. A catalog
+// that differs under an accepted marker has nothing more specific to report
+// than the reason.
+func schemaMismatch(r SQLiteRequest, observed SQLiteSchemaObservation) error {
+	accepted := make([]string, 0, len(r.AcceptedSchemas)+1)
+	if r.ExpectedSchema != (SQLiteSchemaObservation{}) {
+		accepted = append(accepted, r.ExpectedSchema.Marker)
+	}
+	for _, schema := range r.AcceptedSchemas {
+		if !slices.Contains(accepted, schema.Marker) {
+			accepted = append(accepted, schema.Marker)
+		}
+	}
 	refusal := &Error{Code: "schema_mismatch"}
-	if expected.Marker != observed.Marker {
-		refusal.Schema = &result.SchemaMismatch{Expected: expected.Marker, Observed: observed.Marker}
+	if !slices.Contains(accepted, observed.Marker) {
+		refusal.Schema = &result.SchemaMismatch{Accepted: accepted, Observed: observed.Marker}
 	}
 	return refusal
 }

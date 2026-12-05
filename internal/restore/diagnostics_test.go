@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ShaulLavo/brine/internal/result"
 )
@@ -60,7 +62,13 @@ func TestRestoreTestNamesTheFailedCheck(t *testing.T) {
 		{"foreign keys", fixtureSQL + `CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(parent INTEGER REFERENCES parent(id)); INSERT INTO child VALUES(9);`, nil,
 			result.RestoreTestDiagnostics{Check: result.RestoreCheckForeignKeys, Reason: "foreign_key_check"}},
 		{"schema marker", fixtureSQL, func(_ *testing.T, _ *SQLiteEngine, r *SQLiteRequest) { r.ExpectedSchema.Marker = "fixture-v2" },
-			result.RestoreTestDiagnostics{Check: result.RestoreCheckSchema, Reason: "schema_mismatch", Schema: &result.SchemaMismatch{Expected: "fixture-v2", Observed: "fixture-v1"}}},
+			result.RestoreTestDiagnostics{Check: result.RestoreCheckSchema, Reason: "schema_mismatch", Schema: &result.SchemaMismatch{Accepted: []string{"fixture-v2"}, Observed: "fixture-v1"}}},
+		{"accepted schemas", fixtureSQL, func(_ *testing.T, _ *SQLiteEngine, r *SQLiteRequest) {
+			other := r.ExpectedSchema
+			other.Marker, other.CatalogSHA256 = "fixture-v2", strings.Repeat("b", 64)
+			r.AcceptedSchemas, r.ExpectedSchema = []SQLiteSchemaObservation{other, emptySchema()}, SQLiteSchemaObservation{}
+		},
+			result.RestoreTestDiagnostics{Check: result.RestoreCheckSchema, Reason: "schema_mismatch", Schema: &result.SchemaMismatch{Accepted: []string{"fixture-v2", "brine-empty-v1"}, Observed: "fixture-v1"}}},
 		{"schema catalog", fixtureSQL, func(_ *testing.T, _ *SQLiteEngine, r *SQLiteRequest) {
 			r.ExpectedSchema.CatalogSHA256 = strings.Repeat("b", 64)
 		},
@@ -117,7 +125,7 @@ func serveNoBackups(t *testing.T, e *SQLiteEngine) {
 
 func assertDiagnostics(t *testing.T, got, want result.RestoreTestDiagnostics) {
 	t.Helper()
-	if got.Check != want.Check || got.Reason != want.Reason || !equalPointer(got.Invariant, want.Invariant) || !equalPointer(got.Schema, want.Schema) {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("diagnostics = %+v %+v %+v, want %+v %+v %+v", got, got.Invariant, got.Schema, want, want.Invariant, want.Schema)
 	}
 	if !got.Valid() {
@@ -125,11 +133,22 @@ func assertDiagnostics(t *testing.T, got, want result.RestoreTestDiagnostics) {
 	}
 }
 
-func equalPointer[T comparable](a, b *T) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
+func emptySchema() SQLiteSchemaObservation {
+	return SQLiteSchemaObservation{State: VerifiedEmpty, Marker: "brine-empty-v1", CatalogSHA256: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"}
+}
+
+// A step that fails because the test's own budget ran out is a timeout, and
+// the step stays the reason.
+func TestBudgetExpiryKeepsTheFailedStep(t *testing.T) {
+	e, request, _ := setup(t, fixture(t, fixtureSQL))
+	request.Sentinel = nil
+	request.Budget = 50 * time.Millisecond
+	e.Bindings = BindingReaderFunc(func(ctx context.Context, _, _ string) (Binding, error) {
+		<-ctx.Done()
+		return Binding{}, ctx.Err()
+	})
+	_, err := e.Test(context.Background(), request)
+	assertDiagnostics(t, Diagnose(err), result.RestoreTestDiagnostics{Check: result.RestoreCheckTimeout, Reason: "binding_unavailable"})
 }
 
 func TestCorruptCopyFailsIntegrity(t *testing.T) {
