@@ -14,6 +14,7 @@ var (
 	ErrUnavailable  = errors.New("admission_unavailable")
 	ErrClosed       = errors.New("admission_closed")
 	ErrInconsistent = errors.New("admission_inconsistent")
+	ErrNotHeld      = errors.New("admission_lease_not_held")
 )
 
 type State struct {
