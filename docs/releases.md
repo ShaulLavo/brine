@@ -1,12 +1,14 @@
 # Release binaries
 
-Brine is experimental. The release pipeline is source-only until a reviewed
-GitHub dry run succeeds and the owner approves the platform matrix and first
-public tag. Adding this pipeline does not publish a release or authorize an
-installation. T24 and full release authenticity remain unverified until the dry
-run and first real release have evidence.
+The version bump is the release. `cli.Version` in `internal/cli/root.go` is a plain
+`MAJOR.MINOR.PATCH` value with no `-dev` suffix. When main CI passes on a commit
+whose version has no GitHub release yet, the same `ci.yml` run publishes it as
+`v<version>`.
 
-## Proposed artifact matrix
+Publication is switched off. Brine has no release yet, and the owner has not
+approved the first public tag. See [Turn publication on](#turn-publication-on).
+
+## Artifacts
 
 | Artifact | Use |
 | --- | --- |
@@ -14,95 +16,114 @@ run and first real release have evidence.
 | `brine-linux-arm64` | Linux arm64 client and enrolled host binary |
 | `brine-darwin-amd64` | macOS Intel client only |
 | `brine-darwin-arm64` | macOS Apple Silicon client only |
+| `receipt.json` | Source commit and tree, version, tag, Go version, and each binary's SHA-256 and size |
+| `SHA256SUMS` | Checksums of the four binaries and the receipt |
 
-Cross-compilation is not runtime support evidence. macOS binaries do not provide
-the Linux host runtime. They have no Apple signing or notarization. Confirming
-this as the public supported matrix remains an owner decision.
+macOS binaries do not provide the Linux host runtime. They have no Apple
+signing or notarization. Cross-compilation is not runtime support evidence.
 
-Every build uses the exact Go version in `mise.toml`, `CGO_ENABLED=0`,
-`-trimpath`, stripped debug sections, read-only modules and required VCS stamping. The helper verifies the
-executable format, architecture, source commit, clean VCS flag and commit time in
-each binary. It checks the native Linux binary's reported CLI version. A bounded
-`receipt.json` records source commit and tree, version, candidate tag, Go version,
-and each artifact's SHA-256 and byte size. `SHA256SUMS` covers the four binaries
-and the receipt. No archive timestamps or build-directory paths enter the receipt.
+`scripts/build-release.sh` builds all four with the exact Go version in
+`mise.toml`, `CGO_ENABLED=0`, `-trimpath`, stripped debug sections, read-only
+modules and required VCS stamping, from a clean checkout including ignored
+files. It checks each binary's format, architecture, toolchain, source commit,
+clean VCS flag and commit time. The native Linux binary must report the
+checked-out version and `source` `<version>+<commit>` from `brine version --json`.
 
-## Run a local candidate build
+## Source identity
 
-Use a clean Linux amd64 checkout, including no ignored files. Install the pinned
-Go and Bun versions from `mise.toml`. Set cache and temporary paths outside the
-checkout. On the development PC these belong under `/work`.
+`brine version` prints the version and the source it was built from: the
+version plus the Git revision Go stamped into the binary. Client and host
+binaries match when their `source` is equal. A binary built from a modified
+tree, or without a revision stamp, claims no source. `--json` reports
+`source: null` with the `revision` and `modified` facts. A `go install` of a
+module version records no revision, so it never matches a release host. Install
+release assets instead.
+
+## How a release is published
+
+1. A PR bumps `cli.Version`, for example to `0.1.77`. Feature PRs never change it.
+2. The PR merges and main CI runs on the merge commit.
+3. After every required job passes, the `release` job runs `release.ts decide`.
+   If the version already has a release, it stops. If a `v<version>` tag exists
+   at another commit, or the release or tag lookup fails, it refuses.
+4. Otherwise it builds once with `scripts/build-release.sh`, attests the six
+   files with GitHub build provenance, and runs `release.ts publish`. That
+   verifies the files against the clean checkout, rechecks the tag and release,
+   and runs `gh release create v<version> --target <commit>` once. It never
+   uploads over, edits or deletes a release, and never retries.
+
+If a later commit merges before the bump commit's CI finishes, whichever run
+passes first publishes that version, from its own commit. Release jobs share
+one concurrency group, so they never run at once. Only the `release` job gets
+`contents`, `id-token` and `attestations` write permissions. If creation times
+out or uploads only some assets, inspect that release before doing anything
+else. Do not delete or overwrite it to make a rerun pass.
+
+### Release gate
+
+Each release is a single CI build with checksums and a GitHub attestation. The
+earlier gate also rebuilt on a second fresh runner and compared bytes. That
+check is dropped on purpose, because Brine has no users yet and the attestation
+binds each file to this workflow and commit. Reproducibility is still checked,
+locally, whenever a PR changes the build script (below).
+
+### Turn publication on
+
+Publication is the `publishReleases` constant in `scripts/release.ts`. It ships
+`false`. While off, the `release` job only reports that publication is switched
+off and builds nothing. Turn it on in the same reviewed PR that bumps
+`cli.Version` to the approved first tag, `0.1.77`, by setting
+`publishReleases = true` and updating the helper test that asserts it is off.
+That PR's merge commit is the first release.
+
+## Check reproducibility locally
+
+Run this when a PR changes `scripts/build-release.ts`, `scripts/build-release.sh`,
+the Go pin or build flags. Use a clean Linux amd64 checkout with no ignored
+files, the pinned Go and Bun from `mise.toml`, and caches outside the checkout.
+On the development PC those belong under `/work`.
 
 ```sh
 export GOTOOLCHAIN=local
 export GOCACHE=/work/cache/go-build
 export GOMODCACHE=/work/cache/go/pkg/mod
 export TMPDIR=/work/tmp
-export BRINE_RELEASE_TAG=v0.1.76-dev
 bash scripts/build-release.sh /work/tmp/brine-release-first
-bash scripts/build-release.sh /work/tmp/brine-release-second
+GOCACHE=$(mktemp -d /work/tmp/brine-gocache-XXXXXX) bash scripts/build-release.sh /work/tmp/brine-release-second
 bun scripts/release.ts compare /work/tmp/brine-release-first /work/tmp/brine-release-second
 ```
 
-Both output directories must be absent and their parent must exist. Use a
-candidate tag equal to `v` followed by the checked-out `cli.Version`. Local
-builds do not create or require a Git tag. Compilation errors, source movement and
-interruption remove the helper's partial output. The helper does not delete an
-existing directory. Remove successful build directories when their consumer is
-done. Shared Go caches may remain.
+Both output directories must not exist yet, and their parent must exist. A
+build error, source change or interruption removes the partial output. The
+helper never deletes an existing directory. Remove the build directories and
+the second cache when you are done.
 
-## Run the reviewed workflow
+## Install and verify a release
 
-After the source PR merges with review and green CI, dispatch `release.yml` on
-`main` with a candidate `tag` matching `cli.Version`. This is build-only. A manual
-dispatch cannot enter publication, request an OIDC token or publish attestations.
-The workflow requires the exact source commit on `main` and its latest main-push
-CI run to have completed successfully. A pending, failed or unknown CI observation
-refuses the run.
-
-`build` and `rebuild` use separate fresh GitHub runners, no restored Go build
-cache, the same pinned toolchain and the same commit. `compare` checks every
-file and receipt against the source, then requires identical `SHA256SUMS`.
-Artifacts are retained for three days. A local comparison does not prove that
-these independent GitHub builds agree.
-
-Only an owner-approved stable version tag push can enter `publish`. The tag must
-identify the workflow's exact source commit on green `main`, and `cli.Version`
-must equal the tag without `v`. A feature PR must not bump the version. All
-external actions are pinned by commit. Only publication receives contents,
-attestation and OIDC write permissions. Before attesting and again before
-release creation, it rechecks source, tag, CI, artifact bytes and release absence.
-An existing release or an unknown absence check refuses publication. Release
-creation is attempted once without asset overwrite, release edits or retries.
-If creation times out or partially uploads assets, inspect that release before
-any further action. Do not delete or overwrite it to make a rerun pass.
-
-## Verify a downloaded release
-
-Download the desired binary, `receipt.json` and `SHA256SUMS` from the same release.
-Verify the attestations before trusting the checksums. For example, for Linux
-amd64:
+Download a binary with its receipt and checksums, and verify the attestations
+before trusting the checksums. For Linux amd64:
 
 ```sh
+gh release download v0.1.77 --repo ShaulLavo/brine --pattern brine-linux-amd64 --pattern receipt.json --pattern SHA256SUMS
 gh attestation verify brine-linux-amd64 --repo ShaulLavo/brine
 gh attestation verify receipt.json --repo ShaulLavo/brine
 gh attestation verify SHA256SUMS --repo ShaulLavo/brine
 sha256sum --ignore-missing -c SHA256SUMS
+chmod +x brine-linux-amd64 && ./brine-linux-amd64 version
 ```
 
-Check that the verified provenance names `.github/workflows/release.yml`, the
-intended version tag and its exact source commit. Check that `receipt.json`
-records that same commit, version and binary hash. To check the complete release,
-download all four binaries and run `sha256sum -c SHA256SUMS`. Attestations use
-GitHub OIDC, not a held signing key. A matching checksum alone is not proof of
-who built the file. Verification does not install or execute a binary.
+Check that the verified provenance names `.github/workflows/ci.yml`, a push to
+`main`, and the commit the tag points to. Check that `receipt.json` records that
+same commit, the version and the binary hash, and that `brine version` prints
+`source <version>+<commit>`. Attestations use GitHub OIDC, not a held signing
+key. A matching checksum alone does not prove who built the file.
 
 ## Upgrade and downgrade limits
 
 A verified artifact is not permission to replace an enrolled host binary or
-restart a service. Source releases do not install schema changes. Current
-protected enrollment records bind installed artifact hashes, so copying a new
-binary over an installation is not a supported update procedure.
+restart a service. Releases do not install schema changes. Current protected
+enrollment records bind installed artifact hashes, so copying a new binary over
+an installation is not a supported update procedure.
 
 Brine opens only the control-store schema supported by its binary. Readiness
 and reconcile previews report other schemas as `schema_unsupported`. Use the

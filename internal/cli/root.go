@@ -4,6 +4,7 @@ package cli
 import (
 	"context"
 	"io"
+	"runtime/debug"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ShaulLavo/brine/internal/dispatch"
@@ -16,7 +17,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const Version = "0.1.76-dev"
+const Version = "0.1.76"
 
 // Dependencies supplies the process resources and services used by commands.
 // Callers provide every field. Execute owns presentation; callers own exit status.
@@ -26,6 +27,7 @@ type Dependencies struct {
 	Stdout                 io.Writer
 	Stderr                 io.Writer
 	Version                string
+	BuildSettings          []debug.BuildSetting // Optional; nil claims no source revision.
 	LookPath               func(string) (string, error)
 	TransportLookPath      func(string) (string, error) // Optional; nil uses localexec.LookPath.
 	RunTUI                 func(context.Context, tea.Model, io.Reader, io.Writer) (tea.Model, error)
@@ -102,7 +104,7 @@ func NewRootCommand(deps Dependencies) *cobra.Command {
 	root.AddCommand(newEnrollCmd(deps, &noInput, &modes))
 	root.AddCommand(newPermissionsCmd(deps, &modes))
 	root.AddCommand(newDoctorCmd(deps, &modes))
-	root.AddCommand(newVersionCmd(&jsonOutput, deps.Version))
+	root.AddCommand(newVersionCmd(&jsonOutput, deps.Version, deps))
 	root.AddCommand(newApplyCmd(&jsonOutput, deps), newOperationStatusCmd(&jsonOutput, &modes, deps), newRollbackCmd(deps, &modes))
 	root.AddCommand(newValidateCmd(&jsonOutput))
 	root.AddCommand(newPlanCmd(&jsonOutput, deps.Version, deps), newDeployCmd(deps, &modes, &noInput))

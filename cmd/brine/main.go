@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 
 	tea "charm.land/bubbletea/v2"
@@ -34,6 +35,7 @@ func main() {
 		Stdout:                os.Stdout,
 		Stderr:                os.Stderr,
 		Version:               cli.Version,
+		BuildSettings:         buildSettings(),
 		LookPath:              exec.LookPath,
 		// A nil input lets the runner use terminal stdin or the controlling terminal.
 		RunTUI: func(ctx context.Context, model tea.Model, _ io.Reader, stdout io.Writer) (tea.Model, error) {
@@ -116,4 +118,12 @@ func hostRuntimeOpener(args []string, authenticated string) func(context.Context
 		}
 		return cli.RuntimeServices{ArchiveMaintenance: runtime.ArchiveMaintenance, ArchiveCredentials: runtime.ArchiveCredentials, Runner: runtime.Runner, Reconciler: runtime.Reconciler, Close: runtime.Close}, nil
 	}
+}
+
+func buildSettings() []debug.BuildSetting {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return nil
+	}
+	return info.Settings
 }

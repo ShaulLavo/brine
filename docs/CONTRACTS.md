@@ -328,8 +328,10 @@ Error `code` is a stable string from the table below. `message` is a fixed safe 
 Example version response:
 
 ~~~json
-{"schema_version":1,"command":"brine version","ok":true,"data":{"version":"0.1.1-dev"},"error":null}
+{"schema_version":1,"command":"brine version","ok":true,"data":{"version":"0.1.77","source":"0.1.77+0123456789abcdef0123456789abcdef01234567","revision":"0123456789abcdef0123456789abcdef01234567","modified":false},"error":null}
 ~~~
+
+`version` is `cli.Version`. `source` is the version, `+` and the Git revision Go stamped at build time, and is the identity client and host compare. It is `null` when the build has no revision (`revision: null` or `""`) or came from a modified tree (`modified: true`); such a build claims no source.
 
 Example usage failure:
 

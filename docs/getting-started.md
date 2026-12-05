@@ -13,10 +13,11 @@ go build -o brine ./cmd/brine
 ./brine version
 ```
 
-You see the development version:
+You see the version and the source it was built from, the version plus the Git commit. A build with uncommitted changes claims no source:
 
 ```text
-brine 0.1.72-dev
+brine 0.1.76
+source unknown (built from a modified tree)
 ```
 
 ## Read the app definition

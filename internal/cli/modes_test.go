@@ -101,7 +101,7 @@ func TestJSONLInvocationBoundaries(t *testing.T) {
 				if strings.Count(out.String(), "\n") != 1 {
 					t.Fatalf("not one line: %q", out.String())
 				}
-			} else if tt.exit == 0 && out.String() != "brine 0.1.0-dev\n" {
+			} else if tt.exit == 0 && out.String() != unstampedVersionHuman {
 				t.Fatalf("stdout = %q", out.String())
 			}
 			if strings.Contains(out.String()+diagnostics.String(), "synthetic-secret") {
@@ -203,7 +203,7 @@ func TestHumanTerminalOutputPolicy(t *testing.T) {
 			if got := strings.Contains(out.String(), "\x1b"); got != tt.styled {
 				t.Fatalf("stdout = %q, styled = %t", out.String(), tt.styled)
 			}
-			if !tt.styled && out.String() != "brine styled\n" {
+			if !tt.styled && out.String() != "brine styled\nsource unknown (no VCS revision recorded)\n" {
 				t.Fatalf("stdout = %q", out.String())
 			}
 		})

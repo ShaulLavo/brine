@@ -1,9 +1,10 @@
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { digest, goPin, source, targets } from "../../../scripts/build-release.ts";
 
 const roots: string[] = [];
+export const switchedOff = "export const publishReleases = false;";
 export function cleanupFixtures() {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 }
@@ -15,13 +16,16 @@ export function git(cwd: string, ...args: string[]) {
   return result.stdout.toString().trim();
 }
 
-export function releaseFixture() {
+export function releaseFixture(options: { publish?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), "brine-release-runtime-"));
   roots.push(root);
   const checkout = join(root, "source");
   mkdirSync(join(checkout, "scripts"), { recursive: true });
   mkdirSync(join(checkout, "internal/cli"), { recursive: true });
-  for (const name of ["build-release.ts", "release.ts"]) cpSync(join(repo, "scripts", name), join(checkout, "scripts", name));
+  cpSync(join(repo, "scripts/build-release.ts"), join(checkout, "scripts/build-release.ts"));
+  const release = readFileSync(join(repo, "scripts/release.ts"), "utf8");
+  if (!release.includes(switchedOff)) throw new Error("release switch moved");
+  writeFileSync(join(checkout, "scripts/release.ts"), options.publish === false ? release : release.replace(switchedOff, "export const publishReleases = true;"));
   cpSync(join(repo, "tools/ci/release/api.fixture.ts"), join(checkout, "scripts/api-fixture.ts"));
   writeFileSync(join(checkout, "internal/cli/root.go"), 'const Version = "0.1.74"\n');
   writeFileSync(join(checkout, "mise.toml"), '[tools]\ngo = "1.27.4"\n');
@@ -29,7 +33,7 @@ export function releaseFixture() {
   git(checkout, "add", ".");
   git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture");
   mkdirSync(join(root, "bin"));
-  writeFileSync(join(root, "bin/gh"), `#!/usr/bin/env bun\nimport { appendFileSync } from "node:fs";\nappendFileSync(process.env.FIXTURE_CALLS, "publish\\n");\nprocess.exit(process.env.FIXTURE_PUBLISH_FAIL ? 1 : 0);\n`, { mode: 0o755 });
+  writeFileSync(join(root, "bin/gh"), `#!/usr/bin/env bun\nimport { appendFileSync } from "node:fs";\nappendFileSync(process.env.FIXTURE_CALLS, "publish\\n");\nappendFileSync(process.env.FIXTURE_CALLS + ".args", JSON.stringify(process.argv.slice(2)) + "\\n");\nprocess.exit(process.env.FIXTURE_PUBLISH_FAIL ? 1 : 0);\n`, { mode: 0o755 });
   return { root, checkout, tag: "v0.1.74", ...source(checkout) };
 }
 
@@ -53,8 +57,8 @@ export async function artifacts(fixture: ReturnType<typeof releaseFixture>, name
 export function releaseCommand(fixture: ReturnType<typeof releaseFixture>, mode: string, paths: string[], apiMode = "clean", extra: Record<string, string> = {}) {
   return Bun.spawnSync([process.execPath, "--preload", "./scripts/api-fixture.ts", "scripts/release.ts", mode].concat(paths), {
     cwd: fixture.checkout, timeout: 10_000,
-    env: { ...process.env, PATH: `${join(fixture.root, "bin")}:${process.env.PATH}`, GH_TOKEN: "fixture", BRINE_RELEASE_TAG: fixture.tag,
-      GITHUB_REPOSITORY: "ShaulLavo/brine", GITHUB_SHA: fixture.head, GITHUB_EVENT_NAME: "push", GITHUB_REF: `refs/tags/${fixture.tag}`,
+    env: { ...process.env, PATH: `${join(fixture.root, "bin")}:${process.env.PATH}`, GH_TOKEN: "fixture",
+      GITHUB_REPOSITORY: "ShaulLavo/brine", GITHUB_SHA: fixture.head, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main",
       FIXTURE_CALLS: join(fixture.root, "calls"), FIXTURE_API_MODE: apiMode, ...extra },
   });
 }

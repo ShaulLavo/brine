@@ -33,10 +33,11 @@ export function source(cwd = root) {
   return { head, tree, dirty };
 }
 
-export function versionTag(tag: string, cwd = root) {
+// The checked-out cli.Version is the release: tag v<version>, never a suffixed prerelease.
+export function releaseVersion(cwd = root) {
   const version = readFileSync(join(cwd, "internal/cli/root.go"), "utf8").match(/^const Version = "([^"]+)"$/m)?.[1];
-  if (!version || !/^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(tag) || tag !== `v${version}`) throw new Error("version/tag mismatch");
-  return version;
+  if (!version || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) throw new Error("cli.Version must be a plain MAJOR.MINOR.PATCH release version");
+  return { version, tag: `v${version}` };
 }
 
 export function goPin(cwd = root) {
@@ -95,10 +96,10 @@ function outputPath(path: string) {
   return output;
 }
 
-export async function build(outputArgument: string, tag: string) {
+export async function build(outputArgument: string) {
   const snapshot = source();
   if (snapshot.dirty) throw new Error("build requires a clean checkout, including ignored files");
-  const version = versionTag(tag);
+  const { version, tag } = releaseVersion();
   const pin = goPin();
   const env = buildEnvironment();
   if (command(["go", "version"], root, env) !== `go version ${pin} linux/amd64`) throw new Error(`requires pinned ${pin} on Linux amd64`);
@@ -133,8 +134,7 @@ async function buildArtifacts(options: { output: string; tag: string; version: s
     checkMetadata(path, target, snapshot, pin, env);
     artifacts.push({ name, os: target.os, architecture: target.arch, ...await digest(path) });
   }
-  const observed: unknown = JSON.parse(command([join(output, "brine-linux-amd64"), "version", "--json"]));
-  if (!observed || typeof observed !== "object" || !("ok" in observed) || observed.ok !== true || !("data" in observed) || !observed.data || typeof observed.data !== "object" || !("version" in observed.data) || observed.data.version !== version) throw new Error("binary version/tag mismatch");
+  checkReportedSource(command([join(output, "brine-linux-amd64"), "version", "--json"]), version, snapshot.head);
   const receipt = JSON.stringify({ schema_version: 1, source_head: snapshot.head, source_tree: snapshot.tree, version, tag, go_version: pin, vcs_modified: false, artifacts }, null, 2) + "\n";
   if (Buffer.byteLength(receipt) > maxReceipt) throw new Error("receipt exceeds 16 KiB");
   writeFileSync(join(output, "receipt.json"), receipt, { flag: "wx" });
@@ -142,11 +142,19 @@ async function buildArtifacts(options: { output: string; tag: string; version: s
   writeFileSync(join(output, "SHA256SUMS"), artifacts.concat([{ name: "receipt.json", os: "", architecture: "", ...receiptHash }]).map(item => `${item.sha256}  ${item.name}\n`).join(""), { flag: "wx" });
 }
 
-export async function verifyDirectory(directory: string, tag: string) {
-  return withCleanSource(snapshot => verifyArtifacts(directory, tag, snapshot));
+// The binary must claim exactly this version and clean revision, the identity hosts compare.
+export function checkReportedSource(output: string, version: string, head: string) {
+  const observed: unknown = JSON.parse(output);
+  const data = observed && typeof observed === "object" && "ok" in observed && observed.ok === true && "data" in observed ? observed.data : null;
+  const expected = { version, source: `${version}+${head}`, revision: head, modified: false };
+  if (JSON.stringify(data) !== JSON.stringify(expected)) throw new Error("binary does not report the release version and clean source revision");
 }
 
-async function verifyArtifacts(directory: string, tag: string, snapshot: ReturnType<typeof source>) {
+export async function verifyDirectory(directory: string) {
+  return withCleanSource(snapshot => verifyArtifacts(directory, snapshot));
+}
+
+async function verifyArtifacts(directory: string, snapshot: ReturnType<typeof source>) {
   const files = readdirSync(directory).sort();
   if (JSON.stringify(files) !== JSON.stringify(releaseFiles.toSorted())) throw new Error("unexpected release files");
   for (const name of releaseFiles) {
@@ -164,25 +172,26 @@ async function verifyArtifacts(directory: string, tag: string, snapshot: ReturnT
     checkHeader(path, target);
     artifacts.push({ name, os: target.os, architecture: target.arch, ...await digest(path) });
   }
-  const expected = { schema_version: 1, source_head: snapshot.head, source_tree: snapshot.tree, version: versionTag(tag), tag, go_version: goPin(), vcs_modified: false, artifacts };
+  const { version, tag } = releaseVersion();
+  const expected = { schema_version: 1, source_head: snapshot.head, source_tree: snapshot.tree, version, tag, go_version: goPin(), vcs_modified: false, artifacts };
   if (JSON.stringify(receipt) !== JSON.stringify(expected)) throw new Error("receipt does not match source or artifact bytes");
   const sums = artifacts.map(item => `${item.sha256}  ${item.name}\n`).join("") + `${(await digest(receiptFile)).sha256}  receipt.json\n`;
   if (readFileSync(join(directory, "SHA256SUMS"), "utf8") !== sums) throw new Error("SHA256SUMS does not match release files");
   return sums;
 }
 
-export async function compare(first: string, second: string, tag: string) {
+// Local reproducibility check for build script changes: two builds of one commit must match.
+export async function compare(first: string, second: string) {
   return withCleanSource(async snapshot => {
-    if (await verifyArtifacts(first, tag, snapshot) !== await verifyArtifacts(second, tag, snapshot)) throw new Error("independent rebuild differs");
+    if (await verifyArtifacts(first, snapshot) !== await verifyArtifacts(second, snapshot)) throw new Error("independent rebuild differs");
   });
 }
 
 if (import.meta.main) {
   try {
-    if (process.argv.length !== 3 || !process.env.BRINE_RELEASE_TAG) throw new Error("usage: BRINE_RELEASE_TAG=vVERSION build-release.sh OUTPUT_DIRECTORY");
     const output = process.argv[2];
-    if (!output) throw new Error("missing output directory");
-    await build(output, process.env.BRINE_RELEASE_TAG);
+    if (process.argv.length !== 3 || !output) throw new Error("usage: build-release.sh OUTPUT_DIRECTORY");
+    await build(output);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

@@ -175,7 +175,7 @@ func TestExplicitFalseAndFlagTerminator(t *testing.T) {
 			if result.ExitCode(err) != 2 || out.Len() != 0 {
 				t.Fatalf("terminator streams: %q, %v", out.String(), err)
 			}
-		} else if err != nil || out.String() != "brine 0.1.0-dev\n" {
+		} else if err != nil || out.String() != unstampedVersionHuman {
 			t.Fatalf("false mode: %q, %v", out.String(), err)
 		}
 	}

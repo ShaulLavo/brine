@@ -32,7 +32,7 @@ function dirtyRefusal(fixture: ReturnType<typeof releaseFixture>, command: { mod
   expect(result.stderr.toString()).toContain("clean checkout");
 }
 
-for (const mode of ["dirty-ci", "head-ci", "error-dirty-ci", "dirty-absence", "head-absence"]) {
+for (const mode of ["dirty-release", "head-release", "error-dirty-release", "dirty-tag", "head-tag"]) {
   test(`publication keeps source binding through ${mode}`, async () => {
     const fixture = releaseFixture();
     const directory = await artifacts(fixture);
@@ -62,12 +62,49 @@ test("clean source publishes exactly once and an unknown create is never retried
   const result = releaseCommand(fixture, "publish", [directory]);
   expect(result.exitCode).toBe(0);
   expect(calls(fixture.root).filter(call => call === "publish")).toHaveLength(1);
+  const args: string[] = JSON.parse(readFileSync(join(fixture.root, "calls.args"), "utf8").trim());
+  expect(args.slice(0, 3)).toEqual(["release", "create", fixture.tag]);
+  expect(args[args.indexOf("--target") + 1]).toBe(fixture.head);
+  expect(args).not.toContain("--clobber");
   const failed = releaseCommand(fixture, "publish", [directory], "clean", { FIXTURE_PUBLISH_FAIL: "1" });
   expect(failed.exitCode).toBe(1);
   expect(calls(fixture.root).filter(call => call === "publish")).toHaveLength(2);
 });
 
-for (const mode of ["existing", "unknown", "pending", "failed", "wrong-tag", "malformed", "stream-error"]) {
+test("a tag already at this commit without a release still publishes", async () => {
+  const fixture = releaseFixture();
+  const directory = await artifacts(fixture);
+  expect(releaseCommand(fixture, "publish", [directory], "tag-here").exitCode).toBe(0);
+  expect(calls(fixture.root)).toContain("publish");
+});
+
+test("switched-off publication refuses before any network read or publisher", async () => {
+  const fixture = releaseFixture({ publish: false });
+  const directory = await artifacts(fixture);
+  const result = releaseCommand(fixture, "publish", [directory]);
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("switched off");
+  expect(calls(fixture.root)).toEqual([]);
+  const output = join(fixture.root, "github-output");
+  const decided = releaseCommand(fixture, "decide", [], "clean", { GITHUB_OUTPUT: output });
+  expect(decided.exitCode).toBe(0);
+  expect(decided.stdout.toString()).toContain("switched off");
+  expect(readFileSync(output, "utf8")).toBe("publish=false\n");
+  expect(calls(fixture.root)).toEqual([]);
+});
+
+test("decide reports publish for an unreleased version and skips a released one", () => {
+  const fixture = releaseFixture();
+  for (const [mode, want] of [["clean", "publish=true\n"], ["existing", "publish=false\n"]]) {
+    const output = join(fixture.root, `output-${mode}`);
+    const result = releaseCommand(fixture, "decide", [], mode, { GITHUB_OUTPUT: output });
+    expect(result.exitCode).toBe(0);
+    expect(readFileSync(output, "utf8")).toBe(want);
+  }
+  expect(releaseCommand(fixture, "decide", [], "tag-elsewhere").exitCode).toBe(1);
+});
+
+for (const mode of ["existing", "unknown", "tag-elsewhere", "tag-annotated", "malformed", "stream-error"]) {
   test(`publication refuses ${mode} without publisher or response-body disclosure`, async () => {
     const fixture = releaseFixture();
     const directory = await artifacts(fixture);
