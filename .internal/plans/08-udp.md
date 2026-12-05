@@ -175,7 +175,7 @@ unrelated listeners intact. Do not add compatibility paths for old binaries.
 ## Checks and exit gate
 
 Deliver one reviewable PR per task, with its necessary contract changes.
-For implementation, run `go test ./...`, `go vet ./...`,
+For implementation, run `go test -p 1 -timeout 30m ./...`, `go vet ./...`,
 `go build ./cmd/brine`, `git diff --check` and the repository CI script.
 Add race checks for reservation and recovery changes. Follow the workstation's
 shared heavy-job queue when running Go checks and keep scratch/cache on `/work`.
