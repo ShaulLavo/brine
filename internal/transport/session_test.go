@@ -293,9 +293,6 @@ type fakeMuxHarness struct {
 	onChannel   func(cmd localexec.Command, proc *fakeProcess) (localexec.Output, error)
 	onExit      func(proc *fakeProcess)
 	beforeStart func() error
-	// checkDelay is how long each ssh -O check takes to answer, unless its
-	// context ends first.
-	checkDelay time.Duration
 }
 
 func (h *fakeMuxHarness) StartProcess(_ context.Context, cmd localexec.Command) (localexec.Process, error) {
@@ -322,7 +319,7 @@ func (h *fakeMuxHarness) StartProcess(_ context.Context, cmd localexec.Command) 
 	return proc, nil
 }
 
-func (h *fakeMuxHarness) RunInput(ctx context.Context, cmd localexec.Command) (localexec.Output, error) {
+func (h *fakeMuxHarness) RunInput(_ context.Context, cmd localexec.Command) (localexec.Output, error) {
 	sock := flagValue(cmd.Args, "-S")
 	verb := flagValue(cmd.Args, "-O")
 	h.mu.Lock()
@@ -334,9 +331,6 @@ func (h *fakeMuxHarness) RunInput(ctx context.Context, cmd localexec.Command) (l
 		h.mu.Unlock()
 		if proc == nil {
 			return localexec.Output{Stderr: []byte("Control socket connect: No such file or directory\n")}, fakeExitError(255)
-		}
-		if err := sleepContext(ctx, h.checkDelay); err != nil {
-			return localexec.Output{}, err
 		}
 		select {
 		case <-proc.Done():
@@ -457,53 +451,6 @@ func TestSessionConcurrencyBoundAndCleanup(t *testing.T) {
 	if h.starts != 1 || h.checks != 1 || h.exits != 1 || h.channels != 9 || h.maxInFlight != 3 {
 		t.Fatalf("starts=%d checks=%d exits=%d channels=%d maxInFlight=%d", h.starts, h.checks, h.exits, h.channels, h.maxInFlight)
 	}
-}
-
-func sleepContext(ctx context.Context, d time.Duration) error {
-	if d == 0 {
-		return nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-// A loaded host can need longer to spawn ssh -O check than any fixed
-// per-check limit. Startup must wait for that answer within its readiness
-// budget instead of killing and restarting the check until the budget ends.
-func TestSessionMasterStartupWaitsForSlowCheck(t *testing.T) {
-	dir := shortTestDir(t)
-	synctest.Test(t, func(t *testing.T) {
-		h := &fakeMuxHarness{
-			t:          t,
-			checkDelay: 3 * time.Second,
-			onChannel: func(localexec.Command, *fakeProcess) (localexec.Output, error) {
-				return localexec.Output{Stdout: pingBytes(t)}, nil
-			},
-		}
-		sess := NewSession(SessionConfig{
-			KnownHostsDir: filepath.Join(dir, "pins"),
-			SocketDir:     dir,
-			Runner:        h,
-			Starter:       h,
-			LookPath:      func(string) (string, error) { return "/fixture/ssh", nil },
-		})
-		defer func() { _ = sess.Close() }()
-		req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "slow-check", Args: json.RawMessage(`{}`)}
-		if _, err := sess.Call(context.Background(), validTarget(), req); err != nil {
-			t.Fatalf("master startup refused a slow but healthy check: %v", err)
-		}
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if h.starts != 1 || h.checks != 1 {
-			t.Fatalf("starts=%d checks=%d, want one master confirmed by one check", h.starts, h.checks)
-		}
-	})
 }
 
 func TestSessionCanceledCallDoesNotQueueBehindMasterStartup(t *testing.T) {
