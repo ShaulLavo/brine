@@ -544,6 +544,22 @@ Flags:
       --target string       Pinned target name
 ```
 
+### `brine registry-login`
+
+```text
+Store a registry login on the host through operator admin SSH. The host's image resolver and Podman pulls use it for REGISTRY, an exact host[:port] such as ghcr.io. The password or token is read from stdin, never from flags, and is never printed. Run it again to rotate the login. Store a read-only scoped token, not an account password: a GHCR fine-grained token with read:packages, or a Docker Hub read-only access token.
+
+Usage:
+  brine registry-login REGISTRY --username USER --target NAME --admin DEST [flags]
+
+Flags:
+      --admin string        Operator admin SSH destination; never the restricted deploy credential
+      --config-dir string   Private client target directory
+  -h, --help                help for registry-login
+      --target string       Pinned enrolled target
+      --username string     Registry username (not secret)
+```
+
 ### `brine remove`
 
 ```text

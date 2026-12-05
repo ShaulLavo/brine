@@ -73,24 +73,67 @@ func (c client) command(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// json runs a machine-mode command against the target and returns its data.
-func (c client) json(t *testing.T, timeout time.Duration, args ...string) map[string]any {
-	t.Helper()
+// envelope is Brine's machine response.
+type envelope struct {
+	OK    bool           `json:"ok"`
+	Data  map[string]any `json:"data"`
+	Error *struct {
+		Code string `json:"code"`
+	} `json:"error"`
+}
+
+// run runs a machine-mode command against the target with stdin, if any.
+func (c client) run(timeout time.Duration, stdin []byte, args ...string) (envelope, []byte, []byte, error) {
 	args = append(args, "--target", c.target, "--json", "--no-input")
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := c.command(ctx, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	err := cmd.Run()
-	var envelope struct {
-		OK   bool           `json:"ok"`
-		Data map[string]any `json:"data"`
+	var result envelope
+	if decodeErr := json.Unmarshal(stdout.Bytes(), &result); err == nil {
+		err = decodeErr
 	}
-	if err != nil || json.Unmarshal(stdout.Bytes(), &envelope) != nil || !envelope.OK {
-		t.Fatalf("brine %s: %v\nstdout: %s\nstderr: %s\n%s", strings.Join(args, " "), err, stdout.Bytes(), stderr.Bytes(), c.diagnose(t, stderr.String()))
+	return result, stdout.Bytes(), stderr.Bytes(), err
+}
+
+// json runs a machine-mode command against the target and returns its data.
+func (c client) json(t *testing.T, timeout time.Duration, args ...string) map[string]any {
+	t.Helper()
+	return c.jsonInput(t, timeout, nil, args...)
+}
+
+// jsonInput is json with stdin. Callers that send a secret check the output
+// for it before logging anything.
+func (c client) jsonInput(t *testing.T, timeout time.Duration, stdin []byte, args ...string) map[string]any {
+	t.Helper()
+	result, stdout, stderr, err := c.run(timeout, stdin, args...)
+	if err != nil || !result.OK {
+		t.Fatalf("brine %s: %v\nstdout: %s\nstderr: %s\n%s", strings.Join(args, " "), err, redact(stdout, stdin), redact(stderr, stdin), c.diagnose(t, string(stderr)))
 	}
-	return envelope.Data
+	return result.Data
+}
+
+// redact hides a secret sent on stdin, should Brine ever echo it.
+func redact(out, secret []byte) []byte {
+	if len(secret) == 0 {
+		return out
+	}
+	return bytes.ReplaceAll(out, bytes.TrimSpace(secret), []byte("[redacted]"))
+}
+
+// refusal runs a command that must fail and returns its error code.
+func (c client) refusal(t *testing.T, timeout time.Duration, args ...string) string {
+	t.Helper()
+	result, stdout, stderr, err := c.run(timeout, nil, args...)
+	if err == nil || result.OK || result.Error == nil {
+		t.Fatalf("brine %s did not fail with an error envelope: %v\nstdout: %s\nstderr: %s", strings.Join(args, " "), err, stdout, stderr)
+	}
+	return result.Error.Code
 }
 
 var unfinished = regexp.MustCompile(`--operation ([0-9a-f]+)`)

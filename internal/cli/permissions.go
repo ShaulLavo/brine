@@ -119,21 +119,7 @@ func permissionAction(kind policy.PermissionKind, value string) (policy.Permissi
 }
 
 func callPermissions(ctx context.Context, deps Dependencies, name, dir, admin string, request enroll.PermissionsRequest) (enroll.PermissionsResponse, error) {
-	if !transport.ValidTargetName(name) || admin == "" {
-		return enroll.PermissionsResponse{}, result.New(result.InvalidUsage, nil)
-	}
-	if dir == "" {
-		base, err := os.UserConfigDir()
-		if err != nil {
-			return enroll.PermissionsResponse{}, err
-		}
-		dir = filepath.Join(base, "brine", "targets")
-	}
-	load := deps.LoadOperationTarget
-	if load == nil {
-		load = loadOperationTarget
-	}
-	target, err := load(dir, name)
+	target, dir, err := loadAdminTarget(deps, name, dir, admin)
 	if err != nil {
 		return enroll.PermissionsResponse{}, err
 	}
@@ -142,6 +128,26 @@ func callPermissions(ctx context.Context, deps Dependencies, name, dir, admin st
 		client = enroll.PermissionsClient{}
 	}
 	return client.Call(ctx, target, dir, admin, request)
+}
+
+// loadAdminTarget resolves the pinned target for an operator admin SSH call.
+func loadAdminTarget(deps Dependencies, name, dir, admin string) (transport.Target, string, error) {
+	if !transport.ValidTargetName(name) || admin == "" {
+		return transport.Target{}, "", result.New(result.InvalidUsage, nil)
+	}
+	if dir == "" {
+		base, err := os.UserConfigDir()
+		if err != nil {
+			return transport.Target{}, "", err
+		}
+		dir = filepath.Join(base, "brine", "targets")
+	}
+	load := deps.LoadOperationTarget
+	if load == nil {
+		load = loadOperationTarget
+	}
+	target, err := load(dir, name)
+	return target, dir, err
 }
 
 func newHostPermissionsCmd(deps Dependencies) *cobra.Command {

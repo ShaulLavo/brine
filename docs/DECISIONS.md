@@ -168,6 +168,10 @@ Resource, disk, port and database authority remain outside its editable action
 set. Other policy fields remain semantically unchanged.
 An optional app label is audit metadata, not a new application authorization model.
 
+**Registry logins.** `brine registry-login` is an operator admin command that carries a secret value, so it is not a `permissions` action. It uses the same pinned admin channel, and its root helper writes the host's one registry credential file, `/etc/brine/registry-auth.json` (root-owned, runner-group-readable, mode 0640). The resolver and the runner's Podman read only that file; the runner can't change it. Running the command again rotates a login. A login grants no registry: `permissions` still decides which registries a deploy may use.
+
+The registry origin is trusted with the credential it issued; a Basic registry receives it by design. Brine keeps the credential away from anything else it controls. Its resolver sends the credential only to the registry origin or a Bearer realm on that origin (Docker Hub: `auth.docker.io`), over HTTPS, and follows no redirect except blob redirects, which drop it. Before the runner's Podman uses a login, Brine checks the registry's challenge again with the same rule and refuses before Podman runs. Two residuals are accepted. The origin can change its realm between that check and Podman's own request. And Podman's HTTP client forwards the header on a redirect to the same host or a subdomain, including https to http. Operators should store read-only scoped tokens, not account passwords.
+
 ## D9. Drops and git previews: Vercel-fast deploys on our own server
 
 Deploying a website should take one command or one `git push`. Two new concepts sit beside full apps:
