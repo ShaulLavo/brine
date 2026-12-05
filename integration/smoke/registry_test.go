@@ -60,7 +60,8 @@ func startRegistry(t *testing.T, dir, run string, ca authority) registry {
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.cert)
-	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
+	// A hang cap, not a speed check: a loaded host can starve the registry.
+	client := &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{
 		Proxy:           nil,
 		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: registryName},
 	}}
