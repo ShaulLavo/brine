@@ -5,14 +5,17 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ShaulLavo/brine/internal/ops"
 )
@@ -35,13 +38,15 @@ func probeMigration(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-// useMigrations installs steps for one test. t.Setenv refuses parallel tests,
-// which would otherwise share the package-level migration list.
+// useMigrations replaces the migration list for one test, so tests built on
+// the frozen v38 fixture run exactly their own steps whatever production
+// adds. t.Setenv refuses parallel tests, which would otherwise share the
+// package-level list.
 func useMigrations(t *testing.T, steps ...migration) {
 	t.Helper()
 	t.Setenv("BRINE_TEST_MIGRATIONS", "1")
 	saved, savedVersion := migrations, schemaVersion
-	migrations = slices.Concat(migrations, steps)
+	migrations = steps
 	schemaVersion = baselineVersion + len(migrations)
 	t.Cleanup(func() { migrations, schemaVersion = saved, savedVersion })
 }
@@ -134,6 +139,15 @@ func loadV38Fixture(t *testing.T) (string, v38Expectations) {
 // equal exactly when they hold the same rows.
 func tableRows(t *testing.T, db *sql.DB) map[string][]string {
 	t.Helper()
+	dump := map[string][]string{}
+	for _, name := range tableNames(t, db) {
+		dump[name] = tableDump(t, db, "SELECT * FROM "+name)
+	}
+	return dump
+}
+
+func tableNames(t *testing.T, db *sql.DB) []string {
+	t.Helper()
 	names := []string{}
 	rows, err := db.Query("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
 	if err != nil {
@@ -149,16 +163,47 @@ func tableRows(t *testing.T, db *sql.DB) map[string][]string {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		t.Fatal(err)
 	}
-	dump := map[string][]string{}
-	for _, name := range names {
-		dump[name] = tableDump(t, db, name)
-	}
-	return dump
+	return names
 }
 
-func tableDump(t *testing.T, db *sql.DB, table string) []string {
+func tableColumns(t *testing.T, db *sql.DB, table string) []string {
 	t.Helper()
-	rows, err := db.Query("SELECT * FROM " + table) // #nosec G202 -- table names come from sqlite_schema.
+	rows, err := db.Query("SELECT * FROM " + table + " LIMIT 0") // #nosec G202 -- table names come from sqlite_schema.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return columns
+}
+
+// encodeValue renders one SQLite value with its storage class, losslessly.
+func encodeValue(t *testing.T, value any) string {
+	t.Helper()
+	switch v := value.(type) {
+	case nil:
+		return "null"
+	case int64:
+		return "int:" + strconv.FormatInt(v, 10)
+	case float64:
+		return "real:" + strconv.FormatFloat(v, 'g', -1, 64)
+	case string:
+		return "text:" + strconv.Quote(v)
+	case []byte:
+		return "blob:" + hex.EncodeToString(v)
+	case time.Time:
+		return "time:" + v.Format(time.RFC3339Nano)
+	}
+	t.Fatalf("unexpected SQLite value %T", value)
+	return ""
+}
+
+func tableDump(t *testing.T, db *sql.DB, query string) []string {
+	t.Helper()
+	rows, err := db.Query(query)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +222,11 @@ func tableDump(t *testing.T, db *sql.DB, table string) []string {
 		if err := rows.Scan(pointers...); err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, fmt.Sprintf("%q", values))
+		encoded := make([]string, len(values))
+		for i, value := range values {
+			encoded[i] = encodeValue(t, value)
+		}
+		out = append(out, strings.Join(encoded, ","))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -265,6 +314,8 @@ func TestV38FixtureKeepsCommittedFramesInWAL(t *testing.T) {
 	if len(mainOnly["releases"]) != 0 {
 		t.Fatal("fixture releases were checkpointed out of the WAL")
 	}
+	// The fixture is read as the v38 build it came from.
+	useMigrations(t)
 	dir, expect := loadV38Fixture(t)
 	readFixtureRecords(t, dir, expect)
 }
@@ -302,7 +353,7 @@ func TestStageUpgradeMigratesV38FixtureAndRollsBack(t *testing.T) {
 	}
 	readFixtureRecords(t, dir, expect)
 
-	migrations, schemaVersion = migrations[:len(migrations)-1], schemaVersion-1
+	useMigrations(t)
 	if err := os.WriteFile(filepath.Join(dir, controlFilename), checkpointed, 0600); err != nil { // #nosec G703 -- This test's private temp store.
 		t.Fatal(err)
 	}
@@ -310,6 +361,64 @@ func TestStageUpgradeMigratesV38FixtureAndRollsBack(t *testing.T) {
 		t.Fatal("restored v38 store fails the v38 check", err)
 	}
 	readFixtureRecords(t, dir, expect)
+}
+
+// The production migration list takes the frozen v38 fixture to this
+// build's schema. Every v38 row keeps every v38 column value, and the store's
+// readers find the fixture's records after the stage is published.
+func TestStageUpgradeMigratesV38FixtureToProductionHead(t *testing.T) {
+	dir, expect := loadV38Fixture(t)
+	before := dumpLive(t, dir)
+	columns := liveColumns(t, dir)
+	if err := StageUpgrade(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := filepath.Abs(filepath.Join(dir, UpgradeStageName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openImmutableControlFile(stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != SchemaVersion {
+		t.Fatal("staged version", version, err)
+	}
+	for table, rows := range before {
+		query := "SELECT " + strings.Join(columns[table], ", ") + " FROM " + table // #nosec G202 -- names come from the fixture's sqlite_schema.
+		if got := tableDump(t, db, query); !slices.Equal(got, rows) {
+			t.Fatalf("production migrations changed rows of %s", table)
+		}
+	}
+	publishStaged(t, dir)
+	readFixtureRecords(t, dir, expect)
+}
+
+func liveColumns(t *testing.T, dir string) map[string][]string {
+	t.Helper()
+	snap, cleanup, err := copyControlSnapshot(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cleanup() }()
+	db, err := openControlDB(snap, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	columns := map[string][]string{}
+	for _, name := range tableNames(t, db) {
+		columns[name] = tableColumns(t, db, name)
+	}
+	return columns
+}
+
+func TestEncodeValueKeepsDistinctIntegers(t *testing.T) {
+	if encodeValue(t, int64(1<<40)) == encodeValue(t, int64(1<<40+1)) || encodeValue(t, int64(1)) == encodeValue(t, "1") {
+		t.Fatal("row encoding merges distinct values")
+	}
 }
 
 func TestStageUpgradeMigrationErrorLeavesLiveStore(t *testing.T) {
@@ -334,7 +443,7 @@ func TestStageUpgradeMigrationErrorLeavesLiveStore(t *testing.T) {
 	if version != 38 || !equalDumps(live, before) {
 		t.Fatal("failed migration changed the live store")
 	}
-	migrations, schemaVersion = migrations[:len(migrations)-1], schemaVersion-1
+	useMigrations(t)
 	readFixtureRecords(t, dir, expect)
 }
 

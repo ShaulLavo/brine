@@ -184,12 +184,39 @@ func InitializeStore(ctx context.Context, check bool) error {
 	return store.CheckInitialized(ctx, dir)
 }
 
+// ErrUpgradeUnfenced refuses store staging without the upgrade fence.
+var ErrUpgradeUnfenced = errors.New("store staging needs closed admission and the exclusive admission lease")
+
 // StageUpgradeStore stages the migrated control store for a host upgrade. The
-// root updater runs it as the runner while it holds the admission fence.
+// root updater closes admission and runs it as the runner.
 func StageUpgradeStore(ctx context.Context) error {
 	dir, err := enrolledControlStateDir()
 	if err != nil {
 		return err
+	}
+	return stageUpgradeStore(ctx, dir)
+}
+
+// stageUpgradeStore holds the exclusive admission lease for the whole stage
+// and refuses while admission is open. No worker, reader or second stage can
+// touch the store or the fixed staging files meanwhile, even if the updater
+// that started this stage is killed and retried.
+func stageUpgradeStore(ctx context.Context, dir string) (err error) {
+	directory, err := admission.OpenDirectory(admissionRoot)
+	if err != nil {
+		return err
+	}
+	lease, err := directory.AcquireExclusive(ctx)
+	if err != nil {
+		return errors.Join(ErrUpgradeUnfenced, err, directory.Close())
+	}
+	defer func() { err = errors.Join(err, lease.Close()) }()
+	state, err := directory.Read(ctx)
+	if err = errors.Join(err, directory.Close()); err != nil {
+		return err
+	}
+	if state.Open {
+		return ErrUpgradeUnfenced
 	}
 	return store.StageUpgrade(ctx, dir)
 }
