@@ -102,6 +102,15 @@ func TestCIGateRejectsEveryUnsuccessfulResult(t *testing.T) {
 	for _, scope := range []string{"docs", "", "unknown"} {
 		t.Run("scope/"+scope, func(t *testing.T) { runCIGate(t, command, jobs, scope, "", "", scope == "docs") })
 	}
+	for _, scope := range []string{"full", "docs"} {
+		t.Run(scope+"/smoke-skipped", func(t *testing.T) { runGate(t, command, jobs, scope, "skip", "", "", true) })
+		for _, result := range []string{"success", "failure", "cancelled", ""} {
+			t.Run(scope+"/smoke-skipped/"+result, func(t *testing.T) { runGate(t, command, jobs, scope, "skip", "SMOKE", result, false) })
+		}
+		for _, smokeScope := range []string{"", "unknown"} {
+			t.Run(scope+"/smoke-scope/"+smokeScope, func(t *testing.T) { runGate(t, command, jobs, scope, smokeScope, "", "", false) })
+		}
+	}
 	for _, job := range jobs {
 		checkUnsuccessfulResults(t, command, jobs, job)
 		if strings.HasPrefix(job, "RACE") {
@@ -121,13 +130,18 @@ func checkUnsuccessfulResults(t *testing.T, command string, jobs []string, job s
 
 func runCIGate(t *testing.T, command string, jobs []string, scope, changed, result string, wantSuccess bool) {
 	t.Helper()
+	runGate(t, command, jobs, scope, "run", changed, result, wantSuccess)
+}
+
+func runGate(t *testing.T, command string, jobs []string, scope, smokeScope, changed, result string, wantSuccess bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "-euo", "pipefail", "-c", command) // #nosec G204 -- Executes this checkout's reviewed CI gate, never runtime input.
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SCOPE=" + scope}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SCOPE=" + scope, "SMOKE_SCOPE=" + smokeScope}
 	for _, job := range jobs {
 		value := "success"
-		if scope == "docs" && strings.HasPrefix(job, "RACE") {
+		if scope == "docs" && strings.HasPrefix(job, "RACE") || smokeScope == "skip" && job == "SMOKE" {
 			value = "skipped"
 		}
 		if job == changed {

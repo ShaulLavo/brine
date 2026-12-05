@@ -92,7 +92,7 @@ func TestCIWorkflow(t *testing.T) {
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"changes", "cli-pair", "helpers", "test", "race", "race-host-build", "race-host", "lint", "structure", "vulnerability", "gate"} {
+	for _, id := range []string{"changes", "cli-pair", "helpers", "test", "race", "race-host-build", "race-host", "lint", "structure", "vulnerability", "smoke", "gate"} {
 		if _, ok := workflow.Jobs[id]; !ok {
 			t.Errorf("required job %s is missing", id)
 		}
@@ -147,10 +147,39 @@ func TestCIWorkflow(t *testing.T) {
 	if err := gate.Needs.Decode(&needs); err != nil {
 		t.Fatal(err)
 	}
-	if gate.Name != "Complete CI gate" || gate.If != "always()" || !reflect.DeepEqual(needs, []string{"changes", "test", "race", "race-host-build", "race-host", "lint", "structure", "vulnerability", "cli-pair", "helpers"}) {
+	if gate.Name != "Complete CI gate" || gate.If != "always()" || !reflect.DeepEqual(needs, []string{"changes", "test", "race", "race-host-build", "race-host", "lint", "structure", "vulnerability", "cli-pair", "helpers", "smoke"}) {
 		t.Fatal("complete blocking gate changed")
 	}
 	checkGateSteps(t, gate.Steps)
+	checkSmokeWorkflow(t, workflow.Jobs)
+}
+
+func checkSmokeWorkflow(t *testing.T, jobs map[string]job) {
+	t.Helper()
+	smoke := jobs["smoke"]
+	var needs []string
+	if err := smoke.Needs.Decode(&needs); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(needs, []string{"changes", "cli-pair"}) || smoke.If != "${{ needs.changes.result == 'success' && needs.changes.outputs.smoke == 'run' && needs.cli-pair.result == 'success' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (always()) }}" {
+		t.Fatal("smoke must run for ready changes the smoke classifier selects, after the CLI build")
+	}
+	download := workflowStepIndex(t, smoke.Steps, step{Uses: "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"})
+	if smoke.Steps[download].With["name"] != jobs["cli-pair"].Steps[3].With["name"] {
+		t.Fatal("smoke must test the exact CLI binary artifact")
+	}
+	run := workflowStepIndex(t, smoke.Steps, step{Run: `chmod +x "$RUNNER_TEMP/brine-cli/brine-amd64" && ./scripts/smoke-vm.sh "$RUNNER_TEMP/brine-cli/brine-amd64"`})
+	if run <= download {
+		t.Fatal("smoke must run the downloaded binary")
+	}
+	for _, s := range smoke.Steps {
+		if s.If != "" {
+			t.Fatal("smoke must run every step")
+		}
+	}
+	if !strings.Contains(jobs["changes"].Steps[1].Run, `smoke=$(./scripts/smoke-scope.sh "$base" HEAD)`) {
+		t.Fatal("the classifier must publish the smoke scope")
+	}
 }
 
 func checkGateSteps(t *testing.T, steps []step) {
@@ -159,10 +188,13 @@ func checkGateSteps(t *testing.T, steps []step) {
 		t.Fatal("drafts must fail the required check before the complete result gate")
 	}
 	gate := steps[1]
-	for key, id := range map[string]string{"CHANGES": "changes", "TEST": "test", "RACE": "race", "RACE_HOST_BUILD": "race-host-build", "RACE_HOST": "race-host", "LINT": "lint", "STRUCTURE": "structure", "VULNERABILITY": "vulnerability", "CLI_PAIR": "cli-pair", "HELPERS": "helpers"} {
+	for key, id := range map[string]string{"CHANGES": "changes", "TEST": "test", "RACE": "race", "RACE_HOST_BUILD": "race-host-build", "RACE_HOST": "race-host", "LINT": "lint", "STRUCTURE": "structure", "VULNERABILITY": "vulnerability", "CLI_PAIR": "cli-pair", "HELPERS": "helpers", "SMOKE": "smoke"} {
 		expected := "success"
 		if strings.HasPrefix(key, "RACE") {
 			expected = `"$expected"`
+		}
+		if key == "SMOKE" {
+			expected = `"$smoke_expected"`
 		}
 		if gate.Env[key] != "${{ needs."+id+".result }}" || !strings.Contains(gate.Run, "$"+key+" == "+expected) {
 			t.Fatalf("gate lost the required result check for %s", id)
