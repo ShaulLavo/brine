@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/buildsource"
@@ -22,7 +23,7 @@ const DefaultDrainTimeout = 10 * time.Minute
 type Paths struct {
 	// Binary is the installed executable at the forced command's fixed path.
 	Binary string
-	// Dir is root-owned: upgrade.json, stage/brine and rollback/.
+	// Dir is root-owned: upgrade.json, stage/ and rollback/.
 	Dir string
 	// StateDir is the runner's control store directory.
 	StateDir string
@@ -37,8 +38,25 @@ func (p Paths) stagedStore() string {
 	return filepath.Join(p.StateDir, store.UpgradeStageName)
 }
 
-// Staged is where the client uploads the new binary before running it.
-func (p Paths) Staged() string { return filepath.Join(p.Dir, "stage", "brine") }
+// StageDir holds the uploaded binaries. Each upload attempt writes its own
+// fresh file there and only that attempt's updater removes it.
+func (p Paths) StageDir() string { return filepath.Join(p.Dir, "stage") }
+
+// stagedName is the name mktemp gives an upload: brine. and random letters.
+var stagedName = regexp.MustCompile(`^brine\.[A-Za-z0-9]{8,}$`)
+
+// IsStaged reports whether path is one upload attempt's file in StageDir.
+func (p Paths) IsStaged(path string) bool {
+	return filepath.Dir(path) == p.StageDir() && stagedName.MatchString(filepath.Base(path))
+}
+
+// Lease is the exclusive admission lease the updater holds from the drain
+// until it reopens admission.
+type Lease interface {
+	io.Closer
+	// File is the locked description the staging child inherits.
+	File() *os.File
+}
 
 // Host performs the steps that need other identities or processes.
 type Host interface {
@@ -46,12 +64,13 @@ type Host interface {
 	LockEnrollment(context.Context) (io.Closer, error)
 	SetAdmission(ctx context.Context, open bool) error
 	// Drain takes the exclusive admission flock, waiting until ctx ends.
-	Drain(context.Context) (io.Closer, error)
-	// StageStore runs binary as the runner to stage the migrated store. The
-	// child takes the exclusive admission lease itself and refuses while
-	// admission is open or anyone else holds the lease. It returns
-	// *store.UnfinishedError when operations are not settled.
-	StageStore(ctx context.Context, binary string) error
+	Drain(context.Context) (Lease, error)
+	// StageStore runs binary as the runner to stage the migrated store and
+	// hands it lease as descriptor 3. The child refuses unless that
+	// descriptor holds the exclusive admission lease and admission is
+	// closed. It returns *store.UnfinishedError when operations are not
+	// settled.
+	StageStore(ctx context.Context, binary string, lease *os.File) error
 	// CheckStore runs the installed binary's open-time store check as the runner.
 	CheckStore(context.Context) error
 	// Ping and FollowUp send a request to the installed binary as the
@@ -63,8 +82,8 @@ type Host interface {
 	Owner() (uid, gid int)
 }
 
-// Request describes the binary that drives this upgrade: the running staged
-// executable, its expected SHA-256 and its source identity.
+// Request describes the binary that drives this upgrade: this attempt's
+// running staged executable, its expected SHA-256 and its source identity.
 type Request struct {
 	Staged string
 	Build  string
@@ -79,13 +98,14 @@ type Outcome struct {
 }
 
 // Engine runs one upgrade. Crash, when set, is called at each named point so
-// tests can kill the process there.
+// tests can kill the process there; Fault, when set, can fail a named point.
 type Engine struct {
 	Paths        Paths
 	Host         Host
 	DrainTimeout time.Duration
 	Crash        func(point string)
-	drain        io.Closer
+	Fault        func(point string) error
+	drain        Lease
 }
 
 func (e *Engine) crash(point string) {
@@ -94,10 +114,22 @@ func (e *Engine) crash(point string) {
 	}
 }
 
+func (e *Engine) fault(point string) error {
+	if e.Fault != nil {
+		return e.Fault(point)
+	}
+	return nil
+}
+
 // Run finishes or rolls back a recorded upgrade if one exists; otherwise it
 // upgrades to the request's binary.
 func (e *Engine) Run(ctx context.Context, req Request) (Outcome, error) {
-	defer func() { _ = removeFile(e.Paths.Staged()) }()
+	if !e.Paths.IsStaged(req.Staged) {
+		return Outcome{}, result.UpgradeError(result.UpgradeRefused, errors.New("host upgrade runs only from a staged upload"), result.UpgradeDiagnostics{Step: StepStage})
+	}
+	// Only this attempt's own upload is removed; a concurrent attempt that
+	// loses the enrollment lock never touches the running one's file.
+	defer func() { _ = removeFile(req.Staged) }()
 	lock, err := e.Host.LockEnrollment(ctx)
 	if err != nil {
 		return Outcome{}, result.UpgradeError(result.Conflict, err, result.UpgradeDiagnostics{Step: StepFence})
@@ -157,8 +189,8 @@ func (e *Engine) upgrade(ctx context.Context, req Request) (Outcome, error) {
 		return Outcome{}, e.discard(ctx, err)
 	}
 	e.crash("staged")
-	if err := writeRecord(e.Paths.record(), record); err != nil {
-		return Outcome{}, e.discard(ctx, stepError(StepBackup, err))
+	if err := e.journal(record); err != nil {
+		return Outcome{}, unknownRecord(StepBackup, err)
 	}
 	e.crash("publishing")
 	if err := e.publish(req); err != nil {
@@ -169,11 +201,33 @@ func (e *Engine) upgrade(ctx context.Context, req Request) (Outcome, error) {
 	}
 	e.crash("verified")
 	record.State = Committed
-	if err := writeRecord(e.Paths.record(), record); err != nil {
-		return Outcome{}, e.rollback(ctx, record, StepVerify)
+	if err := e.journal(record); err != nil {
+		return Outcome{}, unknownRecord(StepVerify, err)
 	}
 	e.crash("committed")
 	return e.finish(ctx, record)
+}
+
+// journal writes upgrade.json durably. After an error the disk may hold the
+// old or the new record, so nothing may act on either one's assumption.
+func (e *Engine) journal(r Record) error {
+	if err := replaceRecord(e.Paths.record(), r); err != nil {
+		return err
+	}
+	if err := e.fault("journal_renamed:" + string(r.State)); err != nil {
+		return err
+	}
+	return syncDir(e.Paths.Dir)
+}
+
+// unknownRecord reports a record write whose outcome is unknown. Admission
+// stays closed and every backup and staged file is kept, so a rerun under the
+// enrollment lock reconciles from whichever record the disk holds: none
+// restarts the upgrade, publishing rolls both files back, and committed
+// finishes. No rollback starts here, since a committed record may already be
+// durable.
+func unknownRecord(step string, err error) error {
+	return result.UpgradeError(result.RecoveryRequired, errors.Join(errors.New("upgrade record state unknown; run brine upgrade again to reconcile"), err), result.UpgradeDiagnostics{Step: step})
 }
 
 // alreadyCurrent covers a rerun after success and a kill before publishing,
@@ -237,20 +291,19 @@ func stepError(step string, err error) error { return &stepFailure{step: step, e
 // stage migrates a copy of the store and makes both rollback sources durable.
 // Nothing live changes here: the live store is only checkpointed.
 func (e *Engine) stage(ctx context.Context, req Request, installed string) (Record, error) {
-	// The staging child holds the exclusive lease itself for the whole stage,
-	// so a stage left running by a killed updater still excludes a retry.
-	// Admission stays closed while the lease passes to the child and back.
-	if err := e.release(); err != nil {
-		return Record{}, stepError(StepStage, err)
-	}
-	if err := e.Host.StageStore(ctx, req.Staged); err != nil {
-		return Record{}, stepError(StepStage, err)
-	}
-	if err := e.drainLeases(ctx); err != nil {
+	// The child inherits this updater's locked description, so the lease is
+	// never released while a stage runs. A stage left running by a killed
+	// updater keeps it, and a retry cannot drain until that stage exits.
+	if err := e.Host.StageStore(ctx, req.Staged, e.drain.File()); err != nil {
 		return Record{}, stepError(StepStage, err)
 	}
 	record := Record{Version: 1, State: Publishing, Source: req.Source, Build: req.Build, PreviousBuild: installed}
 	if err := os.MkdirAll(e.Paths.rollback(), 0700); err != nil {
+		return Record{}, stepError(StepBackup, err)
+	}
+	// Make the upgrade directory's own entry and rollback/ durable before
+	// any record names them.
+	if err := errors.Join(syncDir(filepath.Dir(e.Paths.Dir)), syncDir(e.Paths.Dir)); err != nil {
 		return Record{}, stepError(StepBackup, err)
 	}
 	rootUID, rootGID := e.Host.Owner()
@@ -381,7 +434,7 @@ func (e *Engine) rollback(ctx context.Context, r Record, step string) error {
 		return stuck(errors.New("restored binary reports another build"))
 	}
 	r.State, r.Step = RolledBack, step
-	if err := writeRecord(e.Paths.record(), r); err != nil {
+	if err := e.journal(r); err != nil {
 		return stuck(err)
 	}
 	e.crash("rolled_back")

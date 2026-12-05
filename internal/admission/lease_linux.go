@@ -17,6 +17,10 @@ type Lease struct {
 	err  error
 }
 
+// File is the lease's open description, for handing to a child process that
+// must hold the same lease.
+func (l *Lease) File() *os.File { return l.file }
+
 func (l *Lease) Close() error {
 	l.once.Do(func() { l.err = l.file.Close() })
 	return l.err

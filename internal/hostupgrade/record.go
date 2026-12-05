@@ -111,9 +111,9 @@ func readRecord(path string) (Record, bool, error) {
 	return r, err == nil, err
 }
 
-// writeRecord replaces upgrade.json durably: a synced temporary file, a
-// rename and a synced directory.
-func writeRecord(path string, r Record) error {
+// replaceRecord renames a synced temporary file over upgrade.json. The
+// caller syncs the directory before relying on the new record.
+func replaceRecord(path string, r Record) error {
 	if !r.valid() {
 		return errInvalidRecord
 	}
@@ -121,13 +121,9 @@ func writeRecord(path string, r Record) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	staged := filepath.Join(dir, ".upgrade.json.new")
+	staged := filepath.Join(filepath.Dir(path), ".upgrade.json.new")
 	if err := writeFileSynced(staged, raw, 0600); err != nil {
 		return err
 	}
-	if err := os.Rename(staged, path); err != nil {
-		return err
-	}
-	return syncDir(dir)
+	return os.Rename(staged, path)
 }

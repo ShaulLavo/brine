@@ -25,7 +25,7 @@ func bindTransportSession(deps Dependencies, flags operationFlags) (func() error
 		KnownHostsDir: filepath.Join(dir, "pins"),
 		LookPath:      deps.TransportLookPath,
 	})
-	deps.OperationClient = checkHostSource(deps, session)
+	deps.OperationClient = checkHostSource(deps, flags.configDir, session)
 	return closeOnHangup(session.Close), deps, nil
 }
 
@@ -42,19 +42,20 @@ func closeSessionInto(closeFn func() error, errp *error) {
 	}
 }
 
-func operationClientFor(deps Dependencies, knownHostsDir string) OperationClient {
+// configDir is the operator's --config-dir flag; knownHostsDir is resolved.
+func operationClientFor(deps Dependencies, configDir, knownHostsDir string) OperationClient {
 	if deps.OperationClient != nil {
 		return deps.OperationClient
 	}
-	return checkHostSource(deps, transport.Client{
+	return checkHostSource(deps, configDir, transport.Client{
 		KnownHostsDir: knownHostsDir,
 		LookPath:      deps.TransportLookPath,
 	})
 }
 
-func logsClientFor(deps Dependencies, knownHostsDir string) LogsClient {
+func logsClientFor(deps Dependencies, configDir, knownHostsDir string) LogsClient {
 	if deps.LogsClient != nil {
 		return deps.LogsClient
 	}
-	return operationClientFor(deps, knownHostsDir)
+	return operationClientFor(deps, configDir, knownHostsDir)
 }

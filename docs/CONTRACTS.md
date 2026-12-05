@@ -1225,8 +1225,9 @@ equal; a binary built from a modified tree or without a revision claims no
 source and never matches. A mismatch sends nothing else and fails with
 `host_version_mismatch`. Its `error.details` carries `client_source`,
 `host_source` (null for a host that predates the field), `host_version` and
-`command`, the `brine upgrade` command for the selected target. A multi-request
-command pings once.
+`command`, the `brine upgrade` command for the selected target, with the
+operator's `--config-dir` when one was given. A multi-request command pings
+once.
 
 ### In-place host upgrade
 
@@ -1236,14 +1237,24 @@ SSH with the target's pinned host key, as `brine permissions` does; the
 restricted deploy key cannot start an upgrade. The client refuses a host binary
 without Go build information, without a VCS revision or built from a modified
 tree, and one whose ELF machine differs from the host's `uname -m`. It streams
-the binary to a fixed root script that writes `/var/lib/brine/stage/brine`
-(root-owned, mode 0755), checks it against the expected SHA-256 and runs
-`/var/lib/brine/stage/brine host upgrade --json --sha256 HASH` as root. The new
-binary drives the upgrade, so the installed one needs no upgrade support.
+the binary to a fixed root script that writes it to a fresh `mktemp` file
+`/var/lib/brine/stage/brine.XXXXXXXXXX` (root-owned, mode 0755), checks it
+against the expected SHA-256 and runs it as root with `host upgrade --json
+--sha256 HASH`. Each attempt has its own file: a retry after a dropped
+connection never rewrites a running attempt's binary, and each attempt removes
+only its own file. The new binary drives the upgrade, so the installed one
+needs no upgrade support. The host exits nonzero with its failure envelope;
+the client reports that envelope's code and details whatever the exit status,
+and calls the outcome unknown only when no valid envelope arrives.
 
 The host keeps a durable record at `/var/lib/brine/upgrade.json` (root-owned,
-mode 0600, replaced through a synced temporary file). Its `state` is
-`publishing`, `committed` or `rolled_back`. A rerun of the same command after an
+mode 0600, replaced through a synced temporary file, a rename and a synced
+directory; the parent of `/var/lib/brine` and `rollback/` are synced before
+the first record). Its `state` is `publishing`, `committed` or
+`rolled_back`. A record write that fails may still have reached the disk, so
+it fails with `recovery_required` and leaves admission closed with every
+backup in place; the rerun reconciles from whichever record the disk holds. A
+rerun of the same command after an
 error, a lost connection, a kill or a reboot reads the record first and finishes
 or rolls back that upgrade before anything else. The steps, all under the
 enrollment lock:
@@ -1251,16 +1262,19 @@ enrollment lock:
 1. **Fence.** Close the admission marker, then take the exclusive admission
    flock, waiting up to ten minutes for running workers, readers and launches
    to release their shared leases.
-2. **Stage.** Root releases the exclusive flock with admission still closed,
-   and the new binary, run as the runner, takes it itself for the whole
-   stage; it refuses while admission is open or anyone else holds the flock,
-   so a stage left running by a killed upgrade excludes a retry until it ends.
+2. **Stage.** Root keeps the exclusive flock and runs the new binary as the
+   runner with that locked descriptor as its descriptor 3. The child refuses
+   unless descriptor 3 is the admission lock file (same device and inode) and
+   holds the exclusive flock, and admission is closed. The flock belongs to
+   the shared open file description, so it is never released while a stage
+   runs: a stage left running by a killed upgrade keeps it, and a retry
+   cannot finish its fence until that stage exits.
    It refuses any operation that is not
    terminal (`recovery_required` is terminal), checkpoints the live WAL with
    `wal_checkpoint(TRUNCATE)`, copies the store with `VACUUM INTO` to
    `.control.db.upgrade` beside it, migrates the copy, checkpoints and closes
    it, and runs the open-time catalog, `quick_check` and foreign-key checks.
-   Root retakes the flock, then copies the installed binary and the checkpointed store to
+   Root then copies the installed binary and the checkpointed store to
    `/var/lib/brine/rollback/brine.prev` and `control.db.prev`, syncs them and
    records their SHA-256s. A failure or kill before the record says
    `publishing` changes nothing live: the staging is discarded and admission
@@ -1291,7 +1305,13 @@ made after the first reopen survive.
 
 Refusals before anything live changed fail with `upgrade_refused`. Its
 `error.details` names the `step` (`fence`, `stage` or `backup`), the unfinished
-`operations` and, from the client, the `commands` that settle them. Apps keep
+`operations` and, from the client, the `commands` that settle them and retry,
+keeping the operator's target selection. The host still runs its installed
+build, which a client of another build cannot reach through dispatch, so the
+first command is `brine upgrade --admin DEST --reconcile --target NAME`: it
+runs the installed binary's own `brine host reconcile --json` as the runner
+over admin SSH, the command every enrolled build's boot reconcile runs, and
+reports its result unchanged. Apps keep
 running throughout: no Podman unit or Caddy generation changes. An app or
 replica restart that needs a Brine permit during the pause fails until
 admission reopens. After the host reports success, the client pings through the
