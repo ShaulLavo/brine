@@ -46,13 +46,15 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-binary=${1:-}
-if [[ -z $binary ]]; then
-  binary=$work/brine
+# Brine runs with a private home mounted over the real one, so it runs from
+# the work directory: a binary under the home (like a runner's temp) is hidden.
+binary=$work/brine
+if [[ -z ${1:-} ]]; then
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$binary" ./cmd/brine
+else
+  [[ -f $1 ]] || fail "$1 is not a file"
+  install -m 0755 -- "$1" "$binary"
 fi
-binary=$(realpath -- "$binary")
-[[ -x $binary ]] || fail "$binary is not executable"
 
 BRINE_SMOKE_BINARY=$binary BRINE_SMOKE_IMAGE=$image BRINE_SMOKE_RUN=$run TMPDIR=$work \
   go test -tags smoke -count=1 -timeout 40m -v ./integration/smoke/

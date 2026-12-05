@@ -168,7 +168,7 @@ func checkSmokeWorkflow(t *testing.T, jobs map[string]job) {
 	if smoke.Steps[download].With["name"] != jobs["cli-pair"].Steps[3].With["name"] {
 		t.Fatal("smoke must test the exact CLI binary artifact")
 	}
-	run := workflowStepIndex(t, smoke.Steps, step{Run: `chmod +x "$RUNNER_TEMP/brine-cli/brine-amd64" && ./scripts/smoke-vm.sh "$RUNNER_TEMP/brine-cli/brine-amd64"`})
+	run := workflowStepIndex(t, smoke.Steps, step{Run: `./scripts/smoke-vm.sh "$RUNNER_TEMP/brine-cli/brine-amd64"`})
 	if run <= download {
 		t.Fatal("smoke must run the downloaded binary")
 	}
