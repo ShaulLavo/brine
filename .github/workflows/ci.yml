@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
+      smoke: ${{ steps.scope.outputs.smoke }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,7 +30,8 @@ jobs:
         run: |
           base=$(./scripts/lint-base.sh "$EVENT_NAME" "$PUSH_BASE")
           scope=$(./scripts/ci-scope.sh "$base" HEAD)
-          printf 'scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
+          smoke=$(./scripts/smoke-scope.sh "$base" HEAD)
+          printf 'scope=%s\nsmoke=%s\n' "$scope" "$smoke" >> "$GITHUB_OUTPUT"
 
   cli-pair:
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
@@ -50,6 +52,41 @@ jobs:
           path: ${{ runner.temp }}/brine-cli-pair/
           if-no-files-found: error
           retention-days: 3
+
+  smoke:
+    needs: [changes, cli-pair]
+    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.smoke == 'run' && needs.cli-pair.result == 'success' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (always()) }}
+    name: Smoke deploy on disposable VMs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/go-ci
+        with:
+          role: smoke
+      - name: Enable KVM, QEMU and user namespaces
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-brine-smoke-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
+      - id: image
+        run: printf 'build=%s\n' "$(sed -n 's/^image_build=//p' scripts/smoke-vm.sh)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/brine-smoke
+          key: brine-smoke-debian-13-${{ steps.image.outputs.build }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: brine-cli-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/brine-cli
+      # Slice D adds the release baseline here for the upgrade leg.
+      - run: ./scripts/smoke-vm.sh "$RUNNER_TEMP/brine-cli/brine-amd64"
 
   helpers:
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
@@ -203,6 +240,11 @@ jobs:
       - name: Lint isolated protocol experiment
         working-directory: tools/webtransport-experiment
         run: golangci-lint run --config ../../.golangci.yml --new-from-merge-base= --new-from-rev= ./...
+      - name: Vet and lint the smoke harness module
+        working-directory: integration/smoke
+        run: |
+          go vet -tags smoke ./...
+          golangci-lint run --config ../../.golangci.yml --build-tags smoke --new-from-merge-base= --new-from-rev= ./...
 
   structure:
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
@@ -231,7 +273,7 @@ jobs:
   gate:
     name: Complete CI gate
     if: always()
-    needs: [changes, test, race, race-host-build, race-host, lint, structure, vulnerability, cli-pair, helpers]
+    needs: [changes, test, race, race-host-build, race-host, lint, structure, vulnerability, cli-pair, helpers, smoke]
     runs-on: ubuntu-24.04
     steps:
       - name: Require a ready PR
@@ -252,11 +294,16 @@ jobs:
           STRUCTURE: ${{ needs.structure.result }}
           VULNERABILITY: ${{ needs.vulnerability.result }}
           CLI_PAIR: ${{ needs.cli-pair.result }}
+          SMOKE_SCOPE: ${{ needs.changes.outputs.smoke }}
+          SMOKE: ${{ needs.smoke.result }}
         run: |
-          [[ $CHANGES == success && ( $SCOPE == full || $SCOPE == docs ) ]]
+          [[ $CHANGES == success && ( $SCOPE == full || $SCOPE == docs ) && ( $SMOKE_SCOPE == run || $SMOKE_SCOPE == skip ) ]]
           expected=success
           if [[ $SCOPE == docs ]]; then expected=skipped; fi
           [[ $RACE == "$expected" && $RACE_HOST_BUILD == "$expected" && $RACE_HOST == "$expected" ]]
+          smoke_expected=success
+          if [[ $SMOKE_SCOPE == skip ]]; then smoke_expected=skipped; fi
+          [[ $SMOKE == "$smoke_expected" ]]
           [[ $HELPERS == success && $TEST == success && $LINT == success && $STRUCTURE == success && $VULNERABILITY == success && $CLI_PAIR == success ]]
 
   # Publishes cli.Version as a release when this green main push bumps it and it has no release yet.

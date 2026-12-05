@@ -91,6 +91,7 @@ lint() {
   golangci run --new-from-merge-base= --new-from-rev="$base" ./...
   local config="$PWD/.golangci.yml"
   (cd tools/webtransport-experiment && golangci run --config "$config" --new-from-merge-base= --new-from-rev= ./...)
+  (cd integration/smoke && GOOS=linux go vet -tags smoke ./... && GOOS=linux golangci run --config "$config" --build-tags smoke --new-from-merge-base= --new-from-rev= ./...)
 }
 
 fast() {
