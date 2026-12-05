@@ -3,7 +3,6 @@ package enroll
 import (
 	"context"
 	"crypto/rand"
-	"debug/elf"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -161,6 +160,20 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	if err != nil {
 		return err
 	}
+	localBinary := o.HostBinary
+	if localBinary == "" {
+		localBinary, err = os.Executable()
+		if err != nil {
+			return err
+		}
+	}
+	// Every request but ping is bound to the installed build's source, so a
+	// binary from a modified tree or without a VCS revision could never be
+	// verified. Refuse it before the host changes.
+	checked, err := readHostBinary(localBinary)
+	if err != nil {
+		return err
+	}
 	includeFork := transport.SupportsForkAfterAuth(c.Runner, "ssh")
 	bootstrap, err := c.execAdminSSH(ctx, o.Destination, "uname -m; id -u", nil, 30*time.Second, &includeFork)
 	if err != nil {
@@ -170,34 +183,8 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	if len(facts) != 2 {
 		return errors.New("invalid architecture probe")
 	}
-	arch := ""
-	switch facts[0] {
-	case "aarch64":
-		arch = "arm64"
-	case "x86_64":
-		arch = "amd64"
-	default:
-		return errors.New("unsupported host architecture")
-	}
-	localBinary := o.HostBinary
-	if localBinary == "" {
-		localBinary, err = os.Executable()
-		if err != nil {
-			return err
-		}
-	}
-	binary, err := elf.Open(localBinary)
-	if err != nil {
-		return errors.New("a matching Linux ELF binary is required; use --host-binary")
-	}
-	machine := elf.EM_X86_64
-	if arch == "arm64" {
-		machine = elf.EM_AARCH64
-	}
-	matches := binary.Machine == machine
-	binary.Close()
-	if !matches {
-		return errors.New("host binary architecture mismatch; supply --host-binary for the target")
+	if err := matchArchitecture(facts[0], checked); err != nil {
+		return err
 	}
 	temp, err := c.execAdminSSH(ctx, o.Destination, "mktemp -d /tmp/brine-enroll.XXXXXXXX", nil, 30*time.Second, &includeFork)
 	if err != nil {

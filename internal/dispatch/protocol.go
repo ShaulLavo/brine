@@ -252,7 +252,7 @@ type Server struct {
 	// Binding, when set, refuses every request but ping whose source differs
 	// from this binary's, before the runtime factory takes any lease or opens
 	// the store. The production dispatcher always sets it.
-	Binding *Binding
+	Binding            *Binding
 	version            string
 	inventory          Inventory
 	jobs               JobOperations

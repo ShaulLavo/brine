@@ -47,27 +47,29 @@ func TestRequestsButPingRequireASource(t *testing.T) {
 func TestBindingRefusesAnotherSourceBeforeTheFactory(t *testing.T) {
 	own := boundSource
 	for name, binding := range map[string]*Binding{"other source": {Source: &own}, "no source": {}} {
-		t.Run(name, func(t *testing.T) {
-			fake := &inventoryFake{}
-			server := NewServer("test", fake)
-			server.Binding = binding
-			factoryCalls := 0
-			server.Factory = func(context.Context, string) (*Server, error) {
-				factoryCalls++
-				return nil, nil
-			}
-			wire, err := EncodeRequest(Request{SchemaVersion: SchemaVersion, Op: "inventory", RequestID: "bound", Args: json.RawMessage(`{}`), Source: "0.1.77+2222222222222222222222222222222222222222"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			response, err := server.Handle(context.Background(), strings.NewReader(string(wire)))
-			if response.Error == nil || response.Error.Code != result.HostVersionMismatch || result.ExitCode(err) != 3 || fake.calls != 0 || factoryCalls != 0 {
-				t.Fatalf("response=%+v err=%v inventory=%d factory=%d", response, err, fake.calls, factoryCalls)
-			}
-			if response, err := server.Handle(context.Background(), strings.NewReader(`{"schema_version":1,"op":"ping","request_id":"bound","args":{}}`)); err != nil || !response.OK {
-				t.Fatal("bound dispatcher refused ping", response, err)
-			}
-		})
+		t.Run(name, func(t *testing.T) { assertBindingRefuses(t, binding) })
+	}
+}
+
+func assertBindingRefuses(t *testing.T, binding *Binding) {
+	fake := &inventoryFake{}
+	server := NewServer("test", fake)
+	server.Binding = binding
+	factoryCalls := 0
+	server.Factory = func(context.Context, string) (*Server, error) {
+		factoryCalls++
+		return nil, nil
+	}
+	wire, err := EncodeRequest(Request{SchemaVersion: SchemaVersion, Op: "inventory", RequestID: "bound", Args: json.RawMessage(`{}`), Source: "0.1.77+2222222222222222222222222222222222222222"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := server.Handle(context.Background(), strings.NewReader(string(wire)))
+	if response.Error == nil || response.Error.Code != result.HostVersionMismatch || result.ExitCode(err) != 3 || fake.calls != 0 || factoryCalls != 0 {
+		t.Fatalf("response=%+v err=%v inventory=%d factory=%d", response, err, fake.calls, factoryCalls)
+	}
+	if response, err := server.Handle(context.Background(), strings.NewReader(`{"schema_version":1,"op":"ping","request_id":"bound","args":{}}`)); err != nil || !response.OK {
+		t.Fatal("bound dispatcher refused ping", response, err)
 	}
 }
 

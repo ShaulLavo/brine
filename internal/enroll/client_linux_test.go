@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ShaulLavo/brine/internal/buildsource"
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/result"
@@ -151,6 +152,7 @@ func (f *operatorFake) RunInput(ctx context.Context, c localexec.Command) (local
 	}
 	return localexec.Output{Stdout: data}, err
 }
+
 // enrolledSource is the source the fake installed binary reports in ping.
 const enrolledSource = "fixture+1111111111111111111111111111111111111111"
 
@@ -176,10 +178,42 @@ func fakeClientOptions(t *testing.T) (Options, *operatorFake) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stampTestBinary(t)
 	f := &operatorFake{facts: supported()}
 	f.facts.HostKey = key
 	return Options{Destination: "operator@fixture", Name: "fixture", DeployKeyPath: public, HostBinary: binary, ConfigDir: filepath.Join(dir, "targets")}, f
 }
+
+// stampTestBinary accepts this unstamped test executable as a host binary
+// built at enrolledSource's revision.
+func stampTestBinary(t *testing.T) {
+	t.Helper()
+	original := readHostBinary
+	readHostBinary = func(path string) (HostBinary, error) {
+		raw, err := os.ReadFile(path) // #nosec G304 -- This test's own executable.
+		if err != nil {
+			return HostBinary{}, err
+		}
+		return HostBinary{Bytes: raw, Build: buildsource.BytesSHA256(raw), Source: strings.TrimPrefix(enrolledSource, "fixture+")}, nil
+	}
+	t.Cleanup(func() { readHostBinary = original })
+}
+
+// A binary from a modified tree or without a VCS revision is refused before
+// any SSH command runs, so the host never gets a build it cannot verify.
+func TestEnrollmentRefusesAnUnstampedHostBinaryBeforeTheHostChanges(t *testing.T) {
+	o, f := fakeClientOptions(t)
+	readHostBinary = ReadHostBinary
+	client := Client{Runner: f, Input: strings.NewReader("fixture\n"), Output: &bytes.Buffer{}, Terminal: true}
+	var domain *result.Error
+	if err := client.Run(context.Background(), o); !errors.As(err, &domain) || domain.Code() != result.InvalidUsage {
+		t.Fatal("unstamped host binary accepted", err)
+	}
+	if len(f.commands) != 0 {
+		t.Fatal("commands ran before the binary check", f.commands)
+	}
+}
+
 func TestClientEnrollmentAndUndoWithOperatorSSH(t *testing.T) {
 	o, f := fakeClientOptions(t)
 	var output bytes.Buffer

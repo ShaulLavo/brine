@@ -45,10 +45,16 @@ func (c sourceCheckedClient) Call(ctx context.Context, t transport.Target, reque
 	if !errors.As(err, &domain) || domain.Code() != result.HostVersionMismatch {
 		return envelope, err
 	}
-	// The host changed build since the ping. Ping again for the details.
+	// The host changed build since the ping and refused, so nothing ran.
+	// Ping again only to add the details; a failed ping keeps the refusal.
 	c.matched.Delete(targetKey(t))
-	if recheck := c.check(ctx, t); recheck != nil {
+	recheck := c.check(ctx, t)
+	var detailed *result.Error
+	if errors.As(recheck, &detailed) && detailed.Code() == result.HostVersionMismatch {
 		return result.Envelope{}, recheck
+	}
+	if recheck != nil {
+		return result.Envelope{}, err
 	}
 	return result.Envelope{}, c.mismatch(t, dispatch.PingData{Source: c.source})
 }
