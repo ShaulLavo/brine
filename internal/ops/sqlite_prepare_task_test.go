@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -63,5 +64,28 @@ func TestSQLitePreparationReceiptBindsExactTask(t *testing.T) {
 	}
 	if (TaskOutcome{Receipt: append(raw[:len(raw):len(raw)], ' ')}).Valid(op) {
 		t.Fatal("noncanonical receipt accepted")
+	}
+}
+
+// A client reads the operation over the wire, where it has no requester.
+// Every other field of the receipt's task must still match.
+func TestSQLitePreparationReceiptOverTheWire(t *testing.T) {
+	host := sqliteTaskOperation(SQLitePrepareAbandon)
+	raw := sqliteAbandonReceipt(host)
+	wire, err := json.Marshal(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var op Operation
+	if err = json.Unmarshal(wire, &op); err != nil || op.Requester != "" {
+		t.Fatalf("wire operation %s kept its requester: %v", wire, err)
+	}
+	if !(TaskOutcome{Receipt: raw}).Valid(op) {
+		t.Fatal("wire operation refused its own receipt")
+	}
+	crossed := op
+	crossed.SecretRef = strings.Repeat("e", 64)
+	if (TaskOutcome{Receipt: raw}).Valid(crossed) {
+		t.Fatal("wire operation accepted another input's receipt")
 	}
 }
