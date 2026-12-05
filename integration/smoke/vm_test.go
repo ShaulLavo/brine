@@ -216,15 +216,30 @@ func writeSSHConfig(t *testing.T, dir, adminKey string, vms ...*vm) string {
 	path := filepath.Join(dir, "ssh_config")
 	writeFile(t, path, []byte(config.String()), 0o600)
 	writeFile(t, knownHosts, []byte(known.String()), 0o600)
+	routes := make([]string, 0, len(vms))
 	for _, v := range vms {
 		v.sshConfig = path
+		routes = append(routes, path+" "+v.name)
 	}
+	// If the test hangs, the wrapper reads the same evidence over the same route.
+	appendState(t, "guests", routes)
+	commands := make([]string, 0, len(guestEvidence))
+	for _, e := range guestEvidence {
+		commands = append(commands, e.name+"\t"+e.command)
+	}
+	appendState(t, "evidence", commands)
 	return path
 }
 
 func keygen(t *testing.T, path, comment string) {
 	t.Helper()
 	run(t, time.Minute, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path)
+	// #nosec G304 -- Reads the private key this test just generated.
+	private, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordSecret(t, private)
 }
 
 func run(t *testing.T, timeout time.Duration, name string, args ...string) {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -74,31 +75,50 @@ func (c client) command(ctx context.Context, args ...string) *exec.Cmd {
 // json runs a machine-mode command against the target and returns its data.
 func (c client) json(t *testing.T, timeout time.Duration, args ...string) map[string]any {
 	t.Helper()
-	data, failure := c.try(timeout, args...)
-	if failure != "" {
-		t.Fatalf("%s\n%s", failure, c.diagnose(t, failure))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	data, failure := c.try(ctx, args...)
+	if failure != nil {
+		t.Fatalf("%s\n%s", failure.report, c.diagnose(t, failure.report))
 	}
 	return data
 }
 
-// try runs a machine-mode command and returns its data, or a report of why
-// it did not succeed.
-func (c client) try(timeout time.Duration, args ...string) (map[string]any, string) {
+// commandFailure is a machine-mode command that did not succeed. code and
+// details come only from a well-formed failure envelope of a command that
+// exited on its own; report always says what happened.
+type commandFailure struct {
+	code    string
+	details map[string]any
+	report  string
+}
+
+// try runs a machine-mode command within ctx and returns its data, or why it
+// did not succeed.
+func (c client) try(ctx context.Context, args ...string) (map[string]any, *commandFailure) {
 	args = append(args, "--target", c.target, "--json", "--no-input")
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	cmd := c.command(ctx, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	var envelope struct {
-		OK   bool           `json:"ok"`
-		Data map[string]any `json:"data"`
+		OK    bool           `json:"ok"`
+		Data  map[string]any `json:"data"`
+		Error *struct {
+			Code    string         `json:"code"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
 	}
-	if err != nil || json.Unmarshal(stdout.Bytes(), &envelope) != nil || !envelope.OK {
-		return nil, fmt.Sprintf("brine %s: %v\nstdout: %s\nstderr: %s", strings.Join(args, " "), err, stdout.Bytes(), stderr.Bytes())
+	parsed := json.Unmarshal(stdout.Bytes(), &envelope) == nil
+	if err == nil && parsed && envelope.OK {
+		return envelope.Data, nil
 	}
-	return envelope.Data, ""
+	failure := &commandFailure{report: fmt.Sprintf("brine %s: %v\nstdout: %s\nstderr: %s", strings.Join(args, " "), err, stdout.Bytes(), stderr.Bytes())}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && ctx.Err() == nil && parsed && !envelope.OK && envelope.Error != nil {
+		failure.code, failure.details = envelope.Error.Code, envelope.Error.Details
+	}
+	return nil, failure
 }
 
 var unfinished = regexp.MustCompile(`(?:--operation |operation_id=)([0-9a-f]+)`)

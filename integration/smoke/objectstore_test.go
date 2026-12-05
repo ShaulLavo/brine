@@ -53,6 +53,8 @@ func startObjectStore(t *testing.T, dir, run string, ca authority) objectStore {
 	}
 	ca.issue(t, objectStoreName).write(t, certs, "s3")
 	s := objectStore{access: "smoke" + randomHex(t, 8), secret: randomHex(t, 20)}
+	recordSecret(t, []byte(s.access))
+	recordSecret(t, []byte(s.secret))
 	env := filepath.Join(dir, "s3.env")
 	writeFile(t, env, []byte("ROOT_ACCESS_KEY="+s.access+"\nROOT_SECRET_KEY="+s.secret+"\n"), 0o600)
 	address := runContainer(t, run, "s3", "7070", "--env-file", env, "-v", certs+":/certs:ro",

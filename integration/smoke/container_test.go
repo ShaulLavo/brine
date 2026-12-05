@@ -24,14 +24,12 @@ func runContainer(t *testing.T, run, role, port string, args ...string) string {
 	container := "brine-smoke-" + role + "-" + run
 	docker(t, append([]string{"run", "-d", "--name", container, "--label", "brine-smoke-run=" + run, "-p", "127.0.0.1::" + port}, args...)...)
 	t.Cleanup(func() {
-		// Hang caps, so a stuck Docker CLI cannot block the rest of teardown.
+		if t.Failed() {
+			saveArtifact(t, role+".log", containerLog(container))
+		}
+		// Removal has its own cap, so a slow log read cannot leave the container.
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		if t.Failed() {
-			// #nosec G204 G702 -- Reads the log of the container this test started.
-			out, _ := exec.CommandContext(ctx, "docker", "logs", "--tail", "500", container).CombinedOutput()
-			saveArtifact(t, role+".log", out)
-		}
 		// #nosec G204 G702 -- Removes the container this test started, by its generated name.
 		_ = exec.CommandContext(ctx, "docker", "rm", "-fv", container).Run()
 	})
@@ -40,6 +38,15 @@ func runContainer(t *testing.T, run, role, port string, args ...string) string {
 		t.Fatalf("%s port %q: %v", role, address, err)
 	}
 	return address
+}
+
+// containerLog reads the tail of a container's log under its own cap.
+func containerLog(container string) []byte {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	// #nosec G204 G702 -- Reads the log of a container this test started.
+	out, _ := exec.CommandContext(ctx, "docker", "logs", "--tail", "500", container).CombinedOutput()
+	return out
 }
 
 // loopbackTransport names a service as the guests do, verifies it against ca

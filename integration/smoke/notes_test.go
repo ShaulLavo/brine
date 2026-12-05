@@ -3,6 +3,7 @@
 package smoke
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,14 +55,17 @@ func writeNotes(t *testing.T, guest *vm) {
 
 // restoreNotes runs Brine's isolated restore test until the replica has
 // uploaded every write. The declared row_count invariant fails until then.
+// Every attempt shares the phase's budget.
 func restoreNotes(t *testing.T, c client) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
 	var receipt map[string]any
 	attempts := 0
-	err := within(4*time.Minute, 10*time.Second, func() error {
+	err := within(ctx, 10*time.Second, func(ctx context.Context) error {
 		attempts++
-		data, failure := c.try(3*time.Minute, "restore", "test", "notes", "--database", "main")
-		if failure != "" {
-			return errors.New(failure)
+		data, failure := c.try(ctx, "restore", "test", "notes", "--database", "main")
+		if failure != nil {
+			return errors.New(failure.report)
 		}
 		receipt = data
 		return nil
@@ -70,6 +74,11 @@ func restoreNotes(t *testing.T, c client) {
 		t.Fatalf("restore test never passed:\n%v\n%s", err, c.diagnose(t, err.Error()))
 	}
 	t.Logf("restore test passed on attempt %d: %v", attempts, receipt)
+	checkRestoreReceipt(t, receipt)
+}
+
+func checkRestoreReceipt(t *testing.T, receipt map[string]any) {
+	t.Helper()
 	for path, want := range map[string]string{"integrity_check": "passed", "invariant_check": "passed", "schema.marker": notesMarker} {
 		if got := field(t, receipt, strings.Split(path, ".")...); got != want {
 			t.Errorf("restore receipt %s = %q, want %q", path, got, want)
@@ -81,24 +90,50 @@ func restoreNotes(t *testing.T, c client) {
 // rows and its replica running.
 func notesSurvived(t *testing.T, guest *vm) {
 	probeNotes(t, guest, notesWrites)
-	units := guest.mustRoot(t, "systemctl --machine=brine@.host --user list-units --state=active --no-legend --plain 'brine-litestream-*'")
-	if lines := strings.Split(strings.TrimSpace(units), "\n"); len(lines) != 1 || !strings.HasPrefix(lines[0], "brine-litestream-") {
-		t.Fatalf("want one active replica unit, got:\n%s", units)
+	if units := activeReplicas(t, guest); len(units) != 1 || !strings.HasPrefix(units[0], "brine-litestream-") {
+		t.Fatalf("want one active replica unit, got %q", units)
 	}
 }
 
-// restoreDetectsLoss is the restore test's positive control: with every
-// backup object gone, the same restore test that passed must now fail.
-func restoreDetectsLoss(t *testing.T, c client, store objectStore) {
+// quiesceNotes stops the notes app and its replica through a fenced
+// preparation, so no replica upload can race the deletion that follows.
+// It returns the preparation, the restore point later tests name.
+func quiesceNotes(t *testing.T, c client) string {
+	receipt := c.json(t, 10*time.Minute, "restore", "prepare", "notes", "--database", "main")
+	if units := activeReplicas(t, c.guest); len(units) != 0 {
+		t.Fatalf("replica units still active after preparation: %q", units)
+	}
+	return field(t, receipt, "preparation_id")
+}
+
+// restoreDetectsLoss is the restore test's positive control. The restore
+// test of the prepared point passes, then every backup object goes, and the
+// same test must then report that it found no restore point.
+func restoreDetectsLoss(t *testing.T, c client, store objectStore, point string) {
+	test := []string{"restore", "test", "notes", "--database", "main", "--point", point}
+	checkRestoreReceipt(t, c.json(t, 3*time.Minute, test...))
 	removed := store.destroyBackups(t)
 	if removed == 0 {
 		t.Fatal("the destination held no backup objects to remove")
 	}
-	_, failure := c.try(3*time.Minute, "restore", "test", "notes", "--database", "main")
-	if failure == "" {
+	if left := store.backups(t); len(left) != 0 {
+		t.Fatalf("%d backup objects remain after deletion: %q", len(left), left)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	_, failure := c.try(ctx, test...)
+	if failure == nil {
 		t.Fatal("restore test passed with every backup object deleted")
 	}
-	t.Logf("with %d backup objects deleted, the restore test refused:\n%s\n%s", removed, failure, c.operationReport(failure))
+	if failure.code != "restore_test_failed" || failure.details["check"] != "restore_point" {
+		t.Fatalf("want a restore_point failure, got %q %v:\n%s\n%s", failure.code, failure.details, failure.report, c.operationReport(failure.report))
+	}
+	t.Logf("with %d backup objects deleted, the restore test reported %v", removed, failure.details)
+}
+
+func activeReplicas(t *testing.T, guest *vm) []string {
+	t.Helper()
+	return strings.Fields(guest.mustRoot(t, "systemctl --machine=brine@.host --user list-units --state=active --no-legend --plain 'brine-litestream-*' | cut -d' ' -f1"))
 }
 
 type notesReply struct {

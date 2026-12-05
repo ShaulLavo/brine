@@ -176,8 +176,8 @@ func checkSmokeWorkflow(t *testing.T, jobs map[string]job) {
 		t.Fatal("smoke must keep its failure evidence where the upload step reads it")
 	}
 	evidence := workflowStepIndex(t, smoke.Steps, step{Uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"})
-	if evidence != len(smoke.Steps)-1 || smoke.Steps[evidence].If != "failure()" || smoke.Steps[evidence].With["path"] != "${{ runner.temp }}/smoke-evidence" {
-		t.Fatal("smoke must upload its evidence last, and only when it fails")
+	if evidence != len(smoke.Steps)-1 || smoke.Steps[evidence].If != "failure()" || smoke.Steps[evidence].With["path"] != "${{ runner.temp }}/smoke-evidence" || smoke.Steps[evidence].With["if-no-files-found"] != "error" {
+		t.Fatal("smoke must upload its evidence last, only when it fails, and never an empty set")
 	}
 	for index, s := range smoke.Steps {
 		if s.If != "" && index != evidence {

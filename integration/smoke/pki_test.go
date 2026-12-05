@@ -80,11 +80,13 @@ func sign(t *testing.T, template *x509.Certificate, parent *authority) authority
 	if err != nil {
 		t.Fatal(err)
 	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	recordSecret(t, keyPEM)
 	return authority{
 		cert:    cert,
 		key:     key,
 		certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-		keyPEM:  pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+		keyPEM:  keyPEM,
 	}
 }
 

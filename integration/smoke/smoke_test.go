@@ -133,9 +133,11 @@ func deployLegs(t *testing.T, e env, guest *vm) {
 	if !notes {
 		return
 	}
+	var point string
 	chain(t, "notes-after", []leg{
 		{"survived", func(t *testing.T) { notesSurvived(t, guest) }},
-		{"restore-detects-lost-backup", func(t *testing.T) { restoreDetectsLoss(t, c, e.store) }},
+		{"quiesce", func(t *testing.T) { point = quiesceNotes(t, c) }},
+		{"restore-detects-lost-backup", func(t *testing.T) { restoreDetectsLoss(t, c, e.store, point) }},
 	})
 }
 

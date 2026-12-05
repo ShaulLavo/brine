@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -30,6 +31,46 @@ func saveArtifact(t *testing.T, name string, data []byte) {
 	if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
 		t.Logf("artifact %s: %v", name, err)
 	}
+}
+
+// stateLock serializes appends to the wrapper's state files from parallel legs.
+var stateLock sync.Mutex
+
+// appendState adds lines to a file in the wrapper's BRINE_SMOKE_STATE.
+// Without the variable it does nothing.
+func appendState(t *testing.T, name string, lines []string) {
+	t.Helper()
+	root := os.Getenv("BRINE_SMOKE_STATE")
+	if root == "" || len(lines) == 0 {
+		return
+	}
+	stateLock.Lock()
+	defer stateLock.Unlock()
+	// #nosec G304 G703 -- A fixed file name under the wrapper's private state directory.
+	file, err := os.OpenFile(filepath.Join(root, name), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.WriteString(strings.Join(lines, "\n") + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err = file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// recordSecret lists a secret for the wrapper's evidence scan. A PEM or
+// OpenSSH key is listed line by line, so a fragment of it is found too.
+func recordSecret(t *testing.T, secret []byte) {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(string(secret), "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) >= 16 && !strings.HasPrefix(line, "-----") {
+			lines = append(lines, line)
+		}
+	}
+	appendState(t, "secrets", lines)
 }
 
 // guestEvidence is what a failed run keeps from a guest before it is killed.
@@ -62,13 +103,12 @@ func randomHex(t *testing.T, bytes int) string {
 	return hex.EncodeToString(b)
 }
 
-// within retries attempt every interval until it succeeds or the phase cap
-// passes, and returns the last failure.
-func within(cap, interval time.Duration, attempt func() error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), cap)
-	defer cancel()
+// within retries attempt every interval until it succeeds or ctx ends, and
+// returns the last failure. Each attempt runs within ctx, so no attempt
+// outlives the phase.
+func within(ctx context.Context, interval time.Duration, attempt func(context.Context) error) error {
 	for {
-		err := attempt()
+		err := attempt(ctx)
 		if err == nil {
 			return nil
 		}
