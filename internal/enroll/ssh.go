@@ -3,7 +3,10 @@ package enroll
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/ShaulLavo/brine/internal/inventory"
 )
 
 const defaultOperatorPolicy = `schema_version = 1
@@ -22,7 +25,13 @@ pids_limit = 128
 [allowed_secrets]
 `
 
+const sshPolicyPath = "/etc/ssh/sshd_config.d/00-brine-brine.conf"
+
 const sshPolicy = `Match User brine
+    AuthenticationMethods publickey
+    PubkeyAuthentication yes
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
     ForceCommand /usr/bin/env BRINE_AUTHENTICATED=deploy /usr/local/bin/brine host serve
     AuthorizedKeysFile /etc/ssh/brine/authorized_keys/%u
     AuthorizedKeysCommand none
@@ -36,13 +45,6 @@ const sshPolicy = `Match User brine
     AllowStreamLocalForwarding no
 Match all
 `
-
-var sshConnections = []string{
-	"user=brine,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22",
-	"user=brine,host=localhost,addr=::1,laddr=::1,lport=22",
-	"user=brine,host=remote.example,addr=192.0.2.1,laddr=198.51.100.1,lport=22",
-	"user=brine,host=remote.example,addr=2001:db8::1,laddr=2001:db8::2,lport=2222",
-}
 
 func checkSSHValues(out string, want map[string]string) error {
 	seen := map[string]bool{}
@@ -79,7 +81,27 @@ func checkForcedSSH(out string) error {
 	if err := checkGlobalSSH(out); err != nil {
 		return err
 	}
-	return checkSSHValues(out, map[string]string{"forcecommand": "/usr/bin/env BRINE_AUTHENTICATED=deploy /usr/local/bin/brine host serve", "authorizedkeysfile": "/etc/ssh/brine/authorized_keys/%u", "authorizedkeyscommand": "none", "authorizedprincipalsfile": "none", "allowtcpforwarding": "no", "allowagentforwarding": "no", "x11forwarding": "no", "permittty": "no", "permittunnel": "no", "gatewayports": "no", "allowstreamlocalforwarding": "no"})
+	if err := checkSSHValues(out, map[string]string{"forcecommand": "/usr/bin/env BRINE_AUTHENTICATED=deploy /usr/local/bin/brine host serve", "authorizedkeysfile": "/etc/ssh/brine/authorized_keys/%u", "authorizedkeyscommand": "none", "authorizedprincipalsfile": "none", "allowtcpforwarding": "no", "allowagentforwarding": "no", "x11forwarding": "no", "permittty": "no", "permittunnel": "no", "gatewayports": "no", "allowstreamlocalforwarding": "no"}); err != nil {
+		return err
+	}
+	return checkKeyOnlySSH(out)
+}
+
+// sshPolicyLogin is the authentication part of Brine's Match User brine
+// block. Enrollment requires every value it writes, not only key-only.
+var sshPolicyLogin = slices.Concat(inventory.SSHKeyOnly, []inventory.SSHSetting{{Name: "passwordauthentication", Value: "no"}, {Name: "kbdinteractiveauthentication", Value: "no"}})
+
+// checkKeyOnlySSH refuses a brine login whose effective authentication differs
+// from Brine's policy, naming the setting another sshd source made win.
+func checkKeyOnlySSH(out string) error {
+	setting, value := inventory.SSHViolation(out, sshPolicyLogin)
+	if setting == "" {
+		return nil
+	}
+	if len(value) > 64 {
+		value = value[:64]
+	}
+	return fmt.Errorf("SSH login for the brine user does not match Brine's key-only policy: effective %s is %q; an sshd setting that matches before Match User brine in %s wins. Fix that setting and retry", setting, value, sshPolicyPath)
 }
 
 // Client environment permits locale patterns and exact display-only names.
