@@ -80,6 +80,7 @@ func TestFailureDetailsMatchErrorKind(t *testing.T) {
 		{"spec", SpecError(nil, SpecDiagnostics{Field: "domains", Reason: "spec.required", Problem: "required array of ASCII DNS domain strings is missing"}), `{"code":"spec_invalid","message":"The app spec is invalid; error.details names the field and the problem.","retryable":false,"details":{"field":"domains","reason":"spec.required","problem":"required array of ASCII DNS domain strings is missing"}}`},
 		{"restore", RestoreTestError(nil, RestoreTestDiagnostics{Check: RestoreCheckInvariant, Reason: "invariant_failed", Invariant: &InvariantMismatch{Kind: "row_count", Table: "notes", Expected: 4, Actual: 3}}), `{"code":"restore_test_failed","message":"The isolated restore test failed; error.details names the check and its reason.","retryable":false,"details":{"check":"invariant","reason":"invariant_failed","invariant":{"kind":"row_count","table":"notes","expected":4,"actual":3}}}`},
 		{"transport", TransportError(nil, TransportDiagnostics{Operation: "plan", Reason: "output_limit"}), `{"code":"transport_failure","message":"The SSH transport failed; reconcile before retrying any mutation.","retryable":false,"details":{"operation":"plan","reason":"output_limit"}}`},
+		{"enrollment", EnrollmentRefusal(nil, EnrollmentDiagnostics{Facts: []RefusedFact{{Fact: "versions.podman", Reason: "unknown"}}}), `{"code":"enrollment_refused","message":"Enrollment refused by host inventory; error.details names each refused host fact.","retryable":false,"details":{"facts":[{"fact":"versions.podman","reason":"unknown"}]}}`},
 	}
 	for _, tt := range tests {
 		raw, err := json.Marshal(Failure("brine plan", tt.err).Error)
@@ -89,5 +90,9 @@ func TestFailureDetailsMatchErrorKind(t *testing.T) {
 	}
 	if got := SpecError(nil, SpecDiagnostics{Field: "name", Reason: "spec.invalid_type", Problem: "expected a string"}).Error(); got != "The app spec is invalid at name: expected a string (spec.invalid_type)." {
 		t.Fatalf("human spec error %q", got)
+	}
+	refusal := EnrollmentRefusal(nil, EnrollmentDiagnostics{Facts: []RefusedFact{{Fact: "versions.podman", Reason: "unknown"}, {Fact: "packages.uidmap", Reason: "missing"}}})
+	if got := refusal.Error(); got != "Enrollment refused by host inventory: versions.podman unknown, packages.uidmap missing." {
+		t.Fatalf("human enrollment error %q", got)
 	}
 }

@@ -300,7 +300,13 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, lock.Close()) }()
+	defer func() {
+		// Join only a real close failure, so a refusal stays a bare domain
+		// error that is printed once.
+		if closeErr := lock.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	lockInfo, err := lock.Stat()
 	if err != nil {
 		return nil, err
@@ -1121,7 +1127,7 @@ func (p probeRunner) CaptureStdout(ctx context.Context, limit int, path string, 
 	if limit <= 0 {
 		return localexec.Capture{}, localexec.ErrOutputLimit
 	}
-	r, err := p.executor.Execute(ctx, localexec.Command{Path: path, Args: args, Timeout: 30 * time.Second, Dir: "/tmp"})
+	r, err := p.executor.Execute(ctx, localexec.Command{Path: path, Args: args, Timeout: probeTimeout, Dir: "/tmp"})
 	out := localexec.Capture{Stdout: r.Stdout, Overflow: r.Truncated || len(r.Stdout) > limit}
 	if len(out.Stdout) > limit {
 		out.Stdout = out.Stdout[:limit]
@@ -1130,7 +1136,7 @@ func (p probeRunner) CaptureStdout(ctx context.Context, limit int, path string, 
 }
 
 func (p probeRunner) RunStdout(ctx context.Context, path string, args ...string) (string, error) {
-	r, err := p.executor.Execute(ctx, localexec.Command{Path: path, Args: args, Timeout: 30 * time.Second, Dir: "/tmp"})
+	r, err := p.executor.Execute(ctx, localexec.Command{Path: path, Args: args, Timeout: probeTimeout, Dir: "/tmp"})
 	if r.Truncated {
 		return "", errors.New("enrollment probe output truncated")
 	}
