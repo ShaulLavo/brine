@@ -49,9 +49,10 @@ func (n NetworkProbes) Registry(ctx context.Context, host string) (bool, error) 
 	if !validRegistryHost(host) {
 		return false, errProbe
 	}
-	transport := &http.Transport{Proxy: nil, DialContext: n.dial, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: n.roots}, DisableKeepAlives: true, MaxResponseHeaderBytes: 8 << 10, ResponseHeaderTimeout: ProbeTimeout}
+	// The caller's context is the only deadline, as for TLS; Reader bounds it with ProbeTimeout.
+	transport := &http.Transport{Proxy: nil, DialContext: n.dial, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: n.roots}, DisableKeepAlives: true, MaxResponseHeaderBytes: 8 << 10}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: ProbeTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return false, errProbe

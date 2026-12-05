@@ -143,3 +143,16 @@ func TestReadinessDockerHubUsesExistingAPIOriginWithoutRedirect(t *testing.T) {
 		}
 	}
 }
+
+func TestReadinessRegistryStopsWithCallerContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	release := make(chan struct{})
+	n, _ := fixtureNetwork(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		cancel() // The registry stalls before headers; only the caller's context can end the probe.
+		<-release
+	}))
+	t.Cleanup(func() { close(release) }) // Runs before server.Close, which waits for the handler.
+	if ok, err := n.Registry(ctx, "example.com"); ok || !errors.Is(err, context.Canceled) {
+		t.Fatal(ok, err)
+	}
+}
