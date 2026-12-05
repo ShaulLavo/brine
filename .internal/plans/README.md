@@ -17,6 +17,7 @@ Start with [the roadmap](../PLAN.md) and [decisions](../../docs/DECISIONS.md), t
 | 09 | [Managed SpacetimeDB](09-spacetimedb.md) | Retired experiment. See D13. |
 | 10 | [Easy app data](10-easy-data.md) | Environment contract, schema files in the app repo, init without sudo, one-command first deploy |
 | 11 | [Delivered app files](11-app-files.md) | Read-only, content-addressed `[[files]]` bound into plans and releases (D15) |
+| 12 | [Brainless deploys](12-brainless-deploys.md) | In-place host upgrades with store migrations, release binaries, one-command `brine deploy`, smoke VM in CI |
 
 ## Prompt for an implementation agent
 
