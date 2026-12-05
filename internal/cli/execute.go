@@ -123,7 +123,21 @@ func ExecuteWithRuntime(deps Dependencies, args []string, lifecycle RuntimeLifec
 	if err != nil {
 		fmt.Fprintln(deps.Stderr, "error:", err)
 	}
+	if err != nil && !machine {
+		printDetails(deps.Stderr, err)
+	}
 	return err
+}
+
+// printDetails shows a human the details JSON output puts in error.details.
+func printDetails(w io.Writer, err error) {
+	var domain *result.Error
+	if !errors.As(err, &domain) {
+		return
+	}
+	for _, line := range domain.DetailLines() {
+		fmt.Fprintln(w, "  "+line)
+	}
 }
 
 // Encoders may accept a nil-error short write, so check the final boundary once.

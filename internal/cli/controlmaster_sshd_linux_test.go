@@ -470,31 +470,47 @@ func startCLISSHDProcess(t *testing.T, dir, sshdBin, cfgPath string) string {
 		_ = logFile.Close()
 		t.Fatalf("start sshd: %v", err)
 	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
+	exited := make(chan struct{})
+	go func() {
 		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-exited
 		_ = logFile.Close()
 	})
-	waitForCLISSHDReady(t, logPath)
+	waitForCLISSHDReady(t, logPath, exited)
 	return logPath
 }
 
-func waitForCLISSHDReady(t *testing.T, logPath string) {
+// cliSSHDStartCap bounds sshd startup far above any healthy start on a loaded
+// host. It fails through t.Fatal, so cleanup still kills the sshd.
+const cliSSHDStartCap = 2 * time.Minute
+
+// waitForCLISSHDReady fails as soon as sshd exits, or at cliSSHDStartCap if
+// sshd neither listens nor exits.
+func waitForCLISSHDReady(t *testing.T, logPath string, exited <-chan struct{}) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		// #nosec G304 -- Read test sshd log inside temporary test directory.
-		raw, _ := os.ReadFile(logPath)
-		if strings.Contains(string(raw), "Server listening on") {
-			return
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	limit := time.NewTimer(cliSSHDStartCap)
+	defer limit.Stop()
+	for !strings.Contains(readCLISSHDLog(logPath), "Server listening on") {
+		select {
+		case <-exited:
+			t.Fatalf("sshd exited before listening:\n%s", readCLISSHDLog(logPath))
+		case <-limit.C:
+			t.Fatalf("sshd did not listen within %v:\n%s", cliSSHDStartCap, readCLISSHDLog(logPath))
+		case <-ticker.C:
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func readCLISSHDLog(logPath string) string {
 	// #nosec G304 -- Read test sshd log inside temporary test directory.
 	raw, _ := os.ReadFile(logPath)
-	t.Fatalf("sshd did not start:\n%s", raw)
+	return string(raw)
 }
 
 func writeCLITargetConfig(t *testing.T, dir, clientKeyPath, hostKeyPub string) string {

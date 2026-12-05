@@ -119,6 +119,9 @@ func (s *scriptedSSH) RunInput(_ context.Context, command localexec.Command) (lo
 // testHostBinary uses this test executable as an ELF for the local machine.
 func testHostBinary(t *testing.T) (HostBinary, string) {
 	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the scripted host needs this test binary to be a Linux ELF")
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -177,6 +180,9 @@ func TestUpgradeClientReportsUnknownOutcomeWithoutAnEnvelope(t *testing.T) {
 // /var/lib/brine, without the root ownership the real host sets.
 func localUpgradeScript(t *testing.T, root string, stdin []byte, build string) ([]byte, error) {
 	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the upload script runs on a Linux host's coreutils")
+	}
 	script := strings.ReplaceAll(upgradeScript, "/var/lib/brine", root)
 	script = strings.ReplaceAll(script, " -o root -g root", "")
 	// #nosec G204 -- Runs the fixed upload script with test paths.
