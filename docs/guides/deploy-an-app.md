@@ -20,17 +20,6 @@ You need:
 - A server whose SSH host key your machine already trusts. Enrollment connects with `StrictHostKeyChecking=yes`, so run `ssh root@server.example.com true` once first and accept the key.
 - Outbound HTTPS from the server. Enrollment downloads pinned Litestream on the server and installs missing Debian packages.
 
-```mermaid
-flowchart LR
-  deploy["brine deploy brine.toml --yes"] --> result{"exit status"}
-  result -- "0" --> ok["app is live, or nothing changed"]
-  result -- "4 or 5" --> fix["fix policy, input or host"] --> deploy
-  result -- "130" --> deploy
-  result -- "6" --> inspect["status, diagnose, reconcile"]
-```
-
-*A policy refusal or conflict sends you back to fix the input. An interrupted wait is resumed by the same command. Exit 6 leaves the loop for the recovery commands.*
-
 ## Create a local app definition
 
 In an existing project directory, run the following command. Replace each
@@ -44,8 +33,9 @@ Review with `a` then `y`, or use `--yes` to
 create only `brine.toml`. Without approval, machine and nonterminal invocations
 preview the same content. Existing identical files are unchanged; other paths
 are never overwritten. Init makes no host changes and does not check image
-availability or host policy. It prints a connected `plan` command as its next
-step; after you enroll a target, [deploy the app](#deploy-the-app) instead. See
+availability or host policy. Human output shows a `tui --spec` review as
+`Next`, and machine output carries a connected `plan` command as its hint.
+After you enroll a target, [deploy the app](#deploy-the-app) instead. See
 the [init contract](../CONTRACTS.md#local-initialization).
 
 ## What enrollment changes on the server
@@ -149,13 +139,13 @@ If the connection drops, run `permissions status` with the same key. Never inven
 
 1. Write `brine.toml` for your app, or use the one `brine init` made. The [configuration reference](../reference/configuration.md#app-definition-brinetoml) lists every key.
 
-2. Review the deployment without changing anything:
+2. Preview the deployment. This reads the server and does not apply changes:
 
    ```sh
-   ./brine deploy brine.toml --target mybox
+   ./brine deploy brine.toml --target mybox --no-input
    ```
 
-   Brine reads the file, plans against the server and prints the release plan ID, its kind (`create`, `update` or `no-op`), the diff, the image, port and domains. In a terminal it then asks `Type yes to approve these steps:`. With `--no-input` or `--json` it stops after the review.
+   Brine reads the file, plans against the server and prints the release plan ID, its kind (`create`, `update` or `no-op`), the diff, the image, port and domains, then stops. Without `--no-input`, a terminal asks `Type yes to approve these steps:` after the review.
 
 3. Deploy:
 
@@ -163,7 +153,7 @@ If the connection drops, run `permissions status` with the same key. Never inven
    ./brine deploy brine.toml --target mybox --yes
    ```
 
-   Brine applies the plan, saves the operation ID and waits for the release. On the server, the release checks the container directly, then checks every domain over HTTPS through Caddy, using `[health]` from `brine.toml`. Only then does it commit. A failed check rolls the release back. When the release succeeds, Brine prints `Deployment completed.` and exits 0.
+   Brine applies the plan, saves the operation ID and waits for the release. On the server, the release checks the container directly, then checks every domain over HTTPS through Caddy, using `[health]` from `brine.toml`. Only then does it commit. A failed check makes Brine attempt a rollback. When the release succeeds, Brine prints `Deployment completed.` and exits 0.
 
 4. Check the app and its logs:
 
@@ -172,7 +162,7 @@ If the connection drops, run `permissions status` with the same key. Never inven
    ./brine logs hello --target mybox --tail 50
    ```
 
-An app with `[[databases]]` goes through the same command. The review adds data preparation, backup credentials and schema initialization, and the first deploy needs `--backup-credentials FILE`. See [Using a database](../using-a-database.md#deploy-with-one-command).
+An app with `[[databases]]` goes through the same command. The review adds data preparation, backup credentials and schema initialization, and the first deploy needs `--backup-credentials FILE` unless the credentials were already delivered. See [Using a database](../using-a-database.md#deploy-with-one-command).
 
 ### From a script or an agent
 
@@ -182,7 +172,9 @@ Add `--json --no-input`:
 ./brine deploy brine.toml --target mybox --yes --json --no-input
 ```
 
-stdout carries one JSON envelope. On success, `data.review.release` holds the plan (`plan_id`, `kind`, `diff`), and `data.steps` lists each step with its `name`, `plan_id`, `idempotency_key`, `operation_id` and `complete`. Without `--yes`, the same command returns only the review and changes nothing, so an agent can show the review before it deploys. A failure envelope carries the same `data.steps`, so you can read the operation ID from it.
+stdout carries one JSON envelope. `data.steps` lists each step with its `name` and `complete`, plus `plan_id`, `idempotency_key` and `operation_id` once that step has them. `data.review.release` holds the release plan (`plan_id`, `kind`, `diff`) when one was built. Expect any of these to be absent: a first persistent deploy reviews data preparation before any release plan exists, and an early failure stops before a step gets an ID or key. Without `--yes`, the same command returns only the review and does not apply changes, so an agent can show the review before it deploys. A failure envelope carries the same `data.steps`, so read the operation ID from it when present.
+
+Common cases:
 
 | Exit | Code | Meaning | What to do |
 | --- | --- | --- | --- |
@@ -190,8 +182,10 @@ stdout carries one JSON envelope. On success, `data.review.release` holds the pl
 | 2 | `spec_invalid`, `invalid_usage` | `brine.toml` or the arguments are invalid. | Fix the field the error names. |
 | 4 | `policy_refused` | The operator policy does not allow the image registry or a domain. | [Allow your registry and domain](#allow-your-registry-and-domain). |
 | 5 | `conflict` | The plan is a conflict, the server changed after the review, or another `brine deploy` of the same file to the same target is running. | Read the review, fix the input or wait, and run the command again. |
-| 6 | `recovery_required` | A step ended as `failed`, `rolled_back` or `recovery_required`. | Read the operation, then see [Recover from an uncertain outcome](#recover-from-an-uncertain-outcome). |
-| 130 | `interrupted` | You pressed Ctrl-C, or the wait ran past 16 minutes. The operation keeps running on the server. | Run the same command again. |
+| 6 | `recovery_required` | A step ended as `failed`, `rolled_back` or `recovery_required`. | Run `brine status --operation OPERATION_ID` first. After `failed` or `rolled_back`, fix the cause and run the command again. Use the [recovery commands](#recover-from-an-uncertain-outcome) only when the operation state is `recovery_required`. |
+| 130 | `interrupted` | You pressed Ctrl-C, or the wait for one operation ran past 16 minutes. The operation keeps running on the server. | Run the same command again. |
+
+Other typed errors exist, for example `policy_registry_denied` (exit 4), `input_required` (exit 2) and `transport_failure` (exit 1, also returned when an SSH poll hits its deadline). [CONTRACTS](../CONTRACTS.md#error-codes-and-exit-categories) lists every code.
 
 On a nonzero exit after the server accepted an operation, stderr names it:
 
@@ -205,8 +199,8 @@ Brine keeps a private journal of each step's plan ID, idempotency key and operat
 
 - waits for an operation it already started, using the saved key, and never starts a second one;
 - starts a fresh attempt after a release that ended `failed` or `rolled_back`;
-- stops with exit 6 when a step is `recovery_required`, until you resolve it;
-- applies nothing when the new plan is `no-op`, so a repeat of a finished deploy exits 0 without touching the server.
+- stops with exit 6 when a step is `recovery_required`. Settling it with `reconcile` or `resolve` does not let the same command continue, because the journal keeps the original operation ID;
+- applies nothing when the new plan is `no-op`, so a repeat of a finished deploy exits 0 and does not apply changes.
 
 Changing `brine.toml` or a file it delivers starts a new journal, and the next run is a new deployment.
 
