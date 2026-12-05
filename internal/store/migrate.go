@@ -64,9 +64,41 @@ func migrateOne(ctx context.Context, db *sql.DB, steps []migration, target int) 
 	return false, tx.Commit()
 }
 
+// UnfinishedError refuses an upgrade while operations are not terminal. An
+// operation accepted just before admission closed is one of them.
+type UnfinishedError struct{ Operations []string }
+
+func (e *UnfinishedError) Error() string { return "control store has unfinished operations" }
+
+// refuseUnfinished reads operation states with a query every schema since the
+// baseline answers, so it works before migration.
+func refuseUnfinished(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, "SELECT id FROM operations WHERE state NOT IN ('succeeded','failed','rolled_back','recovery_required') ORDER BY id LIMIT 33")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(ids) != 0 {
+		return &UnfinishedError{Operations: ids}
+	}
+	return nil
+}
+
 // StageUpgrade runs as the runner while the caller holds the exclusive
 // admission lease with admission closed (host.StageUpgradeStore), so no other
-// connection has the store open. It checkpoints
+// connection has the store open. It refuses unfinished operations with
+// *UnfinishedError, then checkpoints
 // the live WAL into control.db, copies the store with VACUUM INTO to
 // UpgradeStageName in the same directory, migrates the copy to SchemaVersion,
 // checkpoints and closes it, and runs the open-time catalog checks on it. The
@@ -137,6 +169,9 @@ func copyLiveStore(ctx context.Context, dir, stage string, target int) (err erro
 	}
 	if version < baselineVersion || version > target {
 		return &SchemaError{Version: version}
+	}
+	if err := refuseUnfinished(ctx, live); err != nil {
+		return err
 	}
 	if err := checkpointTruncate(ctx, live); err != nil {
 		return err

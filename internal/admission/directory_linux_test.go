@@ -59,13 +59,12 @@ func mustClose(t *testing.T, c interface{ Close() error }) {
 	}
 }
 
-func assertOpen(t *testing.T, d *Directory, open bool) State {
+func assertOpen(t *testing.T, d *Directory, open bool) {
 	t.Helper()
 	s, err := d.Read(context.Background())
 	if err != nil || s.Open != open {
 		t.Fatalf("state: %+v, %v; want open=%v", s, err, open)
 	}
-	return s
 }
 
 func TestProtectedArtifacts(t *testing.T) {
@@ -238,5 +237,27 @@ func TestFileOwnerCheckIndependentlyOfDirectoryOwner(t *testing.T) {
 		if !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("file %s: %v", name, err)
 		}
+	}
+}
+
+func TestSetOpenReplacesMarker(t *testing.T) {
+	d, path := fixture(t)
+	if err := d.SetOpen(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	assertOpen(t, d, false)
+	if _, err := d.Acquire(t.Context()); !errors.Is(err, ErrClosed) {
+		t.Fatal("closed marker admitted a lease", err)
+	}
+	if err := d.SetOpen(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	assertOpen(t, d, true)
+	info, err := os.Stat(filepath.Join(path, "state.json"))
+	if err != nil || info.Mode().Perm() != 0644 {
+		t.Fatal("marker mode", info, err)
+	}
+	if _, err := os.Lstat(filepath.Join(path, ".state.json.new")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("staged marker left behind", err)
 	}
 }

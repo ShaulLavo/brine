@@ -77,7 +77,7 @@ Making `authorized_keys` root-owned isn't enough. If the runner owns any parent 
 
 Enrollment therefore makes the runner's home operator-owned (`root:<runner>`, mode `0755`) and its `.ssh` root-owned (`0755`) and empty after verification. The deploy key lives outside the home at `/etc/ssh/brine/authorized_keys/<runner>` (root-owned `0644`), under root-owned `0755` directories. Writable state remains in runner-owned `.config`, `.local`, `.cache` and Brine state subdirectories.
 
-Ownership alone cannot rule out alternate authorization sources in remote-only SSH Match branches. Enrollment now changes SSH configuration through one root-owned `0644`, journaled drop-in, `/etc/ssh/sshd_config.d/00-brine-<runner>.conf`. Its runner-only Match block forces `/usr/bin/env BRINE_AUTHENTICATED=deploy /usr/local/bin/brine host serve` for every login (including certificate authorization), forces the external key path, disables authorized-key commands and principals files, and disables PTY, TCP/agent/X11/stream-local forwarding, tunnels and gateway ports. This replaces the earlier claim that enrollment avoids changing SSH configuration; other users retain their existing settings. The main configuration must begin with Debian's unconditional `Include /etc/ssh/sshd_config.d/*.conf`, and no earlier-sorting drop-in may precede Brine's policy. Arbitrary later Include and Match syntax is evaluated by sshd, not a hand-written authorization-source parser.
+Ownership alone cannot rule out alternate authorization sources in remote-only SSH Match branches. Enrollment now changes SSH configuration through one root-owned `0644`, journaled drop-in, `/etc/ssh/sshd_config.d/00-brine-<runner>.conf`. Its runner-only Match block makes the login key-only (`AuthenticationMethods publickey`, `PubkeyAuthentication yes`, `PasswordAuthentication no`, `KbdInteractiveAuthentication no`), forces `/usr/bin/env BRINE_AUTHENTICATED=deploy /usr/local/bin/brine host serve` for every login (including certificate authorization), forces the external key path, disables authorized-key commands and principals files, and disables PTY, TCP/agent/X11/stream-local forwarding, tunnels and gateway ports. Enrollment refuses when the effective `sshd -T` result for any checked brine connection is not key-only, and `brine doctor --target` reports `ssh_password_login` when the runner-visible configuration for the brine login is not key-only. Enrollment never rewrites an earlier enrollment's policy; operators add the drop-in in [troubleshooting](troubleshooting.md#doctor-reports-ssh_password_login). This replaces the earlier claim that enrollment avoids changing SSH configuration; other users retain their existing settings. The main configuration must begin with Debian's unconditional `Include /etc/ssh/sshd_config.d/*.conf`, and no earlier-sorting drop-in may precede Brine's policy. Arbitrary later Include and Match syntax is evaluated by sshd, not a hand-written authorization-source parser.
 
 `PermitUserEnvironment` cannot appear inside Match on the supported OpenSSH server. Enrollment does not change it: its effective global value must already be exactly `no`, never `yes` or a variable pattern, for every tested IPv4/IPv6 loopback and remote connection specification. The same specifications verify every forced runner setting. The staged full configuration must pass `sshd -t` before promotion and SSH reload. Known promotion/reload failure restores journal-verified original state and reloads it. An unknown reload outcome keeps a durable marker and refuses automatic apply retries; explicit operator undo restores and validates the on-disk original before reloading. Undo removes only verified Brine-owned policy, key files and directories and reloads SSH.
 
@@ -424,3 +424,32 @@ retry.
 Prior art: Kubernetes controllers reconcile only the objects they own and
 leave foreign objects to their owners; systemd `start` of one unit never
 resets another failed unit (`reset-failed` is explicit).
+
+## D17. Brine upgrades in place
+
+An enrolled host's binary and control store move forward together through
+`brine upgrade`. Re-enrollment is never an upgrade path, and there is no
+downgrade once an upgraded host has accepted writes.
+
+The new binary drives its own upgrade, so the installed binary needs no
+upgrade support beyond answering `ping`. The store moves forward through an
+ordered list of Go migrations, one transaction each, that keep every row:
+release history, recovery records and retained plans still resolve after an
+upgrade. The upgrade migrates a staged copy under the exclusive admission
+fence, publishes the binary and store together, and verifies them through the
+forced command's own entry point before it commits. Until it commits, a
+failure or an interrupted run restores both backups; after it commits, nothing
+rolls back, because deploys may already have written to the new store. The
+[in-place host upgrade contract](CONTRACTS.md#in-place-host-upgrade) gives the
+steps.
+
+Client and host must run the same source, the version plus its Git revision.
+Connected commands refuse a host that runs another build and name the
+`brine upgrade` command for it, so a client never speaks a protocol or store
+shape the host does not have. Builds from a modified tree claim no source and
+never match.
+
+Prior art: Dokku upgrades through its package and migrates plugin state in
+place without re-provisioning. SQLite's `VACUUM INTO` and the
+`PRAGMA user_version` counter give a consistent copy and a single schema
+counter, so no separate migration table or tool is needed.

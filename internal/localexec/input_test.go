@@ -82,3 +82,21 @@ func TestInputStderrTailRemainsBounded(t *testing.T) {
 		t.Fatal(string(capture.data), capture.overflow)
 	}
 }
+
+func TestRunInputPassesExtraFilesFromDescriptorThree(t *testing.T) {
+	lease, err := os.CreateTemp(t.TempDir(), "lease")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lease.Close() })
+	if _, err := lease.WriteString("inherited"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lease.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	out, err := ExecRunner{}.RunInput(t.Context(), Command{Path: "sh", Args: []string{"-c", "cat <&3"}, OutputLimit: 1024, ExtraFiles: []*os.File{lease}})
+	if err != nil || string(out.Stdout) != "inherited" {
+		t.Fatal(string(out.Stdout), string(out.Stderr), err)
+	}
+}

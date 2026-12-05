@@ -208,19 +208,11 @@ func decodeSuccessResponse(command, op string, fields map[string]json.RawMessage
 		}
 		value = lines
 	case "ping":
-		ping, err := strictjson.Object(fields["data"], "server_version", "protocol_versions")
+		ping, err := DecodePing(fields["data"])
 		if err != nil {
 			return invalid()
 		}
-		serverVersion, err := strictjson.Value[string](ping["server_version"])
-		if err != nil || serverVersion == "" {
-			return invalid()
-		}
-		versions, err := strictjson.Value[[]int](ping["protocol_versions"])
-		if err != nil || len(versions) != 1 || versions[0] != SchemaVersion {
-			return invalid()
-		}
-		value = PingData{serverVersion, versions}
+		value = ping
 	case "inventory":
 		snapshot, err := target.Decode(fields["data"])
 		if err != nil {

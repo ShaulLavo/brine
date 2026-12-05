@@ -42,6 +42,7 @@ func runInputCommand(ctx context.Context, path string, command Command, env []st
 	cmd.Env = env
 	cmd.Dir = command.Dir
 	cmd.Stdin = bytes.NewReader(command.Stdin)
+	cmd.ExtraFiles = command.ExtraFiles
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	configureProcessGroup(cmd)
 	cmd.WaitDelay = 100 * time.Millisecond

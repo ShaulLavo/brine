@@ -33,6 +33,7 @@ func newLogsCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 		if !targetName.MatchString(name) {
 			return result.New(result.InvalidUsage, nil)
 		}
+		selectedDir := configDir
 		if configDir == "" {
 			dir, err := os.UserConfigDir()
 			if err != nil {
@@ -47,7 +48,7 @@ func newLogsCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 		if target.Name != name {
 			return result.New(result.TransportInvalidTarget, nil)
 		}
-		client := logsClientFor(deps, filepath.Join(configDir, "pins"))
+		client := logsClientFor(deps, selectedDir, filepath.Join(configDir, "pins"))
 		raw, err := json.Marshal(request)
 		if err != nil {
 			return result.New(result.InternalError, nil)
