@@ -1230,12 +1230,21 @@ command pings once.
 
 ### In-place host upgrade
 
-`brine upgrade --target NAME --admin DEST --host-binary PATH` upgrades an
-enrolled host's binary and control store together. It uses the operator's admin
-SSH with the target's pinned host key, as `brine permissions` does; the
-restricted deploy key cannot start an upgrade. The client refuses a host binary
-without Go build information, without a VCS revision or built from a modified
-tree, and one whose ELF machine differs from the host's `uname -m`. It streams
+`brine upgrade --target NAME --admin DEST` upgrades an enrolled host's binary
+and control store together. It uses the operator's admin SSH with the target's
+pinned host key, as `brine permissions` does; the restricted deploy key cannot
+start an upgrade. By default the host binary is the client's own release for the
+host's `uname -m`. The client downloads it, its `receipt.json` and `SHA256SUMS`
+with the GitHub CLI (`gh`, logged in, found only at `/usr/bin/gh`,
+`/usr/local/bin/gh` or `/opt/homebrew/bin/gh`). It requires that the tag points
+at the client's own revision, verifies all three files' build provenance with
+`gh attestation verify` for the `ci.yml` workflow on `refs/heads/main` at that
+commit, and checks the checksums, the receipt and the binary's own source stamp.
+A client that is not a clean release build refuses the default.
+`--host-binary PATH` uploads a local build instead. Either way the client
+refuses a host binary without Go build information, without a VCS revision or
+built from a modified tree, and one whose ELF machine differs from the host's
+`uname -m`. It streams
 the binary to a fixed root script that writes `/var/lib/brine/stage/brine`
 (root-owned, mode 0755), checks it against the expected SHA-256 and runs
 `/var/lib/brine/stage/brine host upgrade --json --sha256 HASH` as root. The new

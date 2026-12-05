@@ -791,16 +791,16 @@ Flags:
 ### `brine upgrade`
 
 ```text
-Upload a host binary over the operator's admin SSH and let it upgrade the host as root: drain admission, migrate a copy of the control store, swap the binary and store together, verify them through the restricted dispatcher, and roll both back on failure. Apps keep running. Rerun the same command after an error, a lost connection or a reboot; it finishes or rolls back the recorded upgrade.
+Upload a host binary over the operator's admin SSH and run its upgrade as root. By default the binary is this client's own release for the host's architecture, downloaded with the GitHub CLI and checked against its build provenance, SHA256SUMS and receipt. The host drains admission, migrates a copy of the control store, swaps the binary and store together, verifies them through the restricted dispatcher, and rolls both back on failure. Apps keep running. Rerun the same command after an error, a lost connection or a reboot; it finishes or rolls back the recorded upgrade.
 
 Usage:
-  brine upgrade --target NAME --admin DEST --host-binary PATH [flags]
+  brine upgrade --target NAME --admin DEST [--host-binary PATH] [flags]
 
 Flags:
       --admin string         Operator admin SSH destination; never the restricted deploy credential
       --config-dir string    Private client target directory
   -h, --help                 help for upgrade
-      --host-binary string   Linux host binary built from a clean checkout for the host's architecture
+      --host-binary string   Local Linux host binary built from a clean checkout, instead of this client's release
       --target string        Pinned target name
 ```
 

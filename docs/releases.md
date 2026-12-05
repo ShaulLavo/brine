@@ -148,9 +148,11 @@ key. A matching checksum alone does not prove who built the file.
 
 ## Upgrade a host
 
-`brine upgrade --target NAME --admin DEST --host-binary PATH` installs a new
-host binary and migrates the control store in place, with automatic rollback if
-the upgrade fails before it commits. See the
+`brine upgrade --target NAME --admin DEST` installs the client's own release on
+the host and migrates the control store in place, with automatic rollback if
+the upgrade fails before it commits. It downloads and verifies the host binary
+the same way as above, so it needs a logged-in `gh`. `--host-binary PATH` uses a
+local build from a clean checkout instead. See the
 [in-place host upgrade contract](CONTRACTS.md#in-place-host-upgrade). Connected
 commands refuse a host that runs another build and print that command.
 

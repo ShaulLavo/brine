@@ -1,0 +1,171 @@
+package enroll
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/ShaulLavo/brine/internal/buildsource"
+	"github.com/ShaulLavo/brine/internal/localexec"
+	"github.com/ShaulLavo/brine/internal/result"
+)
+
+// ReleaseRepository publishes Brine's release binaries.
+const ReleaseRepository = "ShaulLavo/brine"
+
+const (
+	releaseWorkflow = ReleaseRepository + "/.github/workflows/ci.yml"
+	releaseTimeout  = 5 * time.Minute
+)
+
+// ghPaths are the fixed places a GitHub CLI install lives; PATH is never searched.
+var ghPaths = []string{"/usr/bin/gh", "/usr/local/bin/gh", "/opt/homebrew/bin/gh"}
+
+var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func (c UpgradeClient) gh() (string, error) {
+	if c.GH != "" {
+		return c.GH, nil
+	}
+	for _, path := range ghPaths {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path, nil
+		}
+	}
+	return "", result.New(result.DependencyMissing, errors.New("downloading the release host binary needs the GitHub CLI (gh); install and log in to it, or pass --host-binary"))
+}
+
+func (c UpgradeClient) runGH(ctx context.Context, gh string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, releaseTimeout)
+	defer cancel()
+	out, err := c.runner().RunInput(ctx, localexec.Command{Path: gh, Args: args, OutputLimit: 1 << 20, StderrTail: true})
+	if err != nil {
+		return nil, errors.Join(errors.New("gh "+args[0]+" "+args[1]+" failed"), err, errors.New(strings.TrimSpace(string(boundedTail(out.Stderr)))))
+	}
+	return out.Stdout, nil
+}
+
+func boundedTail(raw []byte) []byte {
+	if len(raw) > 2048 {
+		return raw[len(raw)-2048:]
+	}
+	return raw
+}
+
+// releaseBinary downloads the Linux host binary of this client's own release
+// for arch and verifies it the way docs/releases.md tells operators to: GitHub
+// build provenance from ci.yml on main at the tag's commit for every file, then
+// SHA256SUMS, the receipt and the binary's own source stamp.
+func (c UpgradeClient) releaseBinary(ctx context.Context, arch string) (HostBinary, error) {
+	release := c.Release
+	if release.Source == nil || release.Revision == nil {
+		return HostBinary{}, result.New(result.InvalidUsage, errors.New("this client is not a release build ("+release.Unclaimed()+"); pass --host-binary"))
+	}
+	gh, err := c.gh()
+	if err != nil {
+		return HostBinary{}, err
+	}
+	dir, err := os.MkdirTemp("", "brine-release-")
+	if err != nil {
+		return HostBinary{}, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	tag := "v" + release.Version
+	asset := "brine-linux-" + arch
+	unavailable := func(err error) (HostBinary, error) {
+		return HostBinary{}, result.New(result.DependencyMissing, errors.Join(errors.New("release "+tag+" host binary unavailable; pass --host-binary"), err))
+	}
+	if _, err := c.runGH(ctx, gh, "release", "download", tag, "--repo", ReleaseRepository, "--dir", dir, "--pattern", asset, "--pattern", "receipt.json", "--pattern", "SHA256SUMS"); err != nil {
+		return unavailable(err)
+	}
+	out, err := c.runGH(ctx, gh, "api", "repos/"+ReleaseRepository+"/commits/"+tag, "--jq", ".sha")
+	if err != nil {
+		return unavailable(err)
+	}
+	commit := strings.TrimSpace(string(out))
+	if !commitSHA.MatchString(commit) || commit != *release.Revision {
+		return HostBinary{}, result.New(result.InvalidUsage, errors.New("release "+tag+" does not point at this client's revision; pass --host-binary"))
+	}
+	for _, name := range []string{asset, "receipt.json", "SHA256SUMS"} {
+		if _, err := c.runGH(ctx, gh, "attestation", "verify", filepath.Join(dir, name), "--repo", ReleaseRepository, "--signer-workflow", releaseWorkflow, "--source-ref", "refs/heads/main", "--source-digest", commit); err != nil {
+			return HostBinary{}, result.New(result.InvalidUsage, errors.Join(errors.New("release "+name+" provenance did not verify"), err))
+		}
+	}
+	binary, err := ReadHostBinary(filepath.Join(dir, asset))
+	if err != nil {
+		return HostBinary{}, err
+	}
+	if err := checkReleaseFiles(dir, asset, arch, tag, commit, release.Version, binary); err != nil {
+		return HostBinary{}, result.New(result.InvalidUsage, err)
+	}
+	return binary, nil
+}
+
+type releaseReceipt struct {
+	SourceHead  string `json:"source_head"`
+	Version     string `json:"version"`
+	Tag         string `json:"tag"`
+	VCSModified bool   `json:"vcs_modified"`
+	Artifacts   []struct {
+		Name         string `json:"name"`
+		OS           string `json:"os"`
+		Architecture string `json:"architecture"`
+		SHA256       string `json:"sha256"`
+	} `json:"artifacts"`
+}
+
+func checkReleaseFiles(dir, asset, arch, tag, commit, version string, binary HostBinary) error {
+	receiptBytes, err := os.ReadFile(filepath.Join(dir, "receipt.json")) // #nosec G304 -- File this client just downloaded into its private temp dir.
+	if err != nil {
+		return err
+	}
+	sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS")) // #nosec G304 -- As above.
+	if err != nil {
+		return err
+	}
+	listed := parseSHA256SUMS(sums)
+	if listed[asset] != binary.Build || listed["receipt.json"] != buildsource.BytesSHA256(receiptBytes) {
+		return errors.New("release files do not match SHA256SUMS")
+	}
+	var receipt releaseReceipt
+	if err := json.Unmarshal(receiptBytes, &receipt); err != nil {
+		return err
+	}
+	if receipt.SourceHead != commit || receipt.Version != version || receipt.Tag != tag || receipt.VCSModified || binary.Source != commit {
+		return errors.New("release receipt does not name this client's source")
+	}
+	for _, artifact := range receipt.Artifacts {
+		if artifact.Name == asset && artifact.OS == "linux" && artifact.Architecture == arch && artifact.SHA256 == binary.Build {
+			return nil
+		}
+	}
+	return errors.New("release receipt does not list the host binary")
+}
+
+func parseSHA256SUMS(raw []byte) map[string]string {
+	sums := map[string]string{}
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	for scanner.Scan() {
+		hash, name, ok := strings.Cut(scanner.Text(), "  ")
+		if ok && buildHash.MatchString(hash) {
+			sums[name] = hash
+		}
+	}
+	return sums
+}
+
+// releaseArchitecture maps the host's uname -m to a release asset suffix.
+func releaseArchitecture(uname string) (string, error) {
+	arch, ok := map[string]string{"x86_64": "amd64", "aarch64": "arm64"}[uname]
+	if !ok {
+		return "", errors.New("unsupported host architecture")
+	}
+	return arch, nil
+}

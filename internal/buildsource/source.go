@@ -65,6 +65,12 @@ func FileSHA256(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
+// BytesSHA256 returns the lowercase hex SHA-256 of raw.
+func BytesSHA256(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 // ExecutableSHA256 hashes the running executable, the `build` a host reports.
 func ExecutableSHA256() (string, error) {
 	path, err := os.Executable()

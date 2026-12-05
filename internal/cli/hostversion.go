@@ -56,6 +56,6 @@ func (c sourceCheckedClient) check(ctx context.Context, t transport.Target) erro
 		ClientSource: c.source,
 		HostSource:   ping.Source,
 		HostVersion:  ping.ServerVersion,
-		Command:      "brine upgrade --target " + t.Name + " --admin DEST --host-binary PATH",
+		Command:      "brine upgrade --target " + t.Name + " --admin DEST",
 	})
 }
