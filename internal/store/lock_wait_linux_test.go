@@ -73,6 +73,15 @@ func TestOpensAndReadsWaitOutACheckpointLock(t *testing.T) {
 	if _, err := poll.GetOperation(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+	// The timer above can release the lock before a descheduled reader reaches
+	// it, so also pin the wait itself on the read-only connection.
+	var timeout int64
+	if err := poll.db.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&timeout); err != nil {
+		t.Fatal(err)
+	}
+	if timeout != lockWait.Milliseconds() {
+		t.Fatalf("read-only busy_timeout = %dms, want %dms", timeout, lockWait.Milliseconds())
+	}
 	if err := poll.Close(); err != nil {
 		t.Fatal(err)
 	}
