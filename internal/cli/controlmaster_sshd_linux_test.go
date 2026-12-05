@@ -464,31 +464,40 @@ func startCLISSHDProcess(t *testing.T, dir, sshdBin, cfgPath string) string {
 		_ = logFile.Close()
 		t.Fatalf("start sshd: %v", err)
 	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
+	exited := make(chan struct{})
+	go func() {
 		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-exited
 		_ = logFile.Close()
 	})
-	waitForCLISSHDReady(t, logPath)
+	waitForCLISSHDReady(t, logPath, exited)
 	return logPath
 }
 
-func waitForCLISSHDReady(t *testing.T, logPath string) {
+// waitForCLISSHDReady fails as soon as sshd exits; a hung sshd is capped by the
+// test binary's -timeout, not by a fixed limit a loaded host can miss.
+func waitForCLISSHDReady(t *testing.T, logPath string, exited <-chan struct{}) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
 		// #nosec G304 -- Read test sshd log inside temporary test directory.
 		raw, _ := os.ReadFile(logPath)
 		if strings.Contains(string(raw), "Server listening on") {
 			return
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case <-exited:
+			// #nosec G304 -- Read test sshd log inside temporary test directory.
+			raw, _ = os.ReadFile(logPath)
+			t.Fatalf("sshd exited before listening:\n%s", raw)
+		case <-ticker.C:
+		}
 	}
-	// #nosec G304 -- Read test sshd log inside temporary test directory.
-	raw, _ := os.ReadFile(logPath)
-	t.Fatalf("sshd did not start:\n%s", raw)
 }
 
 func writeCLITargetConfig(t *testing.T, dir, clientKeyPath, hostKeyPub string) string {

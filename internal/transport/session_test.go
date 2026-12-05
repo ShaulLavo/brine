@@ -385,140 +385,148 @@ func flagValue(args []string, flag string) string {
 }
 
 func TestSessionConcurrencyBoundAndCleanup(t *testing.T) {
-	release := make(chan struct{})
-	entered := make(chan struct{}, 16)
-	h := &fakeMuxHarness{
-		t: t,
-		onChannel: func(_ localexec.Command, _ *fakeProcess) (localexec.Output, error) {
-			entered <- struct{}{}
-			<-release
-			return localexec.Output{Stdout: pingBytes(t)}, nil
-		},
-	}
 	dir := shortTestDir(t)
-	sess := NewSession(SessionConfig{
-		KnownHostsDir:         filepath.Join(dir, "pins"),
-		SocketDir:             dir,
-		Runner:                h,
-		Starter:               h,
-		LookPath:              func(string) (string, error) { return "/fixture/ssh", nil },
-		MaxConcurrentChannels: 3,
-	})
-	t.Cleanup(func() { _ = sess.Close() })
-	req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "conc", Args: json.RawMessage(`{}`)}
-	var wg sync.WaitGroup
-	errs := make(chan error, 9)
-	for range 9 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := sess.Call(context.Background(), validTarget(), req)
-			errs <- err
-		}()
-	}
-	for range 3 {
+	// Fake time: a wait below expires only when every goroutine is blocked,
+	// so a slow host cannot fail it and a real hang still does.
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		entered := make(chan struct{}, 16)
+		h := &fakeMuxHarness{
+			t: t,
+			onChannel: func(_ localexec.Command, _ *fakeProcess) (localexec.Output, error) {
+				entered <- struct{}{}
+				<-release
+				return localexec.Output{Stdout: pingBytes(t)}, nil
+			},
+		}
+		sess := NewSession(SessionConfig{
+			KnownHostsDir:         filepath.Join(dir, "pins"),
+			SocketDir:             dir,
+			Runner:                h,
+			Starter:               h,
+			LookPath:              func(string) (string, error) { return "/fixture/ssh", nil },
+			MaxConcurrentChannels: 3,
+		})
+		t.Cleanup(func() { _ = sess.Close() })
+		req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "conc", Args: json.RawMessage(`{}`)}
+		var wg sync.WaitGroup
+		errs := make(chan error, 9)
+		for range 9 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := sess.Call(context.Background(), validTarget(), req)
+				errs <- err
+			}()
+		}
+		for range 3 {
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for 3 concurrent channels")
+			}
+		}
 		select {
 		case <-entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for 3 concurrent channels")
+			t.Fatal("4th channel entered while MaxConcurrentChannels=3")
+		case <-time.After(50 * time.Millisecond):
 		}
-	}
-	select {
-	case <-entered:
-		t.Fatal("4th channel entered while MaxConcurrentChannels=3")
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatalf("channel call failed: %v", err)
+		close(release)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("channel call failed: %v", err)
+			}
 		}
-	}
-	sockDir := sess.currentSocketDir()
-	if sockDir == "" {
-		t.Fatal("expected private socket dir to be allocated")
-	}
-	if err := sess.Close(); err != nil {
-		t.Fatalf("Close failed: %v", err)
-	}
-	if _, err := os.Stat(sockDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("socket dir survived Close: %v", err)
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.starts != 1 || h.checks != 1 || h.exits != 1 || h.channels != 9 || h.maxInFlight != 3 {
-		t.Fatalf("starts=%d checks=%d exits=%d channels=%d maxInFlight=%d", h.starts, h.checks, h.exits, h.channels, h.maxInFlight)
-	}
+		sockDir := sess.currentSocketDir()
+		if sockDir == "" {
+			t.Fatal("expected private socket dir to be allocated")
+		}
+		if err := sess.Close(); err != nil {
+			t.Fatalf("Close failed: %v", err)
+		}
+		if _, err := os.Stat(sockDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("socket dir survived Close: %v", err)
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.starts != 1 || h.checks != 1 || h.exits != 1 || h.channels != 9 || h.maxInFlight != 3 {
+			t.Fatalf("starts=%d checks=%d exits=%d channels=%d maxInFlight=%d", h.starts, h.checks, h.exits, h.channels, h.maxInFlight)
+		}
+	})
 }
 
 func TestSessionCanceledCallDoesNotQueueBehindMasterStartup(t *testing.T) {
-	var attempts atomic.Int32
-	entered := make(chan struct{}, 4)
-	release := make(chan error)
-	h := &fakeMuxHarness{
-		t: t,
-		beforeStart: func() error {
-			attempts.Add(1)
-			entered <- struct{}{}
-			return <-release
-		},
-		onChannel: func(localexec.Command, *fakeProcess) (localexec.Output, error) {
-			return localexec.Output{Stdout: pingBytes(t)}, nil
-		},
-	}
 	dir := shortTestDir(t)
-	sess := NewSession(SessionConfig{
-		KnownHostsDir: filepath.Join(dir, "pins"),
-		SocketDir:     dir,
-		Runner:        h,
-		Starter:       h,
-		LookPath:      func(string) (string, error) { return "/fixture/ssh", nil },
+	// Fake time: a wait below expires only when every goroutine is blocked,
+	// so a slow host cannot fail it and a real hang still does.
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int32
+		entered := make(chan struct{}, 4)
+		release := make(chan error)
+		h := &fakeMuxHarness{
+			t: t,
+			beforeStart: func() error {
+				attempts.Add(1)
+				entered <- struct{}{}
+				return <-release
+			},
+			onChannel: func(localexec.Command, *fakeProcess) (localexec.Output, error) {
+				return localexec.Output{Stdout: pingBytes(t)}, nil
+			},
+		}
+		sess := NewSession(SessionConfig{
+			KnownHostsDir: filepath.Join(dir, "pins"),
+			SocketDir:     dir,
+			Runner:        h,
+			Starter:       h,
+			LookPath:      func(string) (string, error) { return "/fixture/ssh", nil },
+		})
+		t.Cleanup(func() { _ = sess.Close() })
+		// Runs before Close, so a regression fails instead of hanging on a stalled start.
+		t.Cleanup(func() { close(release) })
+		req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "stall", Args: json.RawMessage(`{}`)}
+		first := make(chan error, 1)
+		go func() {
+			_, err := sess.Call(context.Background(), validTarget(), req)
+			first <- err
+		}()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("first call never started a master")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		waiter := make(chan error, 1)
+		go func() {
+			_, err := sess.Call(ctx, validTarget(), req)
+			waiter <- err
+		}()
+		select {
+		case err := <-waiter:
+			if result.Classify(err).Code() != result.TransportFailure || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("canceled waiter returned %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("canceled call stayed queued behind a stalled master startup")
+		}
+		// The stalled handshake fails after the waiter gave up; nothing may start
+		// another master for the expired request.
+		release <- errors.New("handshake failed")
+		select {
+		case err := <-first:
+			if err == nil {
+				t.Fatal("failed master startup reported success")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("first call did not finish")
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("master start attempts=%d, want 1", got)
+		}
 	})
-	t.Cleanup(func() { _ = sess.Close() })
-	// Runs before Close, so a regression fails instead of hanging on a stalled start.
-	t.Cleanup(func() { close(release) })
-	req := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "stall", Args: json.RawMessage(`{}`)}
-	first := make(chan error, 1)
-	go func() {
-		_, err := sess.Call(context.Background(), validTarget(), req)
-		first <- err
-	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first call never started a master")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	waiter := make(chan error, 1)
-	go func() {
-		_, err := sess.Call(ctx, validTarget(), req)
-		waiter <- err
-	}()
-	select {
-	case err := <-waiter:
-		if result.Classify(err).Code() != result.TransportFailure || !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("canceled waiter returned %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("canceled call stayed queued behind a stalled master startup")
-	}
-	// The stalled handshake fails after the waiter gave up; nothing may start
-	// another master for the expired request.
-	release <- errors.New("handshake failed")
-	select {
-	case err := <-first:
-		if err == nil {
-			t.Fatal("failed master startup reported success")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("first call did not finish")
-	}
-	if got := attempts.Load(); got != 1 {
-		t.Fatalf("master start attempts=%d, want 1", got)
-	}
 }
 
 func TestSessionNeverRetransmitsAfterSubmissionFailure(t *testing.T) {
