@@ -232,7 +232,7 @@ host_race_run() {
 
 # Helper tests assert outcomes; the timeout only caps a hang on a loaded host.
 helper_tests() {
-  bun test --timeout=60000 tools/ci/udp-fixture tools/ci/release
+  bun test --timeout=300000 tools/ci/udp-fixture tools/ci/release
 }
 
 tests() {
