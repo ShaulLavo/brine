@@ -50,11 +50,11 @@ Brine is pre-1.0 and experimental. It has one maintainer. This page says what wo
 
 Deploy, rollback, killed-client, interrupted-operation recovery, reboot and removal drills have run on one Raspberry Pi (arm64, Debian 13). The same host ran SQLite initialization, a persistent-app release and an isolated restore from S3-compatible storage.
 
-Those drills do not amount to a production-readiness claim. Local unit and integration tests use fakes, and CI does not touch a server.
+Those drills do not amount to a production-readiness claim. Local unit and integration tests use fakes, apart from some transport tests that start a real loopback `sshd`. When a change touches host-facing code, CI also runs a smoke deploy on disposable Debian 13 amd64 VMs against a throwaway registry: enroll, deploy, an image change, a config change and its rollback, and enrollment undo.
 
 The UDP fixture publication workflow has a separate, one-time GHCR bootstrap
-path. Its `post_drill_keep_delete_decision` remains `pending` until the owner
-decides whether the immutable fixture is still needed after the drill; no
+path. Its `post_drill_keep_delete_decision` remains `pending` until it is
+decided whether the immutable fixture is still needed after the drill; no
 registry deletion is automated by this source-preparation work. The bootstrap
 has been used: workflow run 41809740785 created the public package before its
 pull check failed, so bootstrap now refuses, and later publications use the
