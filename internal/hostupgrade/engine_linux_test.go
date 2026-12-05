@@ -197,7 +197,10 @@ func (h *testHost) Ping(context.Context) (dispatch.PingData, error) {
 }
 
 // FollowUp needs a shared lease and an open marker, as a restricted read does.
-func (h *testHost) FollowUp(ctx context.Context) error {
+func (h *testHost) FollowUp(ctx context.Context, source string) error {
+	if source != newSource {
+		return errors.New("follow-up bound to another source")
+	}
 	lease, err := h.lease()
 	if err != nil {
 		return err

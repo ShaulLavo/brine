@@ -67,8 +67,9 @@ Nothing in the list is applied until you type the target name exactly. To get th
 
 The server never downloads `brine`. There are no release binaries yet. Enrollment copies the binary that is running on your machine to the server with `scp`, and later keeps it at `/usr/local/bin/brine`. That copy is what the forced command runs on every deploy, so the server only works if the binary matches it.
 
-- The binary must be a Linux ELF for the server's architecture. Enrollment reads `uname -m` over SSH and checks the ELF header, and refuses with `host binary architecture mismatch` or `a matching Linux ELF binary is required` otherwise.
-- On a Linux laptop of the same architecture, the `./brine` you built works as is.
+- The binary must be a Linux ELF for the server's architecture. Enrollment reads `uname -m` over SSH and checks the ELF header, and refuses with `host binary architecture does not match the host` or `a Linux ELF host binary is required` otherwise.
+- The binary must be built from a clean Git checkout, so it carries the commit it was built from. The server refuses every request but `ping` from a client of another build, and enrollment checks this before it changes the server.
+- On a Linux laptop of the same architecture, the `./brine` you built from a clean checkout works as is.
 - On macOS, or on a different architecture, cross-build a server binary and pass it with `--host-binary`. Step 2 below shows the command.
 
 Use an admin destination that is `root@host`, or a user with non-interactive `sudo`. Enrollment runs `sudo -n` for a non-root user.

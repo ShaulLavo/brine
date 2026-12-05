@@ -25,7 +25,7 @@ func TestBackupCredentialPrivateRequest(t *testing.T) {
 	if strings.Contains(fmt.Sprintf("%v %#v", decoded, decoded), "PLANTED") {
 		t.Fatal("decoded request leaked")
 	}
-	raw, err := EncodeRequest(Request{SchemaVersion: 1, Op: "backup_credentials_set", RequestID: "request1", Args: args})
+	raw, err := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: 1, Op: "backup_credentials_set", RequestID: "request1", Args: args})
 	if err != nil {
 		t.Fatal(err)
 	}

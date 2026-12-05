@@ -3,7 +3,6 @@ package enroll
 import (
 	"context"
 	"crypto/rand"
-	"debug/elf"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/localexec"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/transport"
 )
 
@@ -160,6 +160,20 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	if err != nil {
 		return err
 	}
+	localBinary := o.HostBinary
+	if localBinary == "" {
+		localBinary, err = os.Executable()
+		if err != nil {
+			return err
+		}
+	}
+	// Every request but ping is bound to the installed build's source, so a
+	// binary from a modified tree or without a VCS revision could never be
+	// verified. Refuse it before the host changes.
+	checked, err := readHostBinary(localBinary)
+	if err != nil {
+		return err
+	}
 	includeFork := transport.SupportsForkAfterAuth(c.Runner, "ssh")
 	bootstrap, err := c.execAdminSSH(ctx, o.Destination, "uname -m; id -u", nil, 30*time.Second, &includeFork)
 	if err != nil {
@@ -169,34 +183,8 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	if len(facts) != 2 {
 		return errors.New("invalid architecture probe")
 	}
-	arch := ""
-	switch facts[0] {
-	case "aarch64":
-		arch = "arm64"
-	case "x86_64":
-		arch = "amd64"
-	default:
-		return errors.New("unsupported host architecture")
-	}
-	localBinary := o.HostBinary
-	if localBinary == "" {
-		localBinary, err = os.Executable()
-		if err != nil {
-			return err
-		}
-	}
-	binary, err := elf.Open(localBinary)
-	if err != nil {
-		return errors.New("a matching Linux ELF binary is required; use --host-binary")
-	}
-	machine := elf.EM_X86_64
-	if arch == "arm64" {
-		machine = elf.EM_AARCH64
-	}
-	matches := binary.Machine == machine
-	binary.Close()
-	if !matches {
-		return errors.New("host binary architecture mismatch; supply --host-binary for the target")
+	if err := matchArchitecture(facts[0], checked); err != nil {
+		return err
 	}
 	temp, err := c.execAdminSSH(ctx, o.Destination, "mktemp -d /tmp/brine-enroll.XXXXXXXX", nil, 30*time.Second, &includeFork)
 	if err != nil {
@@ -352,13 +340,20 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	target := transport.Target{Name: o.Name, Destination: "brine@" + strings.Split(o.Destination, "@")[len(strings.Split(o.Destination, "@"))-1], IdentityPath: o.IdentityPath, PinnedHostKey: f.HostKey}
 	tc := transport.Client{Runner: c.Runner, KnownHostsDir: filepath.Join(o.ConfigDir, "pins")}
 	request := dispatch.Request{SchemaVersion: 1, Op: "ping", RequestID: "enrollment-verification", Args: json.RawMessage(`{}`)}
-	if _, err = tc.Call(ctx, target, request); err != nil {
+	pinged, err := tc.Call(ctx, target, request)
+	if err != nil {
 		return err
 	}
 	if _, err = tc.VerifyRestriction(ctx, target, request); err != nil {
 		return err
 	}
-	request.Op = "inventory"
+	// The inventory read is bound to the build that just answered ping: the
+	// binary this enrollment installed.
+	ping, ok := pinged.Data.(dispatch.PingData)
+	if !ok || ping.Source == nil {
+		return result.New(result.HostVersionMismatch, errors.New("the installed host binary claims no source"))
+	}
+	request.Op, request.Source = "inventory", *ping.Source
 	if _, err = tc.Call(ctx, target, request); err != nil {
 		return err
 	}

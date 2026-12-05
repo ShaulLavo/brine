@@ -73,7 +73,7 @@ func (r *connectedRemovalRig) response(t *testing.T, op string, args any) (resul
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r.client.Call(t.Context(), r.target, dispatch.Request{SchemaVersion: 1, Op: op, RequestID: "removal-fixture", Args: raw})
+	return r.client.Call(t.Context(), r.target, dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: op, RequestID: "removal-fixture", Args: raw})
 }
 func (r *connectedRemovalRig) call(t *testing.T, op string, args any) result.Envelope {
 	t.Helper()

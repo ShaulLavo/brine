@@ -161,8 +161,9 @@ func (h SystemHost) CheckStore(ctx context.Context) error {
 }
 
 // serve sends one request through the forced command's exact entry point.
-func (h SystemHost) serve(ctx context.Context, op string, args json.RawMessage) (result.Envelope, error) {
-	request, err := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: dispatch.SchemaVersion, Op: op, RequestID: "host-upgrade", Args: args})
+// source binds every request but ping to the build it expects to reach.
+func (h SystemHost) serve(ctx context.Context, op, source string, args json.RawMessage) (result.Envelope, error) {
+	request, err := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: dispatch.SchemaVersion, Op: op, RequestID: "host-upgrade", Args: args, Source: source})
 	if err != nil {
 		return result.Envelope{}, err
 	}
@@ -178,7 +179,7 @@ func (h SystemHost) serve(ctx context.Context, op string, args json.RawMessage) 
 }
 
 func (h SystemHost) Ping(ctx context.Context) (dispatch.PingData, error) {
-	envelope, err := h.serve(ctx, "ping", json.RawMessage(`{}`))
+	envelope, err := h.serve(ctx, "ping", "", json.RawMessage(`{}`))
 	if err != nil {
 		return dispatch.PingData{}, err
 	}
@@ -190,9 +191,9 @@ func (h SystemHost) Ping(ctx context.Context) (dispatch.PingData, error) {
 }
 
 // FollowUp reads the store through the runtime factory with a reconcile
-// preview, which ping bypasses.
-func (h SystemHost) FollowUp(ctx context.Context) error {
-	_, err := h.serve(ctx, "reconcile", json.RawMessage(`{"dry_run":true}`))
+// preview, which ping bypasses, bound to the upgraded source.
+func (h SystemHost) FollowUp(ctx context.Context, source string) error {
+	_, err := h.serve(ctx, "reconcile", source, json.RawMessage(`{"dry_run":true}`))
 	return err
 }
 

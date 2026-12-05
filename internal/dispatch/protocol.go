@@ -23,12 +23,20 @@ const SchemaVersion = 1
 const RequestLimit = 2 << 20
 const ResponseLimit = 4 << 20
 
+// Request is one dispatcher request. Source is the sending client's source
+// identity. Every request except ping carries it, and the host runs the
+// request only when it equals the host's own source. The ping request never
+// carries it, so it stays the same for every host version.
 type Request struct {
 	SchemaVersion int             `json:"schema_version"`
 	Op            string          `json:"op"`
 	RequestID     string          `json:"request_id"`
 	Args          json.RawMessage `json:"args"`
+	Source        string          `json:"source,omitempty"`
 }
+
+// maxSourceBytes bounds a request's source: a version, "+" and a revision.
+const maxSourceBytes = 256
 
 type Class string
 
@@ -133,7 +141,7 @@ func DecodeRequest(data []byte) (Request, error) {
 	if len(data) > RequestLimit {
 		return invalid()
 	}
-	fields, err := strictjson.Object(data, "schema_version", "op", "request_id", "args")
+	fields, err := strictjson.OptionalObject(data, []string{"schema_version", "op", "request_id", "args"}, []string{"source"})
 	if err != nil {
 		return invalid()
 	}
@@ -156,6 +164,9 @@ func DecodeRequest(data []byte) (Request, error) {
 	if !ok {
 		return Request{}, result.New(result.DispatchOperationRefused, nil)
 	}
+	if request.Source, ok = decodeSource(request.Op, fields["source"]); !ok {
+		return invalid()
+	}
 	decoded, err := entry.decode(fields["args"])
 	if err != nil {
 		return invalid()
@@ -165,6 +176,27 @@ func DecodeRequest(data []byte) (Request, error) {
 	}
 	request.Args = append(json.RawMessage(nil), fields["args"]...)
 	return request, nil
+}
+
+// decodeSource requires a bounded printable source on every request but ping,
+// and none on ping.
+func decodeSource(op string, raw json.RawMessage) (string, bool) {
+	if op == "ping" {
+		return "", raw == nil
+	}
+	if raw == nil {
+		return "", false
+	}
+	source, err := strictjson.Value[string](raw)
+	if err != nil || source == "" || len(source) > maxSourceBytes {
+		return "", false
+	}
+	for _, r := range source {
+		if r <= ' ' || r == 0x7f {
+			return "", false
+		}
+	}
+	return source, true
 }
 
 func EncodeRequest(request Request) ([]byte, error) {
@@ -217,6 +249,10 @@ type Server struct {
 	Apps               AppOperations
 	Logs               LogReader
 	Identity           PingIdentity
+	// Binding, when set, refuses every request but ping whose source differs
+	// from this binary's, before the runtime factory takes any lease or opens
+	// the store. The production dispatcher always sets it.
+	Binding            *Binding
 	version            string
 	inventory          Inventory
 	jobs               JobOperations
@@ -224,6 +260,14 @@ type Server struct {
 	RestoreTests       RestoreTestOperations
 	SQLiteRetire       SQLiteRetireOperations
 	ArchiveMaintenance ArchiveMaintenanceOperations
+}
+
+// Binding is the source this dispatcher binds requests to; nil Source is a
+// binary that claims none and runs no request but ping.
+type Binding struct{ Source *string }
+
+func (b *Binding) refuses(request Request) bool {
+	return b != nil && request.Op != "ping" && (b.Source == nil || *b.Source != request.Source)
 }
 
 func NewServer(version string, inventory Inventory) *Server {
@@ -254,6 +298,9 @@ func (s *Server) Handle(ctx context.Context, stdin io.Reader) (result.Envelope, 
 	}
 	defer clear(request.Args)
 	command = "brine host " + request.Op
+	if s.Binding.refuses(request) {
+		return fail(result.New(result.HostVersionMismatch, nil))
+	}
 	deadline := started.Add(RequestTimeout)
 	if OperationTimeout(request.Op) != RequestTimeout {
 		deadline = time.Now().Add(OperationTimeout(request.Op))

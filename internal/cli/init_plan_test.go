@@ -159,7 +159,7 @@ func initPlannerCall(ctx context.Context, t *testing.T, server *dispatch.Server,
 	if request.Op != "plan" {
 		t.Fatalf("unexpected host operation %s", request.Op)
 	}
-	raw, err := dispatch.EncodeRequest(request)
+	raw, err := dispatch.EncodeRequest(boundRequest(request))
 	if err != nil {
 		t.Fatal(err)
 	}

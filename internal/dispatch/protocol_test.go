@@ -68,7 +68,7 @@ func TestPingAndInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := snapshotInventory{fixture}
-	response, err = NewServer("test", fake).Handle(context.Background(), strings.NewReader(`{"schema_version":1,"op":"inventory","request_id":"test","args":{}}`))
+	response, err = NewServer("test", fake).Handle(context.Background(), strings.NewReader(`{"schema_version":1,"op":"inventory","request_id":"test","source":"fixture+test","args":{}}`))
 	if err != nil || !response.OK {
 		t.Fatalf("%+v %v", response, err)
 	}
@@ -84,7 +84,7 @@ func (f snapshotInventory) Collect(context.Context) (target.Snapshot, error) { r
 
 func FuzzRequest(f *testing.F) {
 	f.Add([]byte(`{"schema_version":1,"op":"ping","request_id":"test","args":{}}`))
-	f.Add([]byte(`{"schema_version":1,"op":"shell","request_id":"test","args":{}}`))
+	f.Add([]byte(`{"schema_version":1,"op":"shell","request_id":"test","source":"fixture+test","args":{}}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		fake := &inventoryFake{}
 		response, _ := NewServer("test", fake).Handle(context.Background(), bytes.NewReader(data))

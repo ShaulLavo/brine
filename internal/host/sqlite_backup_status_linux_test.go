@@ -148,7 +148,7 @@ func sqliteStatusDispatch(t *testing.T, ctx context.Context, f *ServerFactory, r
 		}
 		return s, err
 	}
-	wire, err := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: 1, Op: "sqlite_backup_status", RequestID: "status", Args: json.RawMessage(`{"app":"example","database":"main"}`)})
+	wire, err := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "sqlite_backup_status", RequestID: "status", Args: json.RawMessage(`{"app":"example","database":"main"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestSQLiteStatusRealFactoryRefusesOldStoreWithoutMigration(t *testing.T) {
 	f.diagnosticStateDir = dir
 	server := dispatch.NewServer("fixture", nil)
 	server.Factory = f.Build
-	raw := []byte(`{"schema_version":1,"op":"sqlite_backup_status","request_id":"old","args":{"app":"example","database":"main"}}`)
+	raw := []byte(`{"schema_version":1,"op":"sqlite_backup_status","request_id":"old","source":"fixture+test","args":{"app":"example","database":"main"}}`)
 	response, err := server.Handle(t.Context(), bytes.NewReader(raw))
 	if err == nil || response.OK {
 		t.Fatal("old schema accepted")

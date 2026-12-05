@@ -45,7 +45,7 @@ func TestApplyAndOperationCLI(t *testing.T) {
 					if got != target || req.Op != op {
 						t.Fatalf("target or request: %+v %+v", got, req)
 					}
-					if _, err := dispatch.EncodeRequest(req); err != nil {
+					if _, err := dispatch.EncodeRequest(boundRequest(req)); err != nil {
 						t.Fatal(err)
 					}
 					if op == "apply" {

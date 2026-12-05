@@ -144,23 +144,23 @@ func TestAdmissionStoreLifetimeRetainsLeaseThroughCancellation(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = state.Close() })
 	cancel()
-	assertGateLock(t, "lock", true)
+	assertGateLock(t, true)
 	if err := state.Close(); err != nil {
 		t.Fatal(err)
 	}
-	assertGateLock(t, "lock", false)
+	assertGateLock(t, false)
 }
 
-func assertGateLock(t *testing.T, name string, held bool) {
+func assertGateLock(t *testing.T, held bool) {
 	t.Helper()
-	fd, err := unix.Open(filepath.Join(admissionRoot, name), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	fd, err := unix.Open(filepath.Join(admissionRoot, "lock"), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = unix.Close(fd) }()
 	err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
 	if held && !errors.Is(err, unix.EWOULDBLOCK) || !held && err != nil {
-		t.Fatalf("%s held=%v: %v", name, held, err)
+		t.Fatalf("lock held=%v: %v", held, err)
 	}
 }
 
