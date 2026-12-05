@@ -94,8 +94,9 @@ const PullTimeout = 15 * time.Minute
 type Client struct {
 	session, pullSession localexec.Session
 	// authFile names the registry credential file for commands that reach a
-	// registry. Those commands refuse to run without one.
-	authFile func(context.Context) (string, error)
+	// registry, given the image reference. Those commands refuse to run
+	// without one.
+	authFile func(context.Context, string) (string, error)
 }
 
 func New(session localexec.Session) *Client { return NewWithPullSession(session, session) }
@@ -106,7 +107,7 @@ func NewWithPullSession(session, pullSession localexec.Session) *Client {
 
 // WithRegistryAuth makes pulls and manifest inspection use the credential
 // file authFile returns. Commands that stay local never read it.
-func (c *Client) WithRegistryAuth(authFile func(context.Context) (string, error)) *Client {
+func (c *Client) WithRegistryAuth(authFile func(context.Context, string) (string, error)) *Client {
 	c.authFile = authFile
 	return c
 }
@@ -114,16 +115,15 @@ func (c *Client) WithRegistryAuth(authFile func(context.Context) (string, error)
 // registryArgs inserts --authfile after the subcommand words. Podman always
 // gets an explicit file, so it never falls back to its own default auth
 // files. A missing or untrusted file fails the command before Podman runs.
-func (c *Client) registryArgs(ctx context.Context, subcommand []string, rest ...string) ([]string, error) {
+func (c *Client) registryArgs(ctx context.Context, subcommand []string, image Image) ([]string, error) {
 	if c.authFile == nil {
 		return nil, invalid()
 	}
-	path, err := c.authFile(ctx)
+	path, err := c.authFile(ctx, image.value)
 	if err != nil || path == "" {
 		return nil, &localexec.Error{Kind: localexec.Failed}
 	}
-	args := append(append([]string{}, subcommand...), "--authfile", path)
-	return append(args, rest...), nil
+	return append(append([]string{}, subcommand...), "--authfile", path, image.value), nil
 }
 
 func (c *Client) run(ctx context.Context, args []string, stdin []byte, mutation bool) (localexec.Result, error) {
@@ -153,7 +153,7 @@ func (c *Client) Pull(ctx context.Context, image Image) error {
 	if image.value == "" {
 		return invalid()
 	}
-	args, e := c.registryArgs(ctx, []string{"pull"}, image.value)
+	args, e := c.registryArgs(ctx, []string{"pull"}, image)
 	if e != nil {
 		return e
 	}
@@ -391,7 +391,7 @@ func (c *Client) Inspect(ctx context.Context, image Image) (ImageInfo, error) {
 // stopped observations. A primary lookup digest is not an alias identity.
 func (c *Client) inspectManifest(ctx context.Context, image Image, row localImage) (ImageInfo, error) {
 	info := ImageInfo{ImageID: row.ID, IndexDigest: image.digest(), Platform: Platform{OS: row.Os, Architecture: row.Architecture}}
-	args, e := c.registryArgs(ctx, []string{"manifest", "inspect"}, image.value)
+	args, e := c.registryArgs(ctx, []string{"manifest", "inspect"}, image)
 	if e != nil {
 		return ImageInfo{}, e
 	}

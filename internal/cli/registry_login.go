@@ -24,7 +24,8 @@ func newRegistryLoginCmd(deps Dependencies, modes *machineModes) *cobra.Command 
 		Use:   "registry-login REGISTRY --username USER --target NAME --admin DEST",
 		Short: "Store a registry login on the host, reading the password or token from stdin",
 		Long: "Store a registry login on the host through operator admin SSH. The host's image resolver and Podman pulls use it for REGISTRY, an exact host[:port] such as ghcr.io. " +
-			"The password or token is read from stdin, never from flags, and is never printed. Run it again to rotate the login.",
+			"The password or token is read from stdin, never from flags, and is never printed. Run it again to rotate the login. " +
+			"Store a read-only scoped token, not an account password: a GHCR fine-grained token with read:packages, or a Docker Hub read-only access token.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !registryauth.ValidRegistry(args[0]) || deps.Stdin == nil || isTerminal(deps.Stdin) {

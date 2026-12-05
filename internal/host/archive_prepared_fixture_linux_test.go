@@ -385,7 +385,7 @@ func prepareRemovalReplicas(t *testing.T, sources []*sqlitePrepRig, facts DataFa
 		return systemd.Properties{ActiveState: "active", SubState: "running"}, nil
 	}}
 	permits := replicapermits.StorePermits{State: r.state, Configs: replication.DiskConfigs{}}
-	preparation := DataPreparation{Runner: &preparationPullRunner{}, ProbeRoot: facts.ProbeRoot, ProbeMapping: facts.ProbeMapping, State: r.state, StateRoot: r.root, Home: r.home, Permits: permits, Publisher: replication.ArtifactPublisher{StateRoot: r.root, UnitRoot: filepath.Join(r.home, ".config/systemd/user")}, Services: &preparedServices{}, Units: manager}
+	preparation := DataPreparation{RegistryAuth: fixtureRegistryAuth, Runner: &preparationPullRunner{}, ProbeRoot: facts.ProbeRoot, ProbeMapping: facts.ProbeMapping, State: r.state, StateRoot: r.root, Home: r.home, Permits: permits, Publisher: replication.ArtifactPublisher{StateRoot: r.root, UnitRoot: filepath.Join(r.home, ".config/systemd/user")}, Services: &preparedServices{}, Units: manager}
 	planned := plan.Plan{DataCredentials: []data.CredentialEvidence{}, DataMounts: []data.Mount{}}
 	for i, source := range sources {
 		record := records[i]

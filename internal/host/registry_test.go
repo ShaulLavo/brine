@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ShaulLavo/brine/internal/registryauth"
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/target"
 )
@@ -196,7 +197,7 @@ func TestRegistryDockerHubTokenConfinement(t *testing.T) {
 		{"registry-1.docker.io", "https://auth.docker.io:444/token", "registry.docker.io"},
 	} {
 		challenge := fmt.Sprintf(`Bearer realm="%s",service="%s"`, tc.realm, tc.service)
-		if _, err := registryToken(context.Background(), &http.Client{Transport: transport}, parseAuthHeader(http.Header{"Www-Authenticate": []string{challenge}})[0], &registryAuth{host: tc.host, repository: "library/fixture"}); err == nil {
+		if _, err := registryToken(context.Background(), &http.Client{Transport: transport}, registryauth.ParseChallenges(http.Header{"Www-Authenticate": []string{challenge}})[0], &registryAuth{host: tc.host, repository: "library/fixture"}); err == nil {
 			t.Fatal("untrusted Docker token service accepted")
 		}
 	}

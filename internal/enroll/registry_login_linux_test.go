@@ -156,3 +156,24 @@ func TestRegistryLoginStagingStaysRootOnlyUntilComplete(t *testing.T) {
 		t.Fatalf("staging copy was %v while the secret was written, want 0600", staged)
 	}
 }
+
+// A login that changes nothing still removes an interrupted login's staging
+// copy.
+func TestRegistryLoginNoOpStillSweepsStaging(t *testing.T) {
+	w, _ := fixtureWriter(t)
+	login := registryauth.Credential{Username: "robot", Password: loginPassword}
+	if _, err := w.merge(t.Context(), "ghcr.io", login); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(filepath.Dir(w.path), registryAuthStaging+"456")
+	if err := os.WriteFile(stale, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := w.merge(t.Context(), "ghcr.io", login)
+	if err != nil || changed {
+		t.Fatalf("repeat login = %v, %v", changed, err)
+	}
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatal("a no-op login left a staging copy behind")
+	}
+}

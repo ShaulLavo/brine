@@ -80,6 +80,29 @@ Non-goals (reviewers should not ask for machinery here):
   that is out of scope for this plan and gets its own design.
 - Making `enroll --undo` work on drifted hosts. With in-place upgrades nothing needs re-enrollment.
 
+Registry credentials (slice E):
+
+- Trusted: the registry origin, and whoever holds its TLS identity, with the credential that
+  registry issued. A Basic registry receives the credential by design.
+- Brine guarantees: its own resolver sends the credential only to the registry origin or a Bearer
+  realm on that origin (Docker Hub: `auth.docker.io`), over HTTPS, and follows no redirect except a
+  blob redirect, which drops the credential. Podman always gets an explicit `--authfile`. Before
+  Podman uses a stored login (pull, manifest inspect, inventory's image check, the data mapping
+  pull), the registry's `/v2/` challenge is checked again with the same realm rule and Podman does
+  not run on a refusal. Quadlets carry `Pull=never`.
+- Accepted residuals, not reviewer asks:
+  - The plan-to-pull race. Podman pings and exchanges tokens itself. If the origin changes its realm
+    between Brine's pre-pull check and Podman's own ping, Podman follows the origin.
+  - Go's redirect rule inside Podman (net/http): a manually set Authorization header follows a
+    redirect to the same host or a subdomain, on any port, including https to http.
+  - A static, pre-exchanged token cannot be handed to Podman 5.4: auth.json has no field for it
+    (containers/image v5.34), and `identitytoken` still makes Podman exchange the token at its own realm.
+- Guidance, not enforcement: store read-only scoped tokens (a GHCR fine-grained token with
+  `read:packages`, a Docker Hub read-only access token), never account passwords.
+- If registry-origin compromise ever enters scope: Brine exchanges the token itself and pulls with
+  `skopeo copy --src-registry-token`, so Podman never sees the long-lived secret. That adds a
+  skopeo dependency and a second pull path, and pulls longer than the token lifetime need a retry.
+
 ## Design
 
 ### 1. In-place host upgrade

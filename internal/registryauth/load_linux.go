@@ -6,10 +6,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 )
 
 // Load reads the credential file at Path. A missing file means anonymous
@@ -44,26 +47,49 @@ func loadFile(ctx context.Context, path string) (map[string]Credential, bool, er
 const EmptyAuthFile = "{\"auths\":{}}\n"
 
 // RunnerAuthFile returns the source of Podman's --authfile for the runner
-// with this uid. Podman always gets one explicitly, so it never falls back to
-// its runtime auth file or ~/.docker/config.json, which the resolver never
-// reads. With stored logins it is Path, once Load accepts it. Without them it
-// is an empty auth file in the runner's runtime directory (the
-// XDG_RUNTIME_DIR its Podman uses, outside the state and home trees whose
-// exact contents Brine checks); it is rewritten whenever its bytes differ.
-func RunnerAuthFile(uid uint32) func(context.Context) (string, error) {
+// with this uid, for one fully qualified image reference. Podman always gets
+// one explicitly, so it never falls back to its runtime auth file or
+// ~/.docker/config.json, which the resolver never reads. With stored logins
+// it is Path, once Load accepts it. Without them it is an empty auth file in
+// the runner's runtime directory (the XDG_RUNTIME_DIR its Podman uses, outside
+// the state and home trees whose exact contents Brine checks); it is rewritten
+// whenever its bytes differ.
+//
+// When the file holds a login for the image's registry, the registry's
+// challenge is checked again with CheckRealm before Podman runs, so Podman's
+// own token exchange starts from a realm planning would accept.
+func RunnerAuthFile(uid uint32) func(context.Context, string) (string, error) {
 	empty := "/run/user/" + strconv.FormatUint(uint64(uid), 10) + "/brine-registry-auth-empty.json"
-	return func(ctx context.Context) (string, error) { return podmanAuthFile(ctx, Path, empty) }
+	client := pingClient(nil)
+	return func(ctx context.Context, reference string) (string, error) {
+		return podmanAuthFile(ctx, Path, empty, reference, client)
+	}
 }
 
-func podmanAuthFile(ctx context.Context, path, empty string) (string, error) {
-	_, present, err := loadFile(ctx, path)
+func podmanAuthFile(ctx context.Context, path, empty, reference string, client *http.Client) (string, error) {
+	creds, present, err := loadFile(ctx, path)
 	if err != nil {
 		return "", err
+	}
+	return chooseAuthFile(ctx, creds, present, path, empty, reference, client)
+}
+
+// chooseAuthFile checks the realm of a logged-in registry, then names the
+// credential file, or the empty one when there is no file.
+func chooseAuthFile(ctx context.Context, creds map[string]Credential, present bool, path, empty, reference string, client *http.Client) (string, error) {
+	registry, _, qualified := strings.Cut(reference, "/")
+	if !qualified || !registryPattern.MatchString(registry) {
+		return "", errors.New("registryauth: image reference names no registry")
+	}
+	if _, ok := creds[CredentialKey(registry)]; ok {
+		if err := CheckRealm(ctx, client, registry); err != nil {
+			return "", err
+		}
 	}
 	if present {
 		return path, nil
 	}
-	if err = writeEmpty(empty); err != nil {
+	if err := writeEmpty(empty); err != nil {
 		return "", err
 	}
 	return empty, nil
@@ -93,6 +119,17 @@ func writeEmpty(path string) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// pingClient never follows a redirect, so the check sees exactly the
+// challenge the registry origin sends.
+func pingClient(transport http.RoundTripper) *http.Client {
+	if transport == nil {
+		transport = &http.Transport{Proxy: nil, TLSHandshakeTimeout: 10 * time.Second, DisableKeepAlives: true}
+	}
+	return &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 }
 
 var errUntrusted = errors.New("registryauth: untrusted credential file")

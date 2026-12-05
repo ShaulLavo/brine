@@ -71,7 +71,7 @@ func TestHostRotationReplacesOnlySelectedReplicaCredential(t *testing.T) {
 		return systemd.Properties{ActiveState: "inactive", SubState: "dead"}, nil
 	}}
 	permits := replicapermits.StorePermits{State: state, Configs: replication.DiskConfigs{}}
-	preparation := DataPreparation{Runner: &preparationPullRunner{}, ProbeRoot: facts.ProbeRoot, ProbeMapping: facts.ProbeMapping, State: state, StateRoot: root, Home: home, Permits: permits, Publisher: replication.ArtifactPublisher{StateRoot: root, UnitRoot: filepath.Join(home, ".config/systemd/user")}, Services: services, Units: manager}
+	preparation := DataPreparation{RegistryAuth: fixtureRegistryAuth, Runner: &preparationPullRunner{}, ProbeRoot: facts.ProbeRoot, ProbeMapping: facts.ProbeMapping, State: state, StateRoot: root, Home: home, Permits: permits, Publisher: replication.ArtifactPublisher{StateRoot: root, UnitRoot: filepath.Join(home, ".config/systemd/user")}, Services: services, Units: manager}
 	planned := plan.Plan{DataCredentials: []data.CredentialEvidence{{BindingID: oldReceipt.BindingID, EpochID: oldReceipt.EpochID, Destination: oldReceipt.Destination, Reference: oldReceipt.CredentialRef, Version: oldReceipt.Version, PolicyHash: oldReceipt.PolicyHash, ReceivedAt: oldReceipt.ReceivedAt}}, DataMounts: []data.Mount{{Database: fact.Database, HostPath: filepath.Join(string(fact.Database.Root), fact.Database.RelativeDirectory), ContainerPath: fact.Database.MountPath, BindingID: fact.Database.ReplicaBindingID}}}
 	if err := preparation.PreparePersistent(ctx, "fixture", planned, desired); err != nil {
 		t.Fatal(err)

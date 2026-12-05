@@ -13,6 +13,6 @@ var errUnsupported = errors.New("registryauth: host credentials are Linux-only")
 func Load(context.Context) (map[string]Credential, error) { return nil, errUnsupported }
 
 // RunnerAuthFile is host-only.
-func RunnerAuthFile(uint32) func(context.Context) (string, error) {
-	return func(context.Context) (string, error) { return "", errUnsupported }
+func RunnerAuthFile(uint32) func(context.Context, string) (string, error) {
+	return func(context.Context, string) (string, error) { return "", errUnsupported }
 }

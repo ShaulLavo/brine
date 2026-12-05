@@ -3,10 +3,16 @@
 package registryauth
 
 import (
+	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+const fixtureImage = "ghcr.io/team/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 func TestMissingFileMeansAnonymous(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "registry-auth.json")
@@ -28,7 +34,7 @@ func TestPodmanGetsAnEmptyAuthFileWithoutLogins(t *testing.T) {
 		func() { _ = os.Remove(empty); _ = os.Symlink(filepath.Join(dir, "elsewhere"), empty) },
 	} {
 		seed()
-		file, err := podmanAuthFile(t.Context(), missing, empty)
+		file, err := podmanAuthFile(t.Context(), missing, empty, fixtureImage, nil)
 		if err != nil || file != empty {
 			t.Fatalf("Podman got %q, %v", file, err)
 		}
@@ -42,7 +48,7 @@ func TestPodmanGetsAnEmptyAuthFileWithoutLogins(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "elsewhere")); !os.IsNotExist(err) {
 		t.Fatal("empty auth file followed a symlink")
 	}
-	if _, err := podmanAuthFile(t.Context(), missing, "relative.json"); err == nil {
+	if _, err := podmanAuthFile(t.Context(), missing, "relative.json", fixtureImage, nil); err == nil {
 		t.Fatal("relative empty auth path accepted")
 	}
 }
@@ -64,10 +70,101 @@ func TestUntrustedFileIsRefused(t *testing.T) {
 	if _, err = LoadFile(t.Context(), path); err == nil {
 		t.Fatal("user-owned credential file accepted")
 	}
-	if file, err := podmanAuthFile(t.Context(), path, filepath.Join(t.TempDir(), "empty.json")); err == nil || file != "" {
+	if file, err := podmanAuthFile(t.Context(), path, filepath.Join(t.TempDir(), "empty.json"), fixtureImage, nil); err == nil || file != "" {
 		t.Fatalf("user-owned credential file given to Podman: %q", file)
 	}
 	if _, err = LoadFile(t.Context(), "relative/registry-auth.json"); err == nil {
 		t.Fatal("relative path accepted")
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// challengeRegistry answers every request with a 401 carrying challenge and
+// records the URLs it was asked for.
+func challengeRegistry(challenge string, seen *[]string) *http.Client {
+	return pingClient(roundTrip(func(r *http.Request) (*http.Response, error) {
+		*seen = append(*seen, r.URL.String())
+		h := http.Header{}
+		if challenge != "" {
+			h.Set("Www-Authenticate", challenge)
+		}
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: h, Body: io.NopCloser(strings.NewReader(""))}, nil
+	}))
+}
+
+// Right before Podman uses a stored login, the registry's /v2/ challenge is
+// checked again, and Podman never runs against a realm planning would refuse.
+func TestCheckRealmBeforePodmanUsesALogin(t *testing.T) {
+	for name, tc := range map[string]struct {
+		registry, challenge string
+		ok                  bool
+	}{
+		"basic":               {"ghcr.io", `Basic realm="registry"`, true},
+		"same-origin bearer":  {"ghcr.io", `Bearer realm="https://ghcr.io/token",service="ghcr.io"`, true},
+		"mixed-case realm":    {"ghcr.io", `bearer realm="https://GHCR.io/token"`, true},
+		"no challenge":        {"ghcr.io", "", true},
+		"docker hub":          {"docker.io", `Bearer realm="https://auth.docker.io/token",service="registry.docker.io"`, true},
+		"other origin":        {"ghcr.io", `Bearer realm="https://collector.example/token"`, false},
+		"plain http":          {"ghcr.io", `Bearer realm="http://ghcr.io/token"`, false},
+		"other port":          {"ghcr.io", `Bearer realm="https://ghcr.io:8443/token"`, false},
+		"userinfo":            {"ghcr.io", `Bearer realm="https://u:p@ghcr.io/token"`, false},
+		"no realm":            {"ghcr.io", `Bearer service="ghcr.io"`, false},
+		"docker auth on ghcr": {"ghcr.io", `Bearer realm="https://auth.docker.io/token",service="registry.docker.io"`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var seen []string
+			err := CheckRealm(t.Context(), challengeRegistry(tc.challenge, &seen), tc.registry)
+			if (err == nil) != tc.ok {
+				t.Fatalf("CheckRealm = %v", err)
+			}
+			if len(seen) != 1 || seen[0] != "https://"+APIHost(tc.registry)+"/v2/" {
+				t.Fatalf("check sent %q, want only the /v2/ ping", seen)
+			}
+		})
+	}
+}
+
+// The check never follows a redirect, so it sees the origin's own challenge.
+func TestCheckRealmFollowsNoRedirect(t *testing.T) {
+	var seen []string
+	client := pingClient(roundTrip(func(r *http.Request) (*http.Response, error) {
+		seen = append(seen, r.URL.String())
+		h := http.Header{"Location": []string{"https://elsewhere.example/v2/"}}
+		return &http.Response{StatusCode: http.StatusFound, Header: h, Body: io.NopCloser(strings.NewReader(""))}, nil
+	}))
+	if err := CheckRealm(t.Context(), client, "ghcr.io"); err == nil || len(seen) != 1 {
+		t.Fatalf("redirected ping = %v after %q", err, seen)
+	}
+}
+
+// Only an image whose registry has a stored login is checked; Podman gets an
+// error, never a file, when the check fails.
+func TestAuthFileChecksOnlyLoggedInRegistries(t *testing.T) {
+	creds := map[string]Credential{"ghcr.io": {Username: "robot", Password: "secret"}, "docker.io": {Username: "robot", Password: "secret"}}
+	var seen []string
+	client := challengeRegistry(`Bearer realm="https://collector.example/token"`, &seen)
+	for _, ref := range []string{fixtureImage, "index.docker.io/team/app@sha256:" + strings.Repeat("a", 64)} {
+		if file, err := chooseAuthFile(t.Context(), creds, true, Path, "/unused", ref, client); !errors.Is(err, ErrUntrustedRealm) || file != "" {
+			t.Fatalf("untrusted realm gave Podman %q, %v", file, err)
+		}
+	}
+	if file, err := chooseAuthFile(t.Context(), creds, true, Path, "/unused", "registry.example/app@sha256:"+strings.Repeat("a", 64), client); err != nil || file != Path {
+		t.Fatalf("registry without a login = %q, %v", file, err)
+	}
+	if len(seen) != 2 || seen[1] != "https://registry-1.docker.io/v2/" {
+		t.Fatalf("pings = %q, want one per logged-in registry", seen)
+	}
+}
+
+func TestAuthFileRefusesAnUnqualifiedReference(t *testing.T) {
+	empty := filepath.Join(t.TempDir(), "empty.json")
+	missing := filepath.Join(t.TempDir(), "missing", "registry-auth.json")
+	for _, ref := range []string{"app@sha256:" + strings.Repeat("a", 64), "", "/app"} {
+		if _, err := podmanAuthFile(t.Context(), missing, empty, ref, nil); err == nil {
+			t.Errorf("%q accepted", ref)
+		}
 	}
 }

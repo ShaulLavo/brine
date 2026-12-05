@@ -135,7 +135,7 @@ KEY=$(openssl rand -hex 16)
 
 If the connection drops, run `permissions status` with the same key. Never invent a second key for the same change. This command edits registries, domains, UDP grants and exact per-app secret-reference grants. To allow a secret reference, use a separate reviewed permission plan. See the [configuration reference](../reference/configuration.md#operator-policy).
 
-If the registry needs a login, store it on the server once. The token goes on stdin, never in a flag:
+If the registry needs a login, store it on the server once. Use a read-only scoped token, not your account password: on GHCR a fine-grained token with only `read:packages`, on Docker Hub a read-only access token. The token goes on stdin, never in a flag:
 
 ```sh
 printf '%s\n' "$GHCR_TOKEN" | ./brine registry-login ghcr.io --username USER \

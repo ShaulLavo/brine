@@ -518,6 +518,6 @@ func TestCollectPlanStoppedImageFallbackAndSelectedPriority(t *testing.T) {
 // registry auth file, never Podman's defaults.
 const manifestInspect = "manifest inspect --authfile /etc/brine/registry-auth.json "
 
-func fixtureRegistryAuth(context.Context) (string, error) {
+func fixtureRegistryAuth(context.Context, string) (string, error) {
 	return "/etc/brine/registry-auth.json", nil
 }

@@ -60,7 +60,7 @@ type Collector struct {
 	OperationState func(context.Context, string, string) (target.ControlInventory, error)
 	// RegistryAuth names Podman's --authfile for registry reads; nil uses the
 	// runner's registry auth file, the one apply pulls with.
-	RegistryAuth func(context.Context) (string, error)
+	RegistryAuth func(context.Context, string) (string, error)
 }
 
 func unknown[T any]() target.Observation[T] { return target.Observation[T]{Status: target.Unknown} }

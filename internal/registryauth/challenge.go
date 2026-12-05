@@ -1,4 +1,4 @@
-package host
+package registryauth
 
 import (
 	"net/http"
@@ -6,16 +6,17 @@ import (
 )
 
 // This WWW-Authenticate parser is ported from containers/image v5.34.3
-// docker/wwwauthenticate.go (Apache-2.0), itself based on docker/distribution.
-// The resolver must read a registry's challenge exactly as the runner's Podman
-// does, so it validates the realm Podman will send credentials to. Matching
+// docker/wwwauthenticate.go (Apache-2.0, licence text in
+// third_party/containers-image/LICENSE), itself based on docker/distribution.
+// Brine must read a registry's challenge exactly as the runner's Podman does,
+// so it validates the realm Podman will send credentials to. Matching
 // Podman's parser matters more here than full RFC 7235 coverage: like Podman,
 // it reads one challenge per header line, lowercases the scheme and parameter
 // names, skips whitespace after the scheme and between parameters, accepts any
 // parameter order and extra parameters, and unescapes quoted strings.
 
-// challenge is one WWW-Authenticate challenge.
-type challenge struct {
+// Challenge is one WWW-Authenticate challenge.
+type Challenge struct {
 	Scheme     string
 	Parameters map[string]string
 }
@@ -44,12 +45,12 @@ var octetTypes = func() (types [256]octetType) {
 	return types
 }()
 
-func parseAuthHeader(header http.Header) []challenge {
-	challenges := []challenge{}
+func ParseChallenges(header http.Header) []Challenge {
+	challenges := []Challenge{}
 	for _, h := range header.Values("WWW-Authenticate") {
 		scheme, params := parseValueAndParams(h)
 		if scheme != "" {
-			challenges = append(challenges, challenge{Scheme: scheme, Parameters: params})
+			challenges = append(challenges, Challenge{Scheme: scheme, Parameters: params})
 		}
 	}
 	return challenges

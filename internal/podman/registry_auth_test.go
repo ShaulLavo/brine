@@ -46,10 +46,10 @@ func TestRegistryCommandsNeverFallBackToPodmanDefaults(t *testing.T) {
 	for name, wire := range map[string]func(*Client) *Client{
 		"no wiring": func(c *Client) *Client { return c.WithRegistryAuth(nil) },
 		"empty path": func(c *Client) *Client {
-			return c.WithRegistryAuth(func(context.Context) (string, error) { return "", nil })
+			return c.WithRegistryAuth(func(context.Context, string) (string, error) { return "", nil })
 		},
 		"untrusted": func(c *Client) *Client {
-			return c.WithRegistryAuth(func(context.Context) (string, error) { return "", errors.New("untrusted") })
+			return c.WithRegistryAuth(func(context.Context, string) (string, error) { return "", errors.New("untrusted") })
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -67,5 +67,22 @@ func TestRegistryCommandsNeverFallBackToPodmanDefaults(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The auth file source gets the exact image Podman is about to fetch, so it
+// can check that image's registry before Podman runs.
+func TestRegistryAuthSeesTheImage(t *testing.T) {
+	var asked []string
+	r := &recorder{results: []localexec.Result{{}}}
+	c := client(t, r).WithRegistryAuth(func(_ context.Context, reference string) (string, error) {
+		asked = append(asked, reference)
+		return authFile, nil
+	})
+	if err := c.Pull(t.Context(), image(t)); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(asked, []string{image(t).String()}) {
+		t.Fatalf("auth file asked for %q", asked)
 	}
 }

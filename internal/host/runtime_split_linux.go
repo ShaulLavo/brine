@@ -211,6 +211,8 @@ func composePreviewRuntime(ctx context.Context, deps previewDeps) (_ *Runtime, e
 		Permits:   permits,
 		Services:  replicaServices,
 		Units:     runtimeSystemd,
+		// Same runner auth file as app pulls.
+		RegistryAuth: registryauth.RunnerAuthFile(deps.runner.uid),
 	}
 	engine := apply.Executor{
 		UDPReservations: state,

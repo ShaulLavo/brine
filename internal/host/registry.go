@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -58,7 +57,7 @@ func (r Registry) Resolve(ctx context.Context, ref spec.ImageReference, platform
 	// index.docker.io is Docker Hub's legacy name; image references normalize
 	// it to docker.io, as Podman does.
 	if host == "docker.io" || host == "index.docker.io" {
-		host = "registry-1.docker.io"
+		host = registryauth.APIHost(host)
 		if !strings.Contains(repository, "/") {
 			repository = "library/" + repository
 		}
@@ -199,36 +198,22 @@ func registryFetch(ctx context.Context, client *http.Client, endpoint, digest st
 // refuses a bearer realm it would not trust, so a plan that passes never lets
 // the pull send the login anywhere else.
 func (a *registryAuth) ping(ctx context.Context, client *http.Client) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+a.host+"/v2/", nil)
+	c, err := registryauth.FirstChallenge(ctx, client, a.host)
+	if err != nil || c == nil {
+		return err
+	}
+	if c.Scheme == "basic" {
+		// Basic goes to the registry origin itself, which the image names.
+		if a.credential != nil {
+			a.header = a.credential.BasicAuthorization()
+		}
+		return nil
+	}
+	token, err := registryToken(ctx, client, *c, a)
 	if err != nil {
 		return err
 	}
-	res, err := client.Do(req)
-	if err != nil {
-		return errors.New("host: registry request failed")
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
-	_ = res.Body.Close()
-	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusUnauthorized {
-		return errors.New("host: registry ping failed")
-	}
-	for _, c := range parseAuthHeader(res.Header) {
-		switch c.Scheme {
-		case "basic":
-			// Basic goes to the registry origin itself, which the image names.
-			if a.credential != nil {
-				a.header = a.credential.BasicAuthorization()
-			}
-			return nil
-		case "bearer":
-			token, err := registryToken(ctx, client, c, a)
-			if err != nil {
-				return err
-			}
-			a.header = "Bearer " + token
-			return nil
-		}
-	}
+	a.header = "Bearer " + token
 	return nil
 }
 
@@ -258,22 +243,17 @@ func registryRedirect(req *http.Request, via []*http.Request) error {
 // realm must be HTTPS on the registry origin, or Docker Hub's fixed token
 // service for Docker Hub. Anything else is refused before any request, with
 // or without a stored login.
-func registryToken(ctx context.Context, client *http.Client, c challenge, auth *registryAuth) (string, error) {
-	host, repository := auth.host, auth.repository
-	realm, err := url.Parse(c.Parameters["realm"])
-	if err != nil || c.Parameters["realm"] == "" || realm.Scheme != "https" || realm.User != nil || realm.Fragment != "" || realm.Opaque != "" {
-		return "", errors.New("host: untrusted registry token service")
+func registryToken(ctx context.Context, client *http.Client, c registryauth.Challenge, auth *registryAuth) (string, error) {
+	realm, err := registryauth.TrustedRealm(auth.host, c)
+	if err != nil {
+		return "", err
 	}
 	service := c.Parameters["service"]
-	dockerToken := host == "registry-1.docker.io" && realm.Host == "auth.docker.io" && realm.Path == "/token" && service == "registry.docker.io"
-	if !strings.EqualFold(realm.Host, host) && !dockerToken {
-		return "", errors.New("host: untrusted registry token service")
-	}
 	q := realm.Query()
 	if service != "" {
 		q.Set("service", service)
 	}
-	q.Set("scope", "repository:"+repository+":pull")
+	q.Set("scope", "repository:"+auth.repository+":pull")
 	realm.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
 	if err != nil {

@@ -659,12 +659,14 @@ It is not a permissions action: the permissions path never carries secret values
 - Enrollment undo removes the file and any staging copies with `/etc/brine`.
 
 This file is the only registry credential source on the host. The planning
-resolver reads it for manifest and config fetches, and the runner's
-`podman pull` and `podman manifest inspect` (at apply and when inventory
-observes a running image) always receive an explicit `--authfile`: this file,
-or, when it is missing, an empty `{"auths":{}}` file in the runner's runtime
-directory (`/run/user/UID`). Podman therefore never reads its own default auth
-files, which the resolver never sees. A missing file means anonymous
+resolver reads it for manifest and config fetches. Every runner Podman command
+that reaches a registry always receives an explicit `--authfile`: `podman pull`
+and `podman manifest inspect` at apply, inventory's running-image check, and
+the data preparation mapping image pull. The file is this one, or, when it is
+missing, an empty `{"auths":{}}` file in the runner's runtime directory
+(`/run/user/UID`). Generated Quadlets set `Pull=never`, so starting a unit never
+pulls; apply has already pulled and verified the image. Podman therefore never
+reads its own default auth files, which the resolver never sees. A missing file means anonymous
 access, as before. A file that is not a root-owned
 single-link mode-0640 regular file under root-owned, non-writable parents, or
 that holds anything but `auth` entries for exact registries, fails planning and
@@ -678,8 +680,18 @@ parameters in any order, extra parameters ignored) and answers the first
 to the registry origin. `bearer` takes a token from the challenge's `realm`
 with the login, and the realm must be HTTPS on the registry origin, or Docker
 Hub's fixed `https://auth.docker.io/token` for Docker Hub. Any other realm
-fails planning before a request carries the login, so a reviewed plan never
-leads to a pull that sends it elsewhere.
+fails planning before a request carries the login. The resolver follows no
+redirect except a blob redirect, and drops the login on one that leaves the
+registry origin.
+
+Podman pings and exchanges tokens itself, so right before it uses a stored
+login Brine pings the registry's `/v2/` again, with no redirects, and applies
+the same realm rule. A refusal fails the command before Podman runs. The
+registry origin is trusted with the login it issued, and two residuals are
+accepted (D8). The origin can change its realm between that check and Podman's
+own ping. And Podman's HTTP client forwards the login on a redirect to the same
+host or a subdomain, on any port and scheme. Store read-only scoped tokens, not
+account passwords.
 A registry that refuses anonymous access or the stored login returns
 `registry_credentials_required`. Digest verification is unchanged.
 

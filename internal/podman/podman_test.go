@@ -51,7 +51,7 @@ func client(t *testing.T, r *recorder) *Client {
 }
 
 // fixtureAuthFile stands in for the host's credential file.
-func fixtureAuthFile(context.Context) (string, error) { return authFile, nil }
+func fixtureAuthFile(context.Context, string) (string, error) { return authFile, nil }
 
 func image(t *testing.T) Image {
 	t.Helper()

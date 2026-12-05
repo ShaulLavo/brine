@@ -64,8 +64,13 @@ func (w registryLoginWriter) store(ctx context.Context, registry string, credent
 	return w.merge(ctx, registry, credential)
 }
 
-// merge adds or replaces one registry's login and keeps every other one.
+// merge adds or replaces one registry's login and keeps every other one. It
+// first sweeps staging copies an interrupted login left, even when this login
+// turns out to change nothing.
 func (w registryLoginWriter) merge(ctx context.Context, registry string, credential registryauth.Credential) (bool, error) {
+	if err := sweepStaging(filepath.Dir(w.path)); err != nil {
+		return false, err
+	}
 	creds, err := w.load(ctx, w.path)
 	if err != nil {
 		// A file readers would refuse is not silently replaced; the operator
@@ -104,13 +109,10 @@ const registryAuthStaging = ".registry-auth-"
 
 // replace stages the file root-only (0600, root:root) while the secret is
 // written, then hands it to the runner's group just before the rename. A
-// crash before that leaves nothing the runner can read, and sweepStaging
-// removes whatever a crash left.
+// crash before that leaves nothing the runner can read, and the next login's
+// sweep removes whatever a crash left.
 func (w registryLoginWriter) replace(raw []byte) error {
 	dir := filepath.Dir(w.path)
-	if err := sweepStaging(dir); err != nil {
-		return err
-	}
 	f, err := os.CreateTemp(dir, registryAuthStaging)
 	if err != nil {
 		return err
