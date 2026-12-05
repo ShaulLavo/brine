@@ -154,6 +154,7 @@ func TestUnsafeEnvironmentRejectedAgainstRealOpenSSH(t *testing.T) {
 		if out, err := exec.Command(sshd, "-t", "-f", path).CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
+		// #nosec G204 -- Test runs the local sshd fixture with typed arguments.
 		out, err := exec.Command(sshd, "-T", "-f", path, "-C", inventory.SSHConnections[2]).Output()
 		if err != nil {
 			t.Fatal(err)
@@ -223,15 +224,35 @@ func TestIncludeNegationAndSourceManifestAgainstRealOpenSSH(t *testing.T) {
 	}
 }
 
-func TestCheckSSHNamesPolicyFromEarlierRelease(t *testing.T) {
-	earlier := strings.NewReplacer("    AuthenticationMethods publickey\n", "", "    PasswordAuthentication no\n", "", "    KbdInteractiveAuthentication no\n", "").Replace(sshPolicy)
+// earlierSSHPolicy is the policy enrollment wrote before it set authentication.
+func earlierSSHPolicy() string {
+	return strings.NewReplacer("    AuthenticationMethods publickey\n", "", "    PubkeyAuthentication yes\n", "", "    PasswordAuthentication no\n", "", "    KbdInteractiveAuthentication no\n", "").Replace(sshPolicy)
+}
+
+// Re-running enrollment over an earlier release's record goes through the
+// production ssh-policy step: its Check refuses with the drop-in remedy before
+// any Apply could rewrite the Brine file.
+func TestEnrollmentRefusesPolicyFromEarlierRelease(t *testing.T) {
+	earlier := earlierSSHPolicy()
 	if earlier == sshPolicy {
 		t.Fatal("fixture did not reconstruct the earlier policy")
 	}
 	h := &host{r: hostRecord{Files: map[string]ownedFile{sshPolicyPath: {Hash: hash([]byte(earlier)), Mode: 0644}}}}
-	ok, err := h.checkSSH(t.Context())
-	if ok || !errors.Is(err, errStaleSSHPolicy) {
-		t.Fatalf("earlier policy not named: ok=%v err=%v", ok, err)
+	var step Step
+	for _, s := range h.steps() {
+		if s.Name == "ssh-policy" {
+			step = s
+		}
+	}
+	if step.Check == nil {
+		t.Fatal("production ssh-policy step missing")
+	}
+	applied := false
+	step.Apply = func(context.Context) error { applied = true; return nil }
+	journal := Journal{Phase: Enrolled, Intents: map[string]bool{"ssh-policy": true}}
+	err := Apply(t.Context(), &memoryStore{}, &journal, []Step{step})
+	if applied || !errors.Is(err, errStaleSSHPolicy) {
+		t.Fatalf("earlier policy not refused with the remedy: applied=%v err=%v", applied, err)
 	}
 	for _, want := range []string{"key-only", keyOnlyDropIn, "docs/troubleshooting.md", "sshd -t", "reload ssh.service"} {
 		if !strings.Contains(err.Error(), want) {
@@ -254,6 +275,7 @@ func TestSSHPolicyIsKeyOnlyAgainstRealOpenSSH(t *testing.T) {
 	}
 	d := t.TempDir()
 	key := filepath.Join(d, "hostkey")
+	// #nosec G204 -- Test invokes system ssh-keygen with typed arguments.
 	if out, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
 		t.Fatalf("keygen: %v %s", err, out)
 	}
@@ -267,6 +289,7 @@ func TestSSHPolicyIsKeyOnlyAgainstRealOpenSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, connection := range inventory.SSHConnections {
+		// #nosec G204 -- Test runs the local sshd fixture with typed arguments.
 		out, err := exec.Command(sshd, "-T", "-f", path, "-C", connection).Output()
 		if err != nil {
 			t.Fatal(err)
@@ -275,6 +298,7 @@ func TestSSHPolicyIsKeyOnlyAgainstRealOpenSSH(t *testing.T) {
 			t.Fatalf("%s: %v", connection, err)
 		}
 	}
+	// #nosec G204 -- Test runs the local sshd fixture with typed arguments.
 	other, err := exec.Command(sshd, "-T", "-f", path, "-C", "user=ordinaryfixture,host=remote.example,addr=192.0.2.1,laddr=198.51.100.1,lport=22").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -304,7 +328,7 @@ func TestDocumentedKeyOnlyDropInFixesEarlierPolicyAgainstRealOpenSSH(t *testing.
 	if !ok {
 		t.Fatal("unterminated drop-in snippet")
 	}
-	earlier := strings.NewReplacer("    AuthenticationMethods publickey\n", "", "    PubkeyAuthentication yes\n", "", "    PasswordAuthentication no\n", "", "    KbdInteractiveAuthentication no\n", "").Replace(sshPolicy)
+	earlier := earlierSSHPolicy()
 	d := t.TempDir()
 	conf := filepath.Join(d, "sshd_config.d")
 	if err := os.Mkdir(conf, 0700); err != nil {
@@ -319,6 +343,7 @@ func TestDocumentedKeyOnlyDropInFixesEarlierPolicyAgainstRealOpenSSH(t *testing.
 		}
 	}
 	for _, connection := range inventory.SSHConnections {
+		// #nosec G204 -- Test runs the local sshd fixture with typed arguments.
 		out, err := exec.Command(sshd, "-G", "-T", "-f", main, "-C", connection).Output()
 		if err != nil {
 			t.Fatal(err)

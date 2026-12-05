@@ -149,18 +149,3 @@ func safeLocaleVariable(name string) bool {
 	}
 	return true
 }
-
-var errStaleSSHPolicy = errors.New("the enrolled Brine SSH policy in " + sshPolicyPath + " predates this release and does not make the brine login key-only. Enrollment never rewrites it in place. Leave it and the control store untouched; add the operator drop-in " + keyOnlyDropIn + " from docs/troubleshooting.md (ssh_password_login), validate with sshd -t and sshd -T -C, reload ssh.service and check a fresh deploy-key login")
-
-// keyOnlyDropIn is the operator-owned file that makes an earlier enrollment's
-// brine login key-only. It sorts after Brine's policy, which leaves these unset.
-const keyOnlyDropIn = "/etc/ssh/sshd_config.d/10-brine-key-only.conf"
-
-// checkSSHPolicyIntent refuses an enrollment record whose Brine SSH policy is
-// not the one this release writes, instead of reporting it as file drift.
-func checkSSHPolicyIntent(recordedHash, currentHash string) error {
-	if recordedHash != currentHash {
-		return errStaleSSHPolicy
-	}
-	return nil
-}
