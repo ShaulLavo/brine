@@ -22,7 +22,7 @@ func newHostCmd(deps Dependencies) *cobra.Command {
 	serve := &cobra.Command{Use: "serve", Hidden: true, DisableFlagParsing: true, RunE: func(_ *cobra.Command, _ []string) error { return executeHostServe(deps) }}
 	host.AddCommand(serve, newHostEnrollmentCmd(deps), newHostRunOpCmd(deps), newHostReconcileCmd(deps))
 	host.AddCommand(newHostPermitCommands(deps)...)
-	host.AddCommand(newHostInitStoreCmd(deps))
+	host.AddCommand(newHostInitStoreCmd(deps), newHostUpgradeStoreCmd(deps))
 	host.AddCommand(newHostPermissionsCmd(deps), newHostUDPGrantCheckCmd())
 	host.AddCommand(newArchiveStatusCmd(deps), newArchiveCredentialsCmd(deps))
 	return host

@@ -40,7 +40,7 @@ func OpenReadOnly(ctx context.Context, stateDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyV38Catalog(ctx, db); err != nil {
+	if err := verifyCatalog(ctx, db); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
 	return &Store{db: db, dir: dir, readOnly: true}, nil
