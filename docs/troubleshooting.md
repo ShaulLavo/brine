@@ -4,12 +4,14 @@ Find the symptom, read what it means, and follow the fix. Every code below is in
 
 ## A mutation timed out or the connection dropped
 
-**Symptom:** `transport_failure` (exit 1), a lost response from `apply`, or Ctrl-C during `apply`.
+**Symptom:** `transport_failure` (exit 1) or `interrupted` (exit 130) from `deploy` or `apply`, a lost response from `apply`, or Ctrl-C during either.
 
 Ctrl-C and a dropped SSH session stop only your observer. The operation keeps running on the server. The error message tells you to reconcile before you retry, and that is the rule.
 
-1. Rerun the same `apply` with the same `--idempotency-key`. The key finds the existing operation. A new key starts a second one.
-2. If you lost the key, do not guess. Inspect first:
+1. Run the same command again:
+   - For `brine deploy`, use the same `brine.toml`, target and `--config-dir`. It reads its saved journal and waits for the operation it already started.
+   - For `brine apply`, use the same plan ID and `--idempotency-key`. The key finds the existing operation. A new key starts a second one.
+2. If you lost an `apply` key, do not guess. Inspect first:
 
    ```sh
    brine reconcile --target NAME --dry-run
