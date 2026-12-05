@@ -259,16 +259,18 @@ jobs:
           [[ $RACE == "$expected" && $RACE_HOST_BUILD == "$expected" && $RACE_HOST == "$expected" ]]
           [[ $HELPERS == success && $TEST == success && $LINT == success && $STRUCTURE == success && $VULNERABILITY == success && $CLI_PAIR == success ]]
 
-  # Publishes cli.Version as a release when this green main commit's version has none yet.
-  # Off until the owner approves the first tag: see publishReleases in scripts/release.ts.
+  # Publishes cli.Version as a release when this green main push bumps it and it has no release yet.
+  # The switch is publishReleases in scripts/release.ts.
   release:
     name: Publish release
     needs: gate
     if: ${{ !cancelled() && needs.gate.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ShaulLavo/brine' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # One group per commit: reruns of one commit never overlap, and a newer push never
+    # cancels a distinct pending bump. Only a bump publishes, and each bump has its own tag.
     concurrency:
-      group: brine-release
+      group: brine-release-${{ github.sha }}
       cancel-in-progress: false
     permissions:
       contents: write
@@ -289,6 +291,7 @@ jobs:
         id: decide
         env:
           GH_TOKEN: ${{ github.token }}
+          PUSH_BASE: ${{ github.event.before }}
         run: bun scripts/release.ts decide
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         if: steps.decide.outputs.publish == 'true'
@@ -311,4 +314,5 @@ jobs:
         if: steps.decide.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          PUSH_BASE: ${{ github.event.before }}
         run: bun scripts/release.ts publish "$RUNNER_TEMP/release"

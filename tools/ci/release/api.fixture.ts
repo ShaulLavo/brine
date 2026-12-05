@@ -40,7 +40,7 @@ function oversized() {
 async function response(input: RequestInfo | URL): Promise<Response> {
   const url = String(input);
   appendFileSync(calls, "fetch\n");
-  if (url.includes("/releases/tags/")) return releaseResponse();
+  if (url.includes("/releases?")) return releaseResponse();
   if (url.includes("/git/ref/tags/")) return tagResponse();
   return Response.json({});
 }
@@ -51,8 +51,10 @@ function releaseResponse() {
   if (mode === "stream-error") return new Response(new ReadableStream({ start(controller) { controller.error(new Error("fixture stream stopped")); } }));
   if (mode.endsWith("-release")) mutation();
   if (mode === "error-dirty-release") return Response.json({}, { status: 500 });
-  const status = mode === "existing" ? 200 : mode === "unknown" ? 403 : 404;
-  return Response.json({ message: "Not Found" }, { status });
+  if (mode === "unknown") return Response.json({ message: "Forbidden" }, { status: 403 });
+  if (mode === "existing") return Response.json([{ tag_name: "v0.1.74", draft: false }]);
+  if (mode === "draft") return Response.json([{ tag_name: "v0.1.74", draft: true }]);
+  return Response.json([{ tag_name: "v0.1.73", draft: false }]);
 }
 
 function tagResponse() {

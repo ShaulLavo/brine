@@ -49,20 +49,39 @@ release assets instead.
 1. A "Prepare 0.1.x" PR bumps `cli.Version` by one patch, for example to `0.1.78`.
 2. The PR merges and main CI runs on the merge commit.
 3. After every required job passes, the `release` job runs `release.ts decide`.
-   If the version already has a release, it stops. If a `v<version>` tag exists
-   at another commit, or the release or tag lookup fails, it refuses.
+   It publishes only if this push changed `cli.Version`, compared with the push
+   base (`github.event.before`). A later push that still carries the same
+   version never takes the tag, and an unreadable push base refuses. If the
+   version already has a published release, it stops. If a draft release with
+   that tag name exists, a `v<version>` tag exists at another commit, or a
+   lookup fails, it refuses.
 4. Otherwise it builds once with `scripts/build-release.sh`, attests the six
    files with GitHub build provenance, and runs `release.ts publish`. That
-   verifies the files against the clean checkout, rechecks the tag and release,
-   and runs `gh release create v<version> --target <commit>` once. It never
-   uploads over, edits or deletes a release, and never retries.
+   verifies the files against the clean checkout, rechecks the bump, the
+   releases and the tag, and runs `gh release create v<version> --target <commit>`
+   once, always at the bump commit's exact SHA.
 
-If a later commit merges before the bump commit's CI finishes, whichever run
-passes first publishes that version, from its own commit. Release jobs share
-one concurrency group, so they never run at once. Only the `release` job gets
-`contents`, `id-token` and `attestations` write permissions. If creation times
-out or uploads only some assets, inspect that release before doing anything
-else. Do not delete or overwrite it to make a rerun pass.
+If the bump commit's CI fails, that version is not released by later pushes.
+Fix the failure, then merge a new patch bump. Each commit's release job has its
+own concurrency group, so a newer push never cancels a pending bump. GitHub may
+refuse to create the tag at an older bump commit whose `.github/workflows` files
+differ from `main`'s, because the workflow token cannot create refs that change
+workflows. There is no fallback to another commit: bump again.
+
+Only the `release` job gets `contents`, `id-token` and `attestations` write
+permissions.
+
+### Interrupted publish
+
+`gh release create` with assets first creates a draft release, uploads the
+files, then publishes it. If an upload fails, `gh` may delete its own draft;
+if the run is killed or times out, the draft can stay behind. The tag lookup
+does not see drafts, so `decide` and `publish` also list the releases and stop
+with an inspect-by-hand message when any release, draft or published, has the
+tag name. Recovery is manual: inspect the draft's assets against a fresh build
+of the bump commit, then delete the draft or publish it by hand before any
+rerun. Brine's scripts never upload over, edit or delete a release, and never
+retry creation.
 
 ### Release gate
 
@@ -75,9 +94,12 @@ locally, whenever a PR changes the build script (below).
 ### Stop publication
 
 Publication is the `publishReleases` constant in `scripts/release.ts`, now
-`true`. Setting it `false` in a reviewed PR (and updating the helper test that
-asserts its value) stops publication. The `release` job then only reports that
-publication is off, builds nothing and makes no GitHub API read.
+`true`. Setting it `false` in a reviewed PR stops publication from later
+commits: the `release` job then only reports that publication is off, builds
+nothing and makes no GitHub API read. The checked-in switch cannot stop someone
+rerunning an older commit's CI run that had publishing on, because a rerun uses
+that commit's own copy of the script. Its other checks still apply: a version
+that is already released, a draft or a tag elsewhere refuses.
 
 ## Check reproducibility locally
 
@@ -108,14 +130,17 @@ before trusting the checksums. For Linux amd64:
 
 ```sh
 gh release download v0.1.77 --repo ShaulLavo/brine --pattern brine-linux-amd64 --pattern receipt.json --pattern SHA256SUMS
-gh attestation verify brine-linux-amd64 --repo ShaulLavo/brine
-gh attestation verify receipt.json --repo ShaulLavo/brine
-gh attestation verify SHA256SUMS --repo ShaulLavo/brine
+commit=$(gh api repos/ShaulLavo/brine/commits/v0.1.77 --jq .sha)
+for file in brine-linux-amd64 receipt.json SHA256SUMS; do
+  gh attestation verify "$file" --repo ShaulLavo/brine \
+    --signer-workflow ShaulLavo/brine/.github/workflows/ci.yml \
+    --source-ref refs/heads/main --source-digest "$commit"
+done
 sha256sum --ignore-missing -c SHA256SUMS
 chmod +x brine-linux-amd64 && ./brine-linux-amd64 version
 ```
 
-Check that the verified provenance names `.github/workflows/ci.yml`, a push to
+The flags require the provenance to name the `ci.yml` workflow, a build of
 `main`, and the commit the tag points to. Check that `receipt.json` records that
 same commit, the version and the binary hash, and that `brine version` prints
 `source <version>+<commit>`. Attestations use GitHub OIDC, not a held signing

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { artifacts, cleanupFixtures, releaseCommand, releaseFixture } from "./fixture.ts";
+import { artifacts, cleanupFixtures, commit, git, releaseCommand, releaseFixture } from "./fixture.ts";
 
 afterEach(cleanupFixtures);
 
@@ -110,6 +110,61 @@ test("decide reports publish for an unreleased version and skips a released one"
   }
 });
 
+test("a push that does not change cli.Version never publishes, even with the version unreleased", () => {
+  const fixture = releaseFixture();
+  writeFileSync(join(fixture.checkout, "notes.md"), "docs only\n");
+  git(fixture.checkout, "add", "notes.md");
+  commit(fixture.checkout, "docs");
+  const docs = { ...fixture, base: fixture.head, head: git(fixture.checkout, "rev-parse", "HEAD") };
+  const output = join(fixture.root, "output-docs");
+  const result = releaseCommand(docs, "decide", [], "clean", { GITHUB_OUTPUT: output });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("does not change cli.Version");
+  expect(readFileSync(output, "utf8")).toBe("publish=false\n");
+  expect(calls(fixture.root)).toEqual([]);
+});
+
+test("a push that spans the bump commit with later commits still publishes from its own SHA", () => {
+  const fixture = releaseFixture();
+  writeFileSync(join(fixture.checkout, "notes.md"), "docs\n");
+  git(fixture.checkout, "add", "notes.md");
+  commit(fixture.checkout, "docs");
+  const spanning = { ...fixture, head: git(fixture.checkout, "rev-parse", "HEAD") };
+  const output = join(fixture.root, "output-span");
+  expect(releaseCommand(spanning, "decide", [], "clean", { GITHUB_OUTPUT: output }).exitCode).toBe(0);
+  expect(readFileSync(output, "utf8")).toBe("publish=true\n");
+});
+
+for (const base of ["", "0".repeat(40), "c".repeat(40), "main"]) {
+  test(`an unusable push base ${JSON.stringify(base)} refuses before any network read`, () => {
+    const fixture = releaseFixture();
+    const result = releaseCommand(fixture, "decide", [], "clean", { PUSH_BASE: base });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("push base");
+    expect(calls(fixture.root)).toEqual([]);
+  });
+}
+
+test("a draft with the release tag stops both decide and publish for manual inspection", async () => {
+  const fixture = releaseFixture();
+  const directory = await artifacts(fixture);
+  for (const [mode, paths] of [["decide", []], ["publish", [directory]]] as const) {
+    const result = releaseCommand(fixture, mode, paths.slice(), "draft");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("inspect it by hand");
+  }
+  expect(calls(fixture.root)).not.toContain("publish");
+});
+
+test("publish rechecks the bump before creating", async () => {
+  const fixture = releaseFixture();
+  const directory = await artifacts(fixture);
+  const result = releaseCommand(fixture, "publish", [directory], "clean", { PUSH_BASE: fixture.head });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("does not change cli.Version");
+  expect(calls(fixture.root)).not.toContain("publish");
+});
+
 for (const mode of ["tag-elsewhere", "tag-annotated", "existing"]) {
   test(`publication names its refusal for ${mode}`, async () => {
     const fixture = releaseFixture();
@@ -121,7 +176,7 @@ for (const mode of ["tag-elsewhere", "tag-annotated", "existing"]) {
   });
 }
 
-for (const mode of ["existing", "unknown", "tag-elsewhere", "tag-annotated", "malformed", "stream-error"]) {
+for (const mode of ["existing", "draft", "unknown", "tag-elsewhere", "tag-annotated", "malformed", "stream-error"]) {
   test(`publication refuses ${mode} without publisher or response-body disclosure`, async () => {
     const fixture = releaseFixture();
     const directory = await artifacts(fixture);

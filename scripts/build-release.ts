@@ -154,7 +154,7 @@ export async function verifyDirectory(directory: string) {
   return withCleanSource(snapshot => verifyArtifacts(directory, snapshot));
 }
 
-async function verifyArtifacts(directory: string, snapshot: ReturnType<typeof source>) {
+export async function verifyArtifacts(directory: string, snapshot: ReturnType<typeof source>) {
   const files = readdirSync(directory).sort();
   if (JSON.stringify(files) !== JSON.stringify(releaseFiles.toSorted())) throw new Error("unexpected release files");
   for (const name of releaseFiles) {

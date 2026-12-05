@@ -3,16 +3,12 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "nod
 import { YAML } from "bun";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { object, publishReleases, releaseContext, releaseDecision } from "../../../scripts/release.ts";
+import { object, releaseContext, releaseDecision } from "../../../scripts/release.ts";
 import { releaseVersion, source } from "../../../scripts/build-release.ts";
 
 const sha = "a".repeat(40);
 const context = { GITHUB_REPOSITORY: "ShaulLavo/brine", GITHUB_SHA: sha, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
 const notFound = { status: 404, value: { message: "Not Found" } };
-
-test("publication is switched on after the owner approved v0.1.77 as the first tag", () => {
-  expect(publishReleases).toBe(true);
-});
 
 test("the checked-out version is a plain release version and names its tag", () => {
   const { version, tag } = releaseVersion();
@@ -38,17 +34,28 @@ test("a suffixed version never releases", () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("an existing release skips; a tag elsewhere or an unclear answer refuses", () => {
-  expect(releaseDecision(notFound, notFound, sha)).toBe(true);
-  expect(releaseDecision({ status: 200, value: {} }, notFound, sha)).toBe(false);
-  expect(releaseDecision(notFound, { status: 200, value: { object: { type: "commit", sha } } }, sha)).toBe(true);
-  expect(() => releaseDecision(notFound, { status: 200, value: { object: { type: "commit", sha: "b".repeat(40) } } }, sha)).toThrow(/another commit/);
-  expect(() => releaseDecision(notFound, { status: 200, value: { object: { type: "tag", sha } } }, sha)).toThrow(/another commit/);
-  for (const status of [0, 401, 403, 429, 500]) {
-    expect(() => releaseDecision({ status, value: { message: "Not Found" } }, notFound, sha)).toThrow();
-    expect(() => releaseDecision(notFound, { status, value: { message: "Not Found" } }, sha)).toThrow();
+test("a published release skips; a draft, a tag elsewhere or an unclear answer refuses", () => {
+  const tag = "v0.1.77";
+  const none = { status: 200, value: [{ tag_name: "v0.1.76", draft: false }] };
+  const commitHere = { status: 200, value: { object: { type: "commit", sha } } };
+  expect(releaseDecision(none, notFound, sha, tag)).toBe(true);
+  expect(releaseDecision({ status: 200, value: [] }, notFound, sha, tag)).toBe(true);
+  expect(releaseDecision({ status: 200, value: [{ tag_name: tag, draft: false }] }, notFound, sha, tag)).toBe(false);
+  expect(() => releaseDecision({ status: 200, value: [{ tag_name: tag, draft: true }] }, notFound, sha, tag)).toThrow(/inspect it by hand/);
+  expect(() => releaseDecision({ status: 200, value: [{ tag_name: tag, draft: true }, { tag_name: tag, draft: false }] }, notFound, sha, tag)).toThrow(/inspect it by hand/);
+  expect(releaseDecision(none, commitHere, sha, tag)).toBe(true);
+  expect(() => releaseDecision(none, { status: 200, value: { object: { type: "commit", sha: "b".repeat(40) } } }, sha, tag)).toThrow(/another commit/);
+  expect(() => releaseDecision(none, { status: 200, value: { object: { type: "tag", sha } } }, sha, tag)).toThrow(/another commit/);
+  for (const status of [0, 401, 403, 404, 429, 500]) {
+    expect(() => releaseDecision({ status, value: [] }, notFound, sha, tag)).toThrow();
   }
-  expect(() => releaseDecision({ status: 404, value: {} }, notFound, sha)).toThrow();
+  for (const status of [0, 401, 403, 429, 500]) {
+    expect(() => releaseDecision(none, { status, value: { message: "Not Found" } }, sha, tag)).toThrow();
+  }
+  for (const value of [{}, null, [null], [{ draft: false }], [{ tag_name: tag }]]) {
+    expect(() => releaseDecision({ status: 200, value }, notFound, sha, tag)).toThrow();
+  }
+  expect(() => releaseDecision(none, { status: 404, value: {} }, sha, tag)).toThrow();
 });
 
 test("receipt source is actual Git source, never a caller-supplied SHA", () => {
@@ -63,10 +70,13 @@ test("the release job runs after the complete gate on main pushes only, with sco
   const release = object(jobs.release);
   expect(release.needs).toBe("gate");
   expect(release.if).toBe("${{ !cancelled() && needs.gate.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ShaulLavo/brine' }}");
-  expect(release.concurrency).toEqual({ group: "brine-release", "cancel-in-progress": false });
+  // One group per commit: a newer push never cancels a distinct pending bump.
+  expect(release.concurrency).toEqual({ group: "brine-release-${{ github.sha }}", "cancel-in-progress": false });
   const steps = array(release.steps).map(object);
   const decide = steps.findIndex(step => step.id === "decide");
   expect(steps[decide]?.run).toBe("bun scripts/release.ts decide");
+  expect(object(steps[decide]?.env).PUSH_BASE).toBe("${{ github.event.before }}");
+  expect(object(steps.at(-1)?.env).PUSH_BASE).toBe("${{ github.event.before }}");
   for (const step of steps.slice(decide + 1)) expect(step.if).toBe("steps.decide.outputs.publish == 'true'");
   expect(steps.filter(step => typeof step.run === "string" && step.run.includes("build-release.sh"))).toHaveLength(1);
   const build = steps.findIndex(step => step.run === 'bash scripts/build-release.sh "$RUNNER_TEMP/release"');

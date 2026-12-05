@@ -27,14 +27,21 @@ export function releaseFixture(options: { publish?: boolean } = {}) {
   if (!release.includes(switchedOn)) throw new Error("release switch moved");
   writeFileSync(join(checkout, "scripts/release.ts"), options.publish === false ? release.replace(switchedOn, "export const publishReleases = false;") : release);
   cpSync(join(repo, "tools/ci/release/api.fixture.ts"), join(checkout, "scripts/api-fixture.ts"));
-  writeFileSync(join(checkout, "internal/cli/root.go"), 'const Version = "0.1.74"\n');
+  writeFileSync(join(checkout, "internal/cli/root.go"), 'const Version = "0.1.73"\n');
   writeFileSync(join(checkout, "mise.toml"), '[tools]\ngo = "1.27.4"\n');
   git(checkout, "init", "-q");
   git(checkout, "add", ".");
-  git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture");
+  commit(checkout, "previous release");
+  const base = git(checkout, "rev-parse", "HEAD");
+  writeFileSync(join(checkout, "internal/cli/root.go"), 'const Version = "0.1.74"\n');
+  commit(checkout, "bump");
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin/gh"), `#!/usr/bin/env bun\nimport { appendFileSync } from "node:fs";\nappendFileSync(process.env.FIXTURE_CALLS, "publish\\n");\nappendFileSync(process.env.FIXTURE_CALLS + ".args", JSON.stringify(process.argv.slice(2)) + "\\n");\nprocess.exit(process.env.FIXTURE_PUBLISH_FAIL ? 1 : 0);\n`, { mode: 0o755 });
-  return { root, checkout, tag: "v0.1.74", ...source(checkout) };
+  return { root, checkout, tag: "v0.1.74", base, ...source(checkout) };
+}
+
+export function commit(checkout: string, message: string) {
+  git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qam", message);
 }
 
 export async function artifacts(fixture: ReturnType<typeof releaseFixture>, name = "artifacts") {
@@ -58,7 +65,7 @@ export function releaseCommand(fixture: ReturnType<typeof releaseFixture>, mode:
   return Bun.spawnSync([process.execPath, "--preload", "./scripts/api-fixture.ts", "scripts/release.ts", mode].concat(paths), {
     cwd: fixture.checkout, timeout: 10_000,
     env: { ...process.env, PATH: `${join(fixture.root, "bin")}:${process.env.PATH}`, GH_TOKEN: "fixture",
-      GITHUB_REPOSITORY: "ShaulLavo/brine", GITHUB_SHA: fixture.head, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main",
+      GITHUB_REPOSITORY: "ShaulLavo/brine", GITHUB_SHA: fixture.head, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", PUSH_BASE: fixture.base,
       FIXTURE_CALLS: join(fixture.root, "calls"), FIXTURE_API_MODE: apiMode, ...extra },
   });
 }
