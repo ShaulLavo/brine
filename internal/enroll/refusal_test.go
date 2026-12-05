@@ -104,3 +104,21 @@ func refusedFactsOf(t *testing.T, err error) []result.RefusedFact {
 	}
 	return details.Facts
 }
+
+func TestRefusalsOutsideTheVocabularyPanic(t *testing.T) {
+	for _, tt := range [][2]string{{"packages.docker", "missing"}, {"versions.podman", "timed out"}} {
+		if !panicsOnAdd(tt[0], tt[1]) {
+			t.Errorf("add(%q, %q) accepted a refusal outside the vocabulary", tt[0], tt[1])
+		}
+	}
+	if panicsOnAdd("versions.podman", "unknown") {
+		t.Fatal("add rejected a listed refusal")
+	}
+}
+
+func panicsOnAdd(fact, reason string) (panicked bool) {
+	defer func() { panicked = recover() != nil }()
+	var r refusals
+	r.add(fact, reason)
+	return false
+}

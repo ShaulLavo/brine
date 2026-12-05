@@ -32,21 +32,25 @@ func (r scriptedRunner) CaptureStdout(ctx context.Context, _ int, path string, a
 const uidmapPolicy = "uidmap:\n  Installed: (none)\n  Candidate: 1:4.17.4-2\n"
 
 func TestFailedAptPreviewNamesUninstallablePackages(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		runner scriptedRunner
-		want   []result.RefusedFact
-	}{
+	for _, tt := range []aptCase{
 		{"unknown package", scriptedRunner{"apt-cache policy uidmap": uidmapPolicy, "apt-cache policy polkitd": ""}, refused("package_install.polkitd", "missing")},
 		{"no candidate", scriptedRunner{"apt-cache policy uidmap": uidmapPolicy, "apt-cache policy polkitd": "polkitd:\n  Installed: (none)\n  Candidate: (none)\n"}, refused("package_install.polkitd", "missing")},
 		{"policy unreadable", scriptedRunner{"apt-cache policy uidmap": uidmapPolicy}, refused("package_install.polkitd", "unknown")},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := Prober{Runner: tt.runner}.previewInstall(context.Background(), []string{"uidmap", "polkitd"})
-			if got := refusedFactsOf(t, err); !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("refused facts = %v, want %v", got, tt.want)
-			}
-		})
+		t.Run(tt.name, tt.run)
+	}
+}
+
+type aptCase struct {
+	name   string
+	runner scriptedRunner
+	want   []result.RefusedFact
+}
+
+func (tt aptCase) run(t *testing.T) {
+	_, err := Prober{Runner: tt.runner}.previewInstall(context.Background(), []string{"uidmap", "polkitd"})
+	if got := refusedFactsOf(t, err); !reflect.DeepEqual(got, tt.want) {
+		t.Fatalf("refused facts = %v, want %v", got, tt.want)
 	}
 }
 

@@ -57,7 +57,14 @@ func knownRefusals(facts []result.RefusedFact) bool {
 // sees all of them at once instead of a single generic refusal.
 type refusals []result.RefusedFact
 
+// add records a refused fact. Every producer draws fact names and reasons
+// from refusalFacts and refusalReasons; anything else is a programming error,
+// so it panics in the tests that exercise each producer instead of reaching
+// a host as a refusal the client would discard.
 func (r *refusals) add(fact, reason string) {
+	if !refusalFacts[fact] || !refusalReasons[reason] {
+		panic("enrollment refusal outside the vocabulary: " + fact + " " + reason)
+	}
 	*r = append(*r, result.RefusedFact{Fact: fact, Reason: reason})
 }
 

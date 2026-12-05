@@ -1,7 +1,6 @@
 package enroll
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"debug/elf"
@@ -19,6 +18,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/ShaulLavo/brine/internal/strictjson"
 	"github.com/ShaulLavo/brine/internal/transport"
 )
 
@@ -56,6 +56,17 @@ func (c Client) failExec(stderr []byte) error {
 		_, _ = fmt.Fprint(c.Output, terminalSafe(stderr))
 	}
 	return errors.New("operator SSH command failed; inspect and reconcile the host before retrying")
+}
+
+// validPackageTransaction checks the host's apt preview against Debian package
+// name and version grammar before any of it is shown or bound.
+func validPackageTransaction(packages []Package) bool {
+	for _, pkg := range packages {
+		if !packageName.MatchString(pkg.Name) || !packageVersion.MatchString(pkg.Version) {
+			return false
+		}
+	}
+	return true
 }
 
 // terminalSafe keeps remote diagnostics readable while replacing control and
@@ -115,7 +126,7 @@ func (c Client) callHostEnrollment(ctx context.Context, dest, remoteCommand stri
 }
 
 // hostFailure is the exact failure envelope `brine host enrollment --json`
-// writes; decoding refuses any other field.
+// writes. Every field is required once, with no other field or trailing data.
 type hostFailure struct {
 	SchemaVersion int             `json:"schema_version"`
 	Command       string          `json:"command"`
@@ -131,21 +142,15 @@ type hostFailure struct {
 
 var refusalMessage = result.Failure("", result.EnrollmentRefusal(nil, result.EnrollmentDiagnostics{})).Error.Message
 
-// decodeExactly decodes one JSON value with no unknown fields and nothing after it.
-func decodeExactly(data []byte, v any) bool {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(v) != nil {
-		return false
-	}
-	return errors.Is(decoder.Decode(&struct{}{}), io.EOF)
+func decodesExactly(data []byte, target any) bool {
+	return strictjson.DecodeExact(data, target) == nil
 }
 
 // decodeHostRefusal accepts only a complete enrollment_refused envelope whose
 // facts and reasons all belong to the planner's vocabulary.
 func decodeHostRefusal(stdout []byte) *result.Error {
 	var envelope hostFailure
-	if !decodeExactly(stdout, &envelope) {
+	if !decodesExactly(stdout, &envelope) {
 		return nil
 	}
 	e := envelope.Error
@@ -322,7 +327,7 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 		return err
 	}
 	var f Facts
-	if err = json.Unmarshal(data, &f); err != nil {
+	if err = json.Unmarshal(data, &f); err != nil || !validPackageTransaction(f.PackageInstall) {
 		return errors.New("invalid remote enrollment inventory")
 	}
 	var deployKey string
@@ -357,7 +362,7 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 			fmt.Fprintf(c.Output, "%d. %s\n", i+1, change)
 		}
 		for _, pkg := range f.PackageInstall {
-			fmt.Fprintf(c.Output, "Package transaction: install %s=%s\n", pkg.Name, pkg.Version)
+			_, _ = fmt.Fprintf(c.Output, "Package transaction: install %s=%s\n", terminalSafe([]byte(pkg.Name)), terminalSafe([]byte(pkg.Version)))
 		}
 		public, err := os.ReadFile(o.DeployKeyPath)
 		if err != nil || len(public) > 16<<10 {
