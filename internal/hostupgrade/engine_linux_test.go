@@ -531,7 +531,7 @@ func killAt(t *testing.T, root, point string) {
 		t.Fatal(err)
 	}
 	defer func() {
-		if err := os.WriteFile(stagedPath(paths), raw, 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
+		if err := os.WriteFile(stagedPath(paths), raw, 0755); err != nil { // #nosec G306 G703 -- Fake executable in this test's temp host.
 			t.Fatal(err)
 		}
 	}()
