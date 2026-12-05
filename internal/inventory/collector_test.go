@@ -265,7 +265,7 @@ func TestProbeFailures(t *testing.T) {
 	}{{"absent", "", fs.ErrNotExist, target.Absent}, {"path absent", "", exec.ErrNotFound, target.Absent}, {"permission", "", fs.ErrPermission, target.Unknown}, {"timeout", "", context.DeadlineExceeded, target.Unknown}, {"truncated", strings.Repeat("1", 4096), nil, target.Unknown}, {"malformed", "not a version", nil, target.Unknown}, {"present", "2.6.2", nil, target.KnownStatus}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := Collector{Runner: probeRunner{tc.output, tc.err}}
-			if o := c.version(context.Background(), "caddy", []string{"version"}); o.Status != tc.want {
+			if o := c.version(context.Background(), versionProbeTimeout, "caddy", []string{"version"}); o.Status != tc.want {
 				t.Fatalf("got %s want %s", o.Status, tc.want)
 			}
 		})
@@ -443,7 +443,7 @@ func (r probeRunner) RunStdout(ctx context.Context, p string, args ...string) (s
 
 func TestRealRunnerMissingToolIsAbsent(t *testing.T) {
 	c := Collector{Runner: localexec.ExecRunner{}}
-	got := c.version(context.Background(), "brine-fixture-nonexistent-executable-8da960f7", nil)
+	got := c.version(context.Background(), versionProbeTimeout, "brine-fixture-nonexistent-executable-8da960f7", nil)
 	if got.Status != target.Absent {
 		t.Fatalf("missing tool status = %s", got.Status)
 	}
@@ -463,7 +463,7 @@ func TestRealRunnerPermissionAndRuntimeFailuresStayUnknown(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := Collector{Runner: localexec.ExecRunner{}}
-			got := c.version(context.Background(), path, nil)
+			got := c.version(context.Background(), versionProbeTimeout, path, nil)
 			if got.Status != target.Unknown {
 				t.Fatalf("failed tool status = %s", got.Status)
 			}

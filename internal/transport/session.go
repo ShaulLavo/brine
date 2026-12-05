@@ -143,14 +143,11 @@ func (s *Session) Call(ctx context.Context, t Target, request dispatch.Request) 
 	if callCtx.Err() != nil {
 		return result.Envelope{}, transportFailure(request.Op, nil, callCtx.Err())
 	}
-	entry, err := s.entryFor(t)
+	entry, release, err := s.admitChannel(callCtx, t)
 	if err != nil {
 		return result.Envelope{}, transportFailure(request.Op, nil, err)
 	}
-	if err := acquireChannelSlot(callCtx, entry.sem); err != nil {
-		return result.Envelope{}, transportFailure(request.Op, nil, err)
-	}
-	defer func() { <-entry.sem }()
+	defer release()
 	master, err := s.ensureMaster(callCtx, entry, t, knownHosts, sshPath, request.Op)
 	if err != nil {
 		return result.Envelope{}, err
@@ -289,6 +286,19 @@ func (s *Session) entryFor(t Target) (*masterEntry, error) {
 		s.entries[key] = entry
 	}
 	return entry, nil
+}
+
+// admitChannel waits, with the caller's context, for one of the target's
+// MaxConcurrentChannels channel slots. release frees the slot.
+func (s *Session) admitChannel(ctx context.Context, t Target) (entry *masterEntry, release func(), err error) {
+	entry, err = s.entryFor(t)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := acquireChannelSlot(ctx, entry.sem); err != nil {
+		return nil, nil, err
+	}
+	return entry, func() { <-entry.sem }, nil
 }
 
 func acquireChannelSlot(ctx context.Context, sem chan struct{}) error {

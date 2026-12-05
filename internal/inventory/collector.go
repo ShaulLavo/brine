@@ -59,23 +59,43 @@ type Collector struct {
 	LitestreamHashExecutable func(context.Context, string) (string, error) // nil uses the protected host reader.
 	// OperationState reads StateInventory as one accepted operation and plan see it.
 	OperationState func(context.Context, string, string) (target.ControlInventory, error)
+	// ProbeTimeout bounds each probe command. Zero keeps defaultProbeTimeout,
+	// which fits collections answering a bounded SSH request.
+	ProbeTimeout time.Duration
 }
+
+const defaultProbeTimeout = 3 * time.Second
 
 func unknown[T any]() target.Observation[T] { return target.Observation[T]{Status: target.Unknown} }
 func absent[T any]() target.Observation[T]  { return target.Observation[T]{Status: target.Absent} }
 func digest(b []byte) string                { h := sha256.Sum256(b); return "sha256:" + hex.EncodeToString(h[:]) }
 
-// probeTimeout bounds a probe command so a collection answering a bounded SSH
-// request keeps time for the rest of its probes.
-const probeTimeout = 3 * time.Second
-
 // versionProbeTimeout bounds each runtime version probe. Deploy planning
 // refuses an unknown runtime version, and a first podman start with a cold page
-// cache took 2.6 s on an idle arm64 host. The caller's deadline still applies.
+// cache took 2.6 s on an idle arm64 host.
 const versionProbeTimeout = 10 * time.Second
 
+func (c Collector) probeTimeout() time.Duration {
+	if c.ProbeTimeout > 0 {
+		return c.ProbeTimeout
+	}
+	return defaultProbeTimeout
+}
+
+// versionProbeBudget gives the concurrent version probes at most a third of
+// the time left, so a hung probe still leaves the sequential probes after it
+// enough time to return a partial snapshot. It never drops below the
+// collector's per-probe timeout, and the caller's deadline still applies.
+func (c Collector) versionProbeBudget(ctx context.Context) time.Duration {
+	budget := versionProbeTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/3)
+	}
+	return max(budget, c.probeTimeout())
+}
+
 func (c Collector) probe(ctx context.Context, limit int, p string, args ...string) (string, error) {
-	return c.probeWithin(ctx, probeTimeout, limit, p, args...)
+	return c.probeWithin(ctx, c.probeTimeout(), limit, p, args...)
 }
 
 func (c Collector) probeWithin(ctx context.Context, timeout time.Duration, limit int, p string, args ...string) (string, error) {
@@ -287,6 +307,7 @@ var versionToken = regexp.MustCompile(`^[!-~]{1,128}$`)
 func (c Collector) runtimeVersions(ctx context.Context) target.Versions {
 	var v target.Versions
 	var wg sync.WaitGroup
+	budget := c.versionProbeBudget(ctx)
 	for _, probe := range []struct {
 		observation *target.Observation[string]
 		path        string
@@ -297,14 +318,14 @@ func (c Collector) runtimeVersions(ctx context.Context) target.Versions {
 		{&v.Passt, "passt", []string{"--version"}},
 		{&v.Caddy, "caddy", []string{"version"}},
 	} {
-		wg.Go(func() { *probe.observation = c.version(ctx, probe.path, probe.args) })
+		wg.Go(func() { *probe.observation = c.version(ctx, budget, probe.path, probe.args) })
 	}
 	wg.Wait()
 	return v
 }
 
-func (c Collector) version(ctx context.Context, p string, args []string) target.Observation[string] {
-	s, e := c.probeWithin(ctx, versionProbeTimeout, versionOutputLimit, p, args...)
+func (c Collector) version(ctx context.Context, timeout time.Duration, p string, args []string) target.Observation[string] {
+	s, e := c.probeWithin(ctx, timeout, versionOutputLimit, p, args...)
 	if e != nil {
 		if errors.Is(e, fs.ErrNotExist) || errors.Is(e, exec.ErrNotFound) {
 			return absent[string]()

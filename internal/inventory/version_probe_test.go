@@ -72,6 +72,43 @@ func TestColdPodmanStartStaysKnown(t *testing.T) {
 	})
 }
 
+// statusRequestTimeout is the bounded request a status call answers within
+// (dispatch.RequestTimeout, which this package cannot import).
+const statusRequestTimeout = 15 * time.Second
+
+// A hung version probe on a slow host must not spend the time the sequential
+// probes after it need, or status loses its whole snapshot to the deadline.
+func TestStatusWithHungVersionProbeKeepsItsSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), statusRequestTimeout)
+		defer cancel()
+		delays := map[string]time.Duration{podmanVersion: hung, "ip -j addr show": 2 * time.Second, "df -B1 --output=avail /home": 2 * time.Second, "ss -H -ltnpe": 2 * time.Second, "ss -H -lunpe": 2 * time.Second}
+		start := time.Now()
+		s, err := (Collector{FS: baseFixture(), Runner: versionHost(delays), IdentityKey: []byte("fixture-only-key")}).CollectStatus(ctx, "app-01")
+		if err != nil {
+			t.Fatalf("status collection failed after %v: %v", time.Since(start), err)
+		}
+		want := []target.Status{target.KnownStatus, target.Unknown, target.KnownStatus, target.KnownStatus}
+		if got := statuses(s.Versions); !slices.Equal(got, want) || s.FreeDiskBytes.Status != target.KnownStatus {
+			t.Fatalf("versions %v, free disk %s; want %v and a known free disk", got, s.FreeDiskBytes.Status, want)
+		}
+		if elapsed, budget := time.Since(start), statusRequestTimeout/3+8*time.Second; elapsed != budget {
+			t.Fatalf("status collection took %v, want %v", elapsed, budget)
+		}
+	})
+}
+
+// A collector with a raised per-probe timeout, such as enrollment's, keeps it
+// for version probes too.
+func TestVersionProbesKeepARaisedProbeTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := Collector{Runner: versionHost(map[string]time.Duration{podmanVersion: 25 * time.Second}), ProbeTimeout: 30 * time.Second}
+		if v := c.runtimeVersions(t.Context()); v.Podman.Status != target.KnownStatus {
+			t.Fatalf("podman %s after 25s, want known under a 30s probe timeout", v.Podman.Status)
+		}
+	})
+}
+
 func TestHungVersionProbeIsUnknownAtItsCap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		v, elapsed := collectVersions(t, t.Context(), map[string]time.Duration{podmanVersion: hung})
@@ -92,13 +129,27 @@ func TestVersionProbesTakeTheSlowestNotTheSum(t *testing.T) {
 	})
 }
 
-// A caller deadline shorter than the version cap still ends the probes.
-func TestVersionProbesKeepTheCallerDeadline(t *testing.T) {
+// A short caller deadline shrinks the version budget, but never below the
+// per-probe timeout.
+func TestVersionBudgetShrinksToTheProbeTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		start := time.Now()
 		v := (Collector{Runner: versionHost(map[string]time.Duration{podmanVersion: hung})}).runtimeVersions(ctx)
+		if elapsed := time.Since(start); v.Podman.Status != target.Unknown || elapsed != defaultProbeTimeout {
+			t.Fatalf("podman %s after %v, want unknown after %v", v.Podman.Status, elapsed, defaultProbeTimeout)
+		}
+	})
+}
+
+// A caller deadline shorter than the probe timeout still ends the probes.
+func TestVersionProbesKeepTheCallerDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		start := time.Now()
+		v := (Collector{Runner: versionHost(map[string]time.Duration{podmanVersion: hung}), ProbeTimeout: 30 * time.Second}).runtimeVersions(ctx)
 		if elapsed := time.Since(start); v.Podman.Status != target.Unknown || elapsed != 5*time.Second {
 			t.Fatalf("podman %s after %v, want unknown after the caller's 5s", v.Podman.Status, elapsed)
 		}
