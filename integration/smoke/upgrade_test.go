@@ -44,7 +44,7 @@ func buildSource(t *testing.T, binary string) string {
 func refuseOtherBuild(t *testing.T, c client) {
 	failure := c.failure(t, time.Minute, "status")
 	details, _ := failure["details"].(map[string]any)
-	want := "brine upgrade --target " + c.target + " --admin DEST"
+	want := "brine upgrade --admin DEST --target " + c.target
 	if failure["code"] != "host_version_mismatch" || details["command"] != want || details["host_source"] != nil {
 		t.Fatalf("baseline host was not refused with the upgrade command: %v", failure)
 	}
