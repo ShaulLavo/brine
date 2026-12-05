@@ -464,10 +464,11 @@ func (s *Session) pollMasterReady(waitCtx context.Context, socketDir string, mas
 	if err != nil {
 		return false, transportFailure(op, master.proc.Stderr(), err)
 	}
-	checkCtx, cancel := context.WithTimeout(waitCtx, masterCheckTimeout)
-	checkErr := s.sendControl(checkCtx, master, "check")
-	cancel()
-	if checkErr == nil {
+	// A refused check only means "poll again", so it must not have a budget of
+	// its own: on a loaded host spawning ssh -O check can outlast any fixed
+	// per-check limit, and every retry would then be killed before it answers.
+	// The readiness budget bounds a check that hangs.
+	if s.sendControl(waitCtx, master, "check") == nil {
 		return true, nil
 	}
 	if waitCtx.Err() != nil {
