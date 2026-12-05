@@ -58,7 +58,7 @@ func TestBinaryModeMatrix(t *testing.T) {
 					t.Fatal("ANSI in redirected streams")
 				}
 				if bits&3 == 0 {
-					if command == "version" && out.String() != "brine "+cli.Version+"\n" {
+					if command == "version" && !strings.HasPrefix(out.String(), "brine "+cli.Version+"\nsource ") {
 						t.Fatalf("stdout = %q", out.String())
 					}
 					if command == "doctor" && !strings.Contains(out.String(), "Checks this machine only") {

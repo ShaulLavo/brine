@@ -2,7 +2,16 @@
 
 Brine deploys containerized apps to a Linux server you own through reviewed plans and an agent-friendly CLI.
 
-Brine is experimental and has no release binaries or tags. Build it from source.
+Brine is experimental. Each version bump publishes release binaries for Linux and macOS, starting with `v0.1.77`.
+
+## Install
+
+From the latest release (Linux amd64 shown; see [releases](docs/releases.md) for the other platforms and attestation checks):
+
+```sh
+gh release download --repo ShaulLavo/brine --pattern brine-linux-amd64 --pattern SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS && install -m 0755 brine-linux-amd64 ~/.local/bin/brine
+```
 
 ## Quick start
 

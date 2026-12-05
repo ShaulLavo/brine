@@ -1,1 +1,1 @@
-{"schema_version":1,"command":"brine version","ok":true,"data":{"version":"0.1.0-dev"},"error":null}
+{"schema_version":1,"command":"brine version","ok":true,"data":{"version":"0.1.0-dev","source":null,"revision":null,"modified":false},"error":null}

@@ -21,7 +21,7 @@ function fixture() {
   mkdirSync(join(source, "internal/cli"), { recursive: true });
   mkdirSync(join(root, "bin"));
   for (const file of ["build-release.sh", "build-release.ts"]) cpSync(join(repo, "scripts", file), join(source, "scripts", file));
-  writeFileSync(join(source, "internal/cli/root.go"), 'package cli\nconst Version = "0.1.74-dev"\n');
+  writeFileSync(join(source, "internal/cli/root.go"), 'package cli\nconst Version = "0.1.74"\n');
   writeFileSync(join(source, "mise.toml"), '[tools]\ngo = "1.27.4"\n');
   writeFileSync(join(source, "go.mod"), 'module fixture\n\ngo 1.26.0\n');
   git(source, "init", "-q");
@@ -42,18 +42,22 @@ process.exit(1);
   return { root, source, output: join(root, "output") };
 }
 
-function build(f: ReturnType<typeof fixture>, tag = "v0.1.74-dev", change = "", extra: Record<string, string> = {}) {
+function build(f: ReturnType<typeof fixture>, change = "", extra: Record<string, string> = {}) {
   return Bun.spawnSync(["bash", "scripts/build-release.sh", f.output], { cwd: f.source, env: {
-    ...process.env, PATH: `${join(f.root, "bin")}:${process.env.PATH}`, BRINE_RELEASE_TAG: tag, FIXTURE_CHANGE: change, ...extra,
+    ...process.env, PATH: `${join(f.root, "bin")}:${process.env.PATH}`, FIXTURE_CHANGE: change, ...extra,
   }, timeout: 5000 });
 }
 
-test("version/tag mismatch refuses before build or output creation", () => {
-  const f = fixture();
-  const result = build(f, "v0.1.75");
-  expect(result.exitCode).not.toBe(0);
-  expect(result.stderr.toString()).toContain("version/tag mismatch");
-  expect(existsSync(f.output)).toBe(false);
+test("a suffixed or malformed cli.Version refuses before build or output creation", () => {
+  for (const version of ["0.1.74-dev", "0.1", "v0.1.74"]) {
+    const f = fixture();
+    writeFileSync(join(f.source, "internal/cli/root.go"), `package cli\nconst Version = "${version}"\n`);
+    git(f.source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qam", "version");
+    const result = build(f);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain("plain MAJOR.MINOR.PATCH");
+    expect(existsSync(f.output)).toBe(false);
+  }
 });
 
 test("dirty checkout refuses before build", () => {
@@ -68,7 +72,7 @@ test("dirty checkout refuses before build", () => {
 for (const change of ["dirty", "head"]) {
   test(`source ${change} movement refuses and removes partial output even after compiler failure`, () => {
     const f = fixture();
-    const result = build(f, "v0.1.74-dev", change);
+    const result = build(f, change);
     expect(result.exitCode).not.toBe(0);
     expect(result.stderr.toString()).toContain("source changed during the build");
     expect(existsSync(f.output)).toBe(false);
@@ -79,7 +83,7 @@ for (const change of ["dirty", "head"]) {
 test("wrong Go pin or host refuses before creating output", () => {
   for (const pin of ["go1.27.2 linux/amd64", "go1.27.4 darwin/arm64"]) {
     const f = fixture();
-    const result = build(f, "v0.1.74-dev", "", { FIXTURE_GO_VERSION: pin });
+    const result = build(f, "", { FIXTURE_GO_VERSION: pin });
     expect(result.exitCode).not.toBe(0);
     expect(result.stderr.toString()).toContain("requires pinned go1.27.4 on Linux amd64");
     expect(existsSync(f.output)).toBe(false);

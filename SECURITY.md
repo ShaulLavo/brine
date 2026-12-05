@@ -12,7 +12,7 @@ There is no bug bounty and no response-time commitment. Brine is a personal proj
 
 ## Supported versions
 
-Brine is pre-1.0 and has no releases or tags. Only the `main` branch receives fixes. The version string is a development value (`brine version` prints `0.1.72-dev` at the time of writing).
+Brine is pre-1.0. Only `main` and its latest release receive fixes. Each version bump on `main` becomes a release, described in [releases](docs/releases.md); there are no backports.
 
 ## Trust model
 

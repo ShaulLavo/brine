@@ -804,7 +804,7 @@ Flags:
 ### `brine version`
 
 ```text
-Show the CLI version
+Show the CLI version and its source identity: the version plus the Git revision it was built from. A build without a revision stamp or from a modified tree claims no source.
 
 Usage:
   brine version [flags]

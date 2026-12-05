@@ -1,5 +1,11 @@
-import { compare, command, unchanged, withCleanSource, verifyDirectory, versionTag, releaseFiles } from "./build-release.ts";
+import { appendFileSync } from "node:fs";
 import { join } from "node:path";
+import { compare, command, unchanged, withCleanSource, verifyArtifacts, verifyDirectory, releaseVersion, releaseFiles } from "./build-release.ts";
+
+// The release switch. The owner approved v0.1.77 as the first public tag on 2026-12-05.
+// Setting it false stops publication from later commits. It cannot stop a rerun of an
+// older commit's CI run, which executes that commit's own copy of this file.
+export const publishReleases = true;
 
 const repository = "ShaulLavo/brine";
 const apiRoot = `https://api.github.com/repos/${repository}`;
@@ -62,80 +68,121 @@ async function readAPI(path: string) {
   return object(result.value);
 }
 
+// Publication runs only from a main push of the canonical repository, at the exact pushed commit.
 export function releaseContext(env = process.env, cwd?: string) {
-  const tag = env.BRINE_RELEASE_TAG ?? "";
   const sha = env.GITHUB_SHA ?? "";
   if (env.GITHUB_REPOSITORY !== repository || !/^[0-9a-f]{40}$/.test(sha)) throw new Error("release requires the canonical repository and exact source SHA");
-  versionTag(tag, cwd);
-  if (env.GITHUB_EVENT_NAME === "workflow_dispatch" && env.GITHUB_REF === "refs/heads/main") return { tag, sha, publish: false };
-  if (env.GITHUB_EVENT_NAME === "push" && env.GITHUB_REF === `refs/tags/${tag}` && /^v[0-9]+\.[0-9]+\.[0-9]+$/.test(tag)) return { tag, sha, publish: true };
-  throw new Error("release requires main dry-run or stable version tag push");
+  if (env.GITHUB_EVENT_NAME !== "push" || env.GITHUB_REF !== "refs/heads/main") throw new Error("release requires a push to main");
+  return { ...releaseVersion(cwd), sha };
 }
 
-export function verifyMainComparison(value: unknown, sha: string) {
-  const comparison = object(value);
-  if ((comparison.status !== "ahead" && comparison.status !== "identical") || object(comparison.merge_base_commit).sha !== sha) throw new Error("source is not on main");
+type Observation = { status: number; value: unknown };
+
+function absent(result: Observation) {
+  return result.status === 404 && isRecord(result.value) && result.value.message === "Not Found";
 }
 
-export function verifyGreenRun(value: unknown, sha: string) {
-  const runs = object(value).workflow_runs;
-  if (!Array.isArray(runs) || runs.length === 0) throw new Error("no main CI run for source");
-  // The API returns newest first. Never accept an older green attempt over a newer failure or pending run.
-  const latest = object(runs[0]);
-  if (latest.head_sha !== sha || latest.head_branch !== "main" || latest.event !== "push" || latest.path !== ".github/workflows/ci.yml" || latest.status !== "completed" || latest.conclusion !== "success" || object(latest.repository).full_name !== repository) throw new Error("latest source main CI is not successful");
+function versionAt(revision: string) {
+  const version = command(["git", "show", `${revision}:internal/cli/root.go`]).match(/^const Version = "([^"]+)"$/m)?.[1];
+  if (!version) throw new Error("push base has no readable cli.Version; refusing to guess whether this push bumps it");
+  return version;
 }
 
-export function verifyAbsentRelease(result: { status: number; value: unknown }) {
-  if (result.status !== 404 || object(result.value).message !== "Not Found") throw new Error("release exists or absence is unknown; refusing overwrite");
+// Only the push that changes cli.Version releases it. A later push still carrying the same
+// version must never take the tag, so the push base has to be a real ancestor we can read.
+export function bumpsVersion(base: string, context: ReturnType<typeof releaseContext>) {
+  if (!/^[0-9a-f]{40}$/.test(base) || /^0+$/.test(base)) throw new Error("push base is missing; refusing to guess whether this push bumps cli.Version");
+  try { command(["git", "merge-base", "--is-ancestor", base, context.sha]); }
+  catch { throw new Error("push base is not an ancestor of this commit; refusing to guess whether this push bumps cli.Version"); }
+  return versionAt(base) !== context.version;
 }
 
-async function gate() {
-  return withCleanSource(async snapshot => {
-    const context = releaseContext();
-    if (snapshot.head !== context.sha) throw new Error("checkout does not match clean workflow source");
-    await gateReads(context);
-    return context;
-  });
+function namedRelease(value: unknown, tag: string) {
+  const entry = object(value);
+  if (typeof entry.tag_name !== "string" || typeof entry.draft !== "boolean") throw new Error("release list entry is malformed");
+  return entry.tag_name === tag ? entry : null;
 }
 
-async function gateReads(context: ReturnType<typeof releaseContext>) {
-  verifyMainComparison(await readAPI(`compare/${context.sha}...main`), context.sha);
-  verifyGreenRun(await readAPI(`actions/workflows/ci.yml/runs?head_sha=${context.sha}&event=push&branch=main&per_page=1`), context.sha);
-  if (!context.publish) return;
-  const commit = await readAPI(`commits/${encodeURIComponent(context.tag)}`);
-  if (commit.sha !== context.sha) throw new Error("tag does not identify workflow source");
+// Decide from the release list and tag observations whether this commit publishes its version.
+// A published release means the version already shipped. A draft with the tag name (for example
+// an interrupted gh release create) stops for manual inspection. A tag without a release must
+// already name this commit; a tag anywhere else, or any unclear answer, refuses.
+export function releaseDecision(releases: Observation, tagRef: Observation, sha: string, tag: string) {
+  if (releases.status !== 200 || !Array.isArray(releases.value)) throw new Error("release list lookup failed; refusing to guess");
+  const matches = releases.value.map(value => namedRelease(value, tag)).filter(entry => entry !== null);
+  if (matches.some(entry => entry.draft)) throw new Error(`a draft release named ${tag} exists, probably from an interrupted publish; inspect it by hand before any rerun`);
+  if (matches.length > 0) return false;
+  if (absent(tagRef)) return true;
+  if (tagRef.status !== 200) throw new Error("tag lookup failed; refusing to guess");
+  const target = object(object(tagRef.value).object);
+  if (target.type !== "commit" || target.sha !== sha) throw new Error("tag exists at another commit; refusing to publish");
+  return true;
 }
 
-async function preflight(directory: string) {
-  if (!releaseContext().publish) throw new Error("manual dispatch cannot publish or attest");
-  return withCleanSource(async () => {
-    const context = await gate();
-    await verifyDirectory(directory, context.tag);
-    await readAPI(""); // A successful repository read rules out a hidden/unauthorized repository 404.
-    verifyAbsentRelease(await api(`releases/tags/${context.tag}`));
-    return context;
-  });
+async function allReleases(): Promise<Observation> {
+  const entries: unknown[] = [];
+  for (let page = 1; ; page++) {
+    const result = await api(`releases?per_page=100&page=${page}`);
+    if (result.status !== 200 || !Array.isArray(result.value)) return result;
+    entries.push(...result.value);
+    if (result.value.length < 100) return { status: 200, value: entries };
+  }
+}
+
+async function observe(context: ReturnType<typeof releaseContext>) {
+  await readAPI(""); // A successful repository read rules out a hidden/unauthorized repository 404.
+  // Every release, drafts included for a token with push access, so an old draft is never missed.
+  const releases = await allReleases();
+  const tagRef = await api(`git/ref/tags/${context.tag}`);
+  return releaseDecision(releases, tagRef, context.sha, context.tag);
+}
+
+async function decide() {
+  const context = releaseContext();
+  const output = process.env.GITHUB_OUTPUT;
+  const publish = await decision(context);
+  if (output) appendFileSync(output, `publish=${publish}\n`);
+}
+
+async function decision(context: ReturnType<typeof releaseContext>) {
+  if (!publishReleases) {
+    process.stdout.write(`Release publication is switched off (publishReleases in scripts/release.ts); ${context.tag} is not published.\n`);
+    return false;
+  }
+  if (!bumpsVersion(process.env.PUSH_BASE ?? "", context)) {
+    process.stdout.write(`This push does not change cli.Version; only the push that bumps it to ${context.version} can publish ${context.tag}.\n`);
+    return false;
+  }
+  if (!await observe(context)) {
+    process.stdout.write(`${context.tag} is already released.\n`);
+    return false;
+  }
+  process.stdout.write(`Publishing ${context.tag} from ${context.sha}.\n`);
+  return true;
 }
 
 async function publish(directory: string) {
-  if (!releaseContext().publish) throw new Error("manual dispatch cannot publish or attest");
+  if (!publishReleases) throw new Error("release publication is switched off");
   return withCleanSource(async snapshot => {
-    const { tag, sha } = await preflight(directory);
+    const context = releaseContext();
+    if (snapshot.head !== context.sha) throw new Error("checkout does not match clean workflow source");
+    await verifyArtifacts(directory, snapshot);
+    if (!bumpsVersion(process.env.PUSH_BASE ?? "", context)) throw new Error("this push does not change cli.Version; refusing to publish");
+    if (!await observe(context)) throw new Error(`${context.tag} is already released`);
     const paths = releaseFiles.map(name => join(directory, name));
     unchanged(snapshot, "release verification");
-    // No upload --clobber, edit, delete, or retry: an ambiguous create must be inspected, never replayed.
-    command(["gh", "release", "create", tag].concat(paths, ["--repo", repository, "--verify-tag", "--target", sha, "--title", `Brine ${tag}`, "--notes", `Experimental Brine client binaries from ${sha}. Verify attestations and SHA256SUMS as described in docs/releases.md.`, "--latest=false"]));
+    // Attempted once. No --clobber, edit or retry here; an interrupted create is inspected by hand.
+    command(["gh", "release", "create", context.tag].concat(paths, ["--repo", repository, "--target", context.sha, "--title", `Brine ${context.tag}`, "--notes", `Brine ${context.tag} from ${context.sha}. Verify attestations and SHA256SUMS as described in docs/releases.md.`]));
   });
 }
 
 async function main() {
   const [mode, first, second] = process.argv.slice(2);
-  if (mode === "gate" && !first) { await gate(); return; }
-  if (mode === "compare" && first && second) { await compare(first, second, process.env.BRINE_RELEASE_TAG ?? ""); return; }
-  if (mode === "verify" && first && !second) { await verifyDirectory(first, process.env.BRINE_RELEASE_TAG ?? ""); return; }
-  if (mode === "preflight" && first && !second) { await preflight(first); return; }
+  if (mode === "decide" && !first) { await decide(); return; }
+  if (mode === "compare" && first && second) { await compare(first, second); return; }
+  if (mode === "verify" && first && !second) { await verifyDirectory(first); return; }
   if (mode === "publish" && first && !second) { await publish(first); return; }
-  throw new Error("usage: release.ts gate|compare DIR DIR|verify DIR|preflight DIR|publish DIR");
+  throw new Error("usage: release.ts decide|compare DIR DIR|verify DIR|publish DIR");
 }
 
 if (import.meta.main) {
