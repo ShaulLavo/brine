@@ -65,3 +65,30 @@ func TestDefaultOperatorPolicyRefusesDeployment(t *testing.T) {
 		t.Fatal("enrollment policy authorized a deployment")
 	}
 }
+
+const forcedEffective = "permituserenvironment no\nforcecommand /usr/bin/env BRINE_AUTHENTICATED=deploy /usr/local/bin/brine host serve\nauthorizedkeysfile /etc/ssh/brine/authorized_keys/%u\nauthorizedkeyscommand none\nauthorizedprincipalsfile none\nallowtcpforwarding no\nallowagentforwarding no\nx11forwarding no\npermittty no\npermittunnel no\ngatewayports no\nallowstreamlocalforwarding no\n"
+
+func TestForcedSSHRequiresKeyOnlyLogin(t *testing.T) {
+	keyOnly := "authenticationmethods publickey\npubkeyauthentication yes\npasswordauthentication no\nkbdinteractiveauthentication no\n"
+	if err := checkForcedSSH(forcedEffective + keyOnly); err != nil {
+		t.Fatalf("key-only effective settings refused: %v", err)
+	}
+	for _, effective := range []string{
+		"authenticationmethods any\npubkeyauthentication yes\npasswordauthentication yes\nkbdinteractiveauthentication yes\n",
+		"authenticationmethods publickey,password\npubkeyauthentication yes\npasswordauthentication no\nkbdinteractiveauthentication no\n",
+		"authenticationmethods publickey\npubkeyauthentication no\npasswordauthentication no\nkbdinteractiveauthentication no\n",
+		"authenticationmethods publickey\npubkeyauthentication yes\npasswordauthentication yes\nkbdinteractiveauthentication no\n",
+		"authenticationmethods publickey\npubkeyauthentication yes\npasswordauthentication no\nkbdinteractiveauthentication yes\n",
+		"pubkeyauthentication yes\npasswordauthentication no\nkbdinteractiveauthentication no\n",
+	} {
+		err := checkForcedSSH(forcedEffective + effective)
+		if err == nil || !strings.Contains(err.Error(), "Brine's key-only policy") {
+			t.Fatalf("brine login outside the key-only policy accepted: %q: %v", effective, err)
+		}
+	}
+	for _, line := range []string{"AuthenticationMethods publickey", "PubkeyAuthentication yes", "PasswordAuthentication no", "KbdInteractiveAuthentication no"} {
+		if !strings.Contains(sshPolicy, "\n    "+line+"\n") {
+			t.Fatalf("Brine SSH policy lacks %q", line)
+		}
+	}
+}

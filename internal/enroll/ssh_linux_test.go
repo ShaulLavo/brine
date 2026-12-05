@@ -59,7 +59,7 @@ func TestSSHPolicyAgainstRealOpenSSH(t *testing.T) {
 		if string(before) != string(after) {
 			t.Fatal("policy changed other-user settings")
 		}
-		for _, c := range sshConnections {
+		for _, c := range inventory.SSHConnections {
 			out, err := exec.Command(sshd, "-T", "-f", path, "-C", c).Output()
 			if err != nil {
 				t.Fatal(err)
@@ -154,7 +154,8 @@ func TestUnsafeEnvironmentRejectedAgainstRealOpenSSH(t *testing.T) {
 		if out, err := exec.Command(sshd, "-t", "-f", path).CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
-		out, err := exec.Command(sshd, "-T", "-f", path, "-C", sshConnections[2]).Output()
+		// #nosec G204 -- Test runs the local sshd fixture with typed arguments.
+		out, err := exec.Command(sshd, "-T", "-f", path, "-C", inventory.SSHConnections[2]).Output()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -220,5 +221,104 @@ func TestIncludeNegationAndSourceManifestAgainstRealOpenSSH(t *testing.T) {
 	}
 	if err := checkSSHSourceTrace(sources, stderr.String()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// earlierSSHPolicy is the policy enrollment wrote before it set authentication.
+func earlierSSHPolicy() string {
+	return strings.NewReplacer("    AuthenticationMethods publickey\n", "", "    PubkeyAuthentication yes\n", "", "    PasswordAuthentication no\n", "", "    KbdInteractiveAuthentication no\n", "").Replace(sshPolicy)
+}
+
+func TestSSHPolicyIsKeyOnlyAgainstRealOpenSSH(t *testing.T) {
+	sshd, err := exec.LookPath("sshd")
+	if err != nil {
+		t.Skip("OpenSSH server unavailable")
+	}
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skip("keygen unavailable")
+	}
+	d := t.TempDir()
+	key := filepath.Join(d, "hostkey")
+	// #nosec G204 -- Test invokes system ssh-keygen with typed arguments.
+	if out, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
+		t.Fatalf("keygen: %v %s", err, out)
+	}
+	policy := filepath.Join(d, "policy.conf")
+	if err := os.WriteFile(policy, []byte(sshPolicy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	main := []byte("HostKey " + key + "\nPermitUserEnvironment no\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\n")
+	path := filepath.Join(d, "main.conf")
+	if err := os.WriteFile(path, sshCandidate(main, policy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, connection := range inventory.SSHConnections {
+		// #nosec G204 -- Test runs the local sshd fixture with typed arguments.
+		out, err := exec.Command(sshd, "-T", "-f", path, "-C", connection).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkForcedSSH(string(out)); err != nil {
+			t.Fatalf("%s: %v", connection, err)
+		}
+	}
+	// #nosec G204 -- Test runs the local sshd fixture with typed arguments.
+	other, err := exec.Command(sshd, "-T", "-f", path, "-C", "user=ordinaryfixture,host=remote.example,addr=192.0.2.1,laddr=198.51.100.1,lport=22").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setting, _ := inventory.SSHKeyOnlyViolation(string(other)); setting == "" {
+		t.Fatal("brine policy changed another user's authentication")
+	}
+}
+
+// keyOnlyDropIn is the operator-owned file docs/troubleshooting.md tells
+// earlier enrollments to add after Brine's policy, which leaves these unset.
+const keyOnlyDropIn = "/etc/ssh/sshd_config.d/10-brine-key-only.conf"
+
+// An earlier enrollment's policy left authentication unset; the documented
+// operator drop-in must make every checked brine login key-only on its own.
+func TestDocumentedKeyOnlyDropInFixesEarlierPolicyAgainstRealOpenSSH(t *testing.T) {
+	sshd, err := exec.LookPath("sshd")
+	if err != nil {
+		t.Skip("OpenSSH server unavailable")
+	}
+	doc, err := os.ReadFile("../../docs/troubleshooting.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := "```sshd_config\n# " + keyOnlyDropIn + "\n"
+	start := strings.Index(string(doc), header)
+	if start < 0 {
+		t.Fatal("troubleshooting guide lacks the key-only drop-in")
+	}
+	dropIn, _, ok := strings.Cut(string(doc[start+len(header):]), "```")
+	if !ok {
+		t.Fatal("unterminated drop-in snippet")
+	}
+	earlier := earlierSSHPolicy()
+	d := t.TempDir()
+	conf := filepath.Join(d, "sshd_config.d")
+	if err := os.Mkdir(conf, 0700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{filepath.Join(conf, "00-brine-brine.conf"): earlier, filepath.Join(conf, filepath.Base(keyOnlyDropIn)): dropIn}
+	main := filepath.Join(d, "sshd_config")
+	files[main] = "Include " + conf + "/*.conf\nHostKey " + filepath.Join(d, "unreadable") + "\nPermitUserEnvironment no\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\n"
+	for path, data := range files {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, connection := range inventory.SSHConnections {
+		// #nosec G204 -- Test runs the local sshd fixture with typed arguments.
+		out, err := exec.Command(sshd, "-G", "-T", "-f", main, "-C", connection).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkForcedSSH(string(out)); err != nil {
+			t.Fatalf("%s: %v", connection, err)
+		}
 	}
 }

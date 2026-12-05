@@ -71,7 +71,7 @@ func validFacts(f Facts) bool {
 			return false
 		}
 	}
-	for _, flag := range []Fact[bool]{f.CgroupV2, f.UIDMap, f.DBus, f.Polkit, f.Linger, f.UserBus, f.CaddyActive, f.AdminLoopback, f.ProxyConflict, f.CatchAll} {
+	for _, flag := range []Fact[bool]{f.CgroupV2, f.UIDMap, f.DBus, f.Polkit, f.Linger, f.UserBus, f.CaddyActive, f.AdminLoopback, f.ProxyConflict, f.CatchAll, f.SSHKeyOnly} {
 		if !validFact(flag) {
 			return false
 		}

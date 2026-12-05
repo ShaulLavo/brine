@@ -15,7 +15,6 @@ const (
 	operatorPolicyPath = sshDir + "/operator-policy.toml"
 	requesterPath      = sshDir + "/requester"
 	sshIdentityPath    = sshDir + "/inventory-key"
-	sshPolicyPath      = "/etc/ssh/sshd_config.d/00-brine-brine.conf"
 	sshPolicyCandidate = "/var/lib/brine-enrollment/candidate-ssh-policy.conf"
 	sshMainCandidate   = "/var/lib/brine-enrollment/candidate-sshd.conf"
 )
@@ -31,7 +30,7 @@ func (h *host) validateSSH(ctx context.Context, path string) error {
 	if _, err := h.run(ctx, false, "/usr/sbin/sshd", "-t", "-f", path); err != nil {
 		return err
 	}
-	for _, connection := range sshConnections {
+	for _, connection := range inventory.SSHConnections {
 		r, err := h.run(ctx, false, "/usr/sbin/sshd", "-ddd", "-T", "-f", path, "-C", connection)
 		if err != nil {
 			return err
@@ -225,7 +224,7 @@ func (h *host) verifySSHSourceManifest(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	r, err := h.run(ctx, false, "/usr/sbin/sshd", "-ddd", "-T", "-f", path, "-C", sshConnections[0])
+	r, err := h.run(ctx, false, "/usr/sbin/sshd", "-ddd", "-T", "-f", path, "-C", inventory.SSHConnections[0])
 	if err != nil {
 		return err
 	}
