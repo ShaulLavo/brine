@@ -4,6 +4,7 @@ package result
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 const SchemaVersion = 1
@@ -233,6 +234,44 @@ func (e *Error) Details() any {
 		return e.version
 	}
 	return nil
+}
+
+// DetailLines renders the details a human needs to act on the error: where
+// an upgrade stopped, the builds that differ, and the commands to run. JSON
+// output carries the same facts as error.details.
+func (e *Error) DetailLines() []string {
+	switch {
+	case e.upgrade != nil:
+		return upgradeLines(*e.upgrade)
+	case e.version != nil:
+		return versionLines(*e.version)
+	}
+	return nil
+}
+
+func upgradeLines(d UpgradeDiagnostics) []string {
+	lines := []string{"step: " + d.Step}
+	if len(d.Operations) != 0 {
+		lines = append(lines, "unsettled operations: "+strings.Join(d.Operations, ", "))
+	}
+	for _, command := range d.Commands {
+		lines = append(lines, "run: "+command)
+	}
+	return lines
+}
+
+func versionLines(d VersionDiagnostics) []string {
+	source := func(s *string) string {
+		if s == nil {
+			return "none"
+		}
+		return *s
+	}
+	lines := []string{"client source: " + source(d.ClientSource), "host source: " + source(d.HostSource)}
+	if d.Command != "" {
+		lines = append(lines, "run: "+d.Command)
+	}
+	return lines
 }
 
 func (e *Error) Unwrap() error      { return e.cause }

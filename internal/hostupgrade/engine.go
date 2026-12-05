@@ -39,7 +39,8 @@ func (p Paths) stagedStore() string {
 }
 
 // StageDir holds the uploaded binaries. Each upload attempt writes its own
-// fresh file there and only that attempt's updater removes it.
+// fresh file there. Its updater removes it on exit, and the next updater that
+// takes the enrollment lock removes any a killed attempt left.
 func (p Paths) StageDir() string { return filepath.Join(p.Dir, "stage") }
 
 // stagedName is the name mktemp gives an upload: brine. and random letters.
@@ -135,6 +136,7 @@ func (e *Engine) Run(ctx context.Context, req Request) (Outcome, error) {
 		return Outcome{}, result.UpgradeError(result.Conflict, err, result.UpgradeDiagnostics{Step: StepFence})
 	}
 	defer func() { _ = lock.Close() }()
+	e.collectStage(req.Staged)
 	record, found, err := readRecord(e.Paths.record())
 	if err != nil {
 		return Outcome{}, result.UpgradeError(result.RecoveryRequired, err, result.UpgradeDiagnostics{Step: StepFence})
@@ -145,7 +147,33 @@ func (e *Engine) Run(ctx context.Context, req Request) (Outcome, error) {
 	return e.upgrade(ctx, req)
 }
 
+// resume acts on a record found on disk. The record may be visible only
+// because its file is in the page cache: an earlier attempt can have failed
+// to sync the directory, then died. Rewriting it durably first means no later
+// crash can bring back an older record after admission reopened.
+// collectStage removes every upload but this attempt's. A second attempt
+// that cannot take the enrollment lock exits at once, so under the lock each
+// other file is an upload a killed attempt left, or one still arriving. The
+// latter's attempt then fails its checksum or hash check before it changes
+// anything. Collection is best effort: a file left here only costs space.
+func (e *Engine) collectStage(keep string) {
+	entries, err := os.ReadDir(e.Paths.StageDir())
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		path := filepath.Join(e.Paths.StageDir(), entry.Name())
+		if path != keep && e.Paths.IsStaged(path) {
+			_ = removeFile(path)
+		}
+	}
+}
+
 func (e *Engine) resume(ctx context.Context, r Record) (Outcome, error) {
+	if err := e.journal(r); err != nil {
+		return Outcome{}, unknownRecord(StepFence, err)
+	}
+	e.crash("settled")
 	switch r.State {
 	case Publishing:
 		// The marker is still closed; draining again keeps any brief
@@ -158,6 +186,11 @@ func (e *Engine) resume(ctx context.Context, r Record) (Outcome, error) {
 	case RolledBack:
 		return Outcome{}, e.finishRollback(ctx, r)
 	default:
+		// Admission may still be closed since the commit. Prove the
+		// published pair again before anything is admitted to it.
+		if err := e.verify(ctx, r); err != nil {
+			return Outcome{}, result.UpgradeError(result.UpgradeUnverified, err, result.UpgradeDiagnostics{Step: StepVerify})
+		}
 		return e.finish(ctx, r)
 	}
 }

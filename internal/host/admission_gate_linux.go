@@ -20,6 +20,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/target"
+	"golang.org/x/sys/unix"
 )
 
 const admissionRoot = "/var/lib/brine-admission"
@@ -244,6 +245,8 @@ func stageUpgradeStore(ctx context.Context, dir string, lease int) error {
 	if err := directory.HoldsExclusive(ctx, lease); err != nil {
 		return errors.Join(ErrUpgradeUnfenced, err, directory.Close())
 	}
+	// Nothing this process starts may inherit the lease.
+	unix.CloseOnExec(lease)
 	state, err := directory.Read(ctx)
 	if err = errors.Join(err, directory.Close()); err != nil {
 		return err

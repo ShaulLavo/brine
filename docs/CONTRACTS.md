@@ -1252,7 +1252,10 @@ the binary to a fixed root script that writes it to a fresh `mktemp` file
 against the expected SHA-256 and runs it as root with `host upgrade --json
 --sha256 HASH`. Each attempt has its own file: a retry after a dropped
 connection never rewrites a running attempt's binary, and each attempt removes
-only its own file. The new binary drives the upgrade, so the installed one
+only its own file on exit. An attempt that cannot take the enrollment lock
+exits at once, so the attempt that holds it removes every other upload first:
+files killed attempts left, and any still arriving, whose attempt then fails
+its checksum or hash check before it changes anything. The new binary drives the upgrade, so the installed one
 needs no upgrade support. The host exits nonzero with its failure envelope;
 the client reports that envelope's code and details whatever the exit status,
 and calls the outcome unknown only when no valid envelope arrives.
@@ -1266,7 +1269,12 @@ it fails with `recovery_required` and leaves admission closed with every
 backup in place; the rerun reconciles from whichever record the disk holds. A
 rerun of the same command after an
 error, a lost connection, a kill or a reboot reads the record first and finishes
-or rolls back that upgrade before anything else. The steps, all under the
+or rolls back that upgrade before anything else. It first writes the record it
+found again, durably, because a record can be visible only from the page cache
+after a failed directory sync. If that write fails it stops with
+`recovery_required` before acting on the record. A `committed` record is
+verified again, as in step 4, before admission reopens; a failure there is
+`upgrade_unverified` and leaves the record and backups. The steps, all under the
 enrollment lock:
 
 1. **Fence.** Close the admission marker, then take the exclusive admission
@@ -1316,7 +1324,8 @@ made after the first reopen survive.
 Refusals before anything live changed fail with `upgrade_refused`. Its
 `error.details` names the `step` (`fence`, `stage` or `backup`), the unfinished
 `operations` and, from the client, the `commands` that settle them and retry,
-keeping the operator's target selection. The host still runs its installed
+keeping the operator's target selection. Without `--json`, the error line is
+followed by the step, the operations and each command on its own line. The host still runs its installed
 build, which a client of another build cannot reach through dispatch, so the
 first command is `brine upgrade --admin DEST --reconcile --target NAME`: it
 runs the installed binary's own `brine host reconcile --json` as the runner

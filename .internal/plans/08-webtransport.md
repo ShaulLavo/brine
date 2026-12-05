@@ -152,7 +152,7 @@ WebTransport policy defaults to denied. It explicitly allows the protocol, app/d
 
 ## Tasks
 
-Each task requires failing-first tests for behavior, `go test ./...`, `go vet ./...`, `go build ./cmd/brine`, empty `gofmt -l ./cmd ./internal`, and `git diff --check`. Add race tests for concurrency. Evidence must distinguish fake tests, local real protocol tests, browser tests and authorized host results.
+Each task requires failing-first tests for behavior, `go test -p 1 -timeout 30m ./...`, `go vet ./...`, `go build ./cmd/brine`, empty `gofmt -l ./cmd ./internal`, and `git diff --check`. Add race tests for concurrency. Evidence must distinguish fake tests, local real protocol tests, browser tests and authorized host results.
 
 The direct-UDP tasks and their acceptance evidence live in [the UDP plan](08-udp.md).
 P08-03 now covers protocol-independent publishing. Its previous optional TLS
