@@ -13,7 +13,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/enroll"
 	"github.com/ShaulLavo/brine/internal/hostupgrade"
 	"github.com/ShaulLavo/brine/internal/result"
-	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/transport"
 	"github.com/spf13/cobra"
 )
@@ -141,21 +140,4 @@ func newHostUpgradeCmd(deps Dependencies) *cobra.Command {
 	}}
 	cmd.Flags().StringVar(&build, "sha256", "", "Expected SHA-256 of this staged binary")
 	return cmd
-}
-
-func newHostUpgradeStoreCmd(deps Dependencies) *cobra.Command {
-	return &cobra.Command{Use: "upgrade-store", Hidden: true, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		if deps.HostStageUpgradeStore == nil {
-			return result.New(result.DispatchOperationRefused, nil)
-		}
-		err := deps.HostStageUpgradeStore(cmd.Context())
-		var unfinished *store.UnfinishedError
-		if errors.As(err, &unfinished) {
-			return result.UpgradeError(result.UpgradeRefused, err, result.UpgradeDiagnostics{Step: hostupgrade.StepFence, Operations: unfinished.Operations})
-		}
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(result.Success(cmd.CommandPath(), struct{}{}))
-	}}
 }

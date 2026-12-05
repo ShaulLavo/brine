@@ -80,16 +80,16 @@ func TestWriteV38Fixture(t *testing.T) {
 	if err := os.RemoveAll(v38FixtureDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(v38FixtureDir, 0755); err != nil {
+	if err := os.MkdirAll(v38FixtureDir, 0755); err != nil { // #nosec G301 -- Committed testdata directory, readable like the rest of the repository.
 		t.Fatal(err)
 	}
 	// Copy while the writer is open so committed frames stay in control.db-wal.
 	for _, name := range []string{"control.db", "control.db-wal"} {
-		raw, err := os.ReadFile(filepath.Join(s.dir, name))
+		raw, err := os.ReadFile(filepath.Join(s.dir, name)) // #nosec G304 -- Fixed file name in this test's own store directory.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(v38FixtureDir, name), raw, 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(v38FixtureDir, name), raw, 0644); err != nil { // #nosec G306 G703 -- Committed testdata file under a fixed name.
 			t.Fatal(err)
 		}
 	}
@@ -97,7 +97,7 @@ func TestWriteV38Fixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(v38FixtureDir, "expect.json"), append(expect, '\n'), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(v38FixtureDir, "expect.json"), append(expect, '\n'), 0644); err != nil { // #nosec G306 -- Committed testdata file.
 		t.Fatal(err)
 	}
 }
@@ -106,11 +106,11 @@ func loadV38Fixture(t *testing.T) (string, v38Expectations) {
 	t.Helper()
 	dir := stateDir(t)
 	for _, name := range []string{"control.db", "control.db-wal"} {
-		raw, err := os.ReadFile(filepath.Join(v38FixtureDir, name))
+		raw, err := os.ReadFile(filepath.Join(v38FixtureDir, name)) // #nosec G304 -- Fixed committed fixture file.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, name), raw, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0600); err != nil { // #nosec G703 -- Fixed file name in this test's private temp directory.
 			t.Fatal(err)
 		}
 	}
@@ -292,7 +292,7 @@ func TestStageUpgradeMigratesV38FixtureAndRollsBack(t *testing.T) {
 		t.Fatal("staged store is not private", info, err)
 	}
 	// The live checkpoint is the rollback source: control.db alone holds every row.
-	checkpointed, err := os.ReadFile(filepath.Join(dir, controlFilename))
+	checkpointed, err := os.ReadFile(filepath.Join(dir, controlFilename)) // #nosec G304 -- This test's private temp store.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestStageUpgradeMigratesV38FixtureAndRollsBack(t *testing.T) {
 	readFixtureRecords(t, dir, expect)
 
 	migrations, schemaVersion = migrations[:len(migrations)-1], schemaVersion-1
-	if err := os.WriteFile(filepath.Join(dir, controlFilename), checkpointed, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, controlFilename), checkpointed, 0600); err != nil { // #nosec G703 -- This test's private temp store.
 		t.Fatal(err)
 	}
 	if err := CheckInitialized(t.Context(), dir); err != nil {

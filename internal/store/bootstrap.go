@@ -134,7 +134,7 @@ func rejectLegacyWALHeader(dir string) error {
 	}
 	defer func() { _ = root.Close() }()
 	version, ok := headerUserVersion(root)
-	if ok && version != 0 && version != uint32(schemaVersion) {
+	if ok && version != 0 && int(version) != schemaVersion {
 		return &SchemaError{Version: int(version)}
 	}
 	return nil
@@ -521,7 +521,7 @@ func classifyLiveSchemaWithoutSidecars(ctx context.Context, dir string) error {
 	if walErr != nil {
 		return walErr
 	}
-	if version, ok := headerUserVersion(root); ok && version == uint32(schemaVersion) {
+	if version, ok := headerUserVersion(root); ok && int(version) == schemaVersion {
 		return nil
 	}
 	return inspectSnapshotSchema(ctx, dir)
