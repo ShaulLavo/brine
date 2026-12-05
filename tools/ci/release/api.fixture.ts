@@ -54,9 +54,14 @@ function releaseResponse(url: string) {
   if (mode === "unknown") return Response.json({ message: "Forbidden" }, { status: 403 });
   if (mode === "existing") return Response.json([{ tag_name: "v0.1.74", draft: false }]);
   if (mode === "draft") return Response.json([{ tag_name: "v0.1.74", draft: true }]);
-  if (mode === "draft-page2" && url.includes("page=1")) return Response.json(Array.from({ length: 100 }, (_, i) => ({ tag_name: `v0.0.${i}`, draft: false })));
-  if (mode === "draft-page2") return Response.json([{ tag_name: "v0.1.74", draft: true }]);
+  if (mode === "draft-page2") return pagedDraft(new URL(url).searchParams.get("page"));
   return Response.json([{ tag_name: "v0.1.73", draft: false }]);
+}
+
+function pagedDraft(page: string | null) {
+  if (page === "1") return Response.json(Array.from({ length: 100 }, (_, i) => ({ tag_name: `v0.0.${i}`, draft: false })));
+  if (page === "2") return Response.json([{ tag_name: "v0.1.74", draft: true }]);
+  throw new Error(`unexpected release page ${page}`);
 }
 
 function tagResponse() {
