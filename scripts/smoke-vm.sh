@@ -67,6 +67,9 @@ trap 'exit 143' TERM
 # the work directory: a binary under the home (like a runner's temp) is hidden.
 binary=$work/brine
 baseline=$work/brine-baseline
+# The fault build fails every upgrade's verify step, so the smoke test can roll
+# a real host back to the baseline. Only the upgradefault tag compiles it in.
+fault=$work/brine-fault
 install -m 0755 -- "$baseline_cached" "$baseline"
 if [[ -z ${1:-} ]]; then
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$binary" ./cmd/brine
@@ -74,9 +77,10 @@ else
   [[ -f $1 ]] || fail "$1 is not a file"
   install -m 0755 -- "$1" "$binary"
 fi
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags upgradefault -trimpath -o "$fault" ./cmd/brine
 
 # The 20-minute cap leaves the 30-minute CI job time for setup, logs and
 # teardown. A passing hosted run takes about 2 minutes.
 cd integration/smoke
-BRINE_SMOKE_BINARY=$binary BRINE_SMOKE_BASELINE=$baseline BRINE_SMOKE_IMAGE=$image BRINE_SMOKE_RUN=$run TMPDIR=$work \
+BRINE_SMOKE_BINARY=$binary BRINE_SMOKE_BASELINE=$baseline BRINE_SMOKE_FAULT_BINARY=$fault BRINE_SMOKE_IMAGE=$image BRINE_SMOKE_RUN=$run TMPDIR=$work \
   go test -tags smoke -count=1 -timeout 20m -v .

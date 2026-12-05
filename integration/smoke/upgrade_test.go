@@ -50,6 +50,54 @@ func refuseOtherBuild(t *testing.T, c client) {
 	}
 }
 
+// reconcileInstalled runs the baseline host's own reconcile through the
+// binary under test, the recovery a refused upgrade names. The host keeps its
+// build.
+func reconcileInstalled(t *testing.T, c client) {
+	before := installedBuild(t, c.guest)
+	data := c.json(t, 10*time.Minute, "upgrade", "--admin", c.admin, "--reconcile")
+	if data["target"] != c.target || data["report"] == nil {
+		t.Fatalf("installed reconcile: %v", data)
+	}
+	if after := installedBuild(t, c.guest); after != before {
+		t.Fatalf("installed reconcile changed the host binary: %s -> %s", before, after)
+	}
+}
+
+// rollBackToBaseline upgrades to a build whose verify step always fails. The
+// host restores the baseline binary and store, accepts the baseline's
+// version-only ping through the real forced-command dispatcher, and reports
+// upgrade_rolled_back to the client despite the updater's nonzero exit.
+func rollBackToBaseline(t *testing.T, c client, fault string, want fixtureReply) {
+	g := c.guest
+	before := installedBuild(t, g)
+	failure := c.failure(t, 15*time.Minute, "upgrade", "--admin", c.admin, "--host-binary", fault)
+	details, _ := failure["details"].(map[string]any)
+	if failure["code"] != "upgrade_rolled_back" || details["step"] != "verify" {
+		t.Fatalf("fault build was not rolled back at verify: %v", failure)
+	}
+	if after := installedBuild(t, g); after != before {
+		t.Fatalf("rollback left %s installed, want the baseline %s", after, before)
+	}
+	g.mustRoot(t, fmt.Sprintf(`grep -Eq '"open": *true' %s
+test ! -e /var/lib/brine/upgrade.json
+test ! -e /var/lib/brine/rollback
+test -z "$(ls -A /var/lib/brine/stage)"`, admissionState))
+	probe(t, g, want)
+	refuseOtherBuild(t, c)
+}
+
+// installedBuild is the SHA-256 of the guest's installed Brine binary.
+func installedBuild(t *testing.T, g *vm) string {
+	t.Helper()
+	out, err := g.root(t, time.Minute, "sha256sum /usr/local/bin/brine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	build, _, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+	return build
+}
+
 // upgradeWhileFenced holds a shared admission lease on the guest, like a
 // running worker, so the upgrade waits with admission closed. The app keeps
 // serving through the pause and after the upgrade.

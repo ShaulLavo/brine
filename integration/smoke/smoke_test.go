@@ -37,6 +37,7 @@ func runLegs(t *testing.T, legs []leg) {
 func TestSmoke(t *testing.T) {
 	binary := requireEnv(t, "BRINE_SMOKE_BINARY")
 	baseline := requireEnv(t, "BRINE_SMOKE_BASELINE")
+	fault := requireEnv(t, "BRINE_SMOKE_FAULT_BINARY")
 	image := requireEnv(t, "BRINE_SMOKE_IMAGE")
 	runID := os.Getenv("BRINE_SMOKE_RUN")
 	if runID == "" {
@@ -65,6 +66,7 @@ func TestSmoke(t *testing.T) {
 	e := env{
 		binary:    binary,
 		baseline:  baseline,
+		fault:     fault,
 		sshConfig: writeSSHConfig(t, root, adminKey, deployVM, undoVM),
 		guest:     guestConfig{image: image, adminKey: strings.TrimSpace(string(adminPublic)), trusted: []authority{registryCA, caddyCA}},
 		deployKey: filepath.Join(root, "deploy.pub"),
@@ -81,7 +83,7 @@ func TestSmoke(t *testing.T) {
 
 // env is what every VM's legs share.
 type env struct {
-	binary, baseline, sshConfig, deployKey string
+	binary, baseline, fault, sshConfig, deployKey string
 	guest                                  guestConfig
 	caddyCA                                authority
 	registry                               registry
@@ -108,6 +110,8 @@ func deployLegs(t *testing.T, e env, guest *vm) {
 		{"permissions", func(t *testing.T) { allow(t, baseline, e.registry) }},
 		deployLeg(baseline, specs, "deploy-v1", e.v1, fixtureReply{"v1", "first"}),
 		{"refuse-baseline-host", func(t *testing.T) { refuseOtherBuild(t, c) }},
+		{"reconcile-installed", func(t *testing.T) { reconcileInstalled(t, c) }},
+		{"rollback-to-baseline", func(t *testing.T) { rollBackToBaseline(t, c, e.fault, fixtureReply{"v1", "first"}) }},
 		{"upgrade", func(t *testing.T) { upgradeWhileFenced(t, c, source, fixtureReply{"v1", "first"}) }},
 		{"upgrade-again", func(t *testing.T) { upgradeAgain(t, c, source) }},
 		deployLeg(c, specs, "deploy-v2-image", e.v2, fixtureReply{"v2", "first"}),

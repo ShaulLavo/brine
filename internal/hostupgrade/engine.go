@@ -385,6 +385,9 @@ func (e *Engine) replaceStore(path string) error {
 }
 
 func (e *Engine) verify(ctx context.Context, r Record) error {
+	if verifyFault {
+		return errors.New("verify fault built in with the upgradefault tag")
+	}
 	if err := e.Host.CheckStore(ctx); err != nil {
 		return err
 	}
