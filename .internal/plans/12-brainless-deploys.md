@@ -1,6 +1,6 @@
 # 12. Brainless deploys and upgrades
 
-Status: **Approved for slices A, B, C, E and F** after three Sol review rounds (2026-12-05). Section 1's upgrade recovery, version identity and fenced probe were revised after round 3 and need one narrow check before slice D starts. Written on the owner's ask: "Why is brine so hard to deploy to
+Status: **Approved** (all slices) after three Sol review rounds (2026-12-05). Slice D approved after one narrow Sol check of section 1; its minor findings are folded in. Written on the owner's ask: "Why is brine so hard to deploy to
 we need to make it brainless."
 
 Goal: deploying an app and upgrading Brine on a host are each one command an agent runs without a
@@ -99,14 +99,14 @@ Non-goals (reviewers should not ask for machinery here):
    binary drives the upgrade, so no old version needs to know how.
 
 **Compatibility identity.** Client and host match when their `source` is equal: the version string
-plus the VCS revision from `debug.ReadBuildInfo`, the same on every platform. Release builds and
+plus the VCS revision from `debug.ReadBuildInfo`, the same on every platform. An empty revision is refused, so unstamped builds never match. Release builds and
 `--host-binary` builds must come from a clean tree (no `vcs.modified`); a dirty build refuses to be
 used as a host binary. The executable SHA-256 is separate and only verifies that the installed host
 file is the artifact that was staged. The v1 `ping` request is frozen across future protocol
 changes and its response gains optional `source` and `build` (executable hash) fields, decoded
 tolerantly. `brine deploy` and every connected command compare `source`; an older host that
 answers with a version only is a diagnostic fallback for the mismatch message, whose remedy is the
-full `brine upgrade --target NAME --admin DEST` command.
+full `brine upgrade --target NAME --admin DEST` command. Enrollment's own `ping` caller moves to the same tolerant decoder.
 
 `brine host upgrade` on the host is a small state machine with a durable record
 (`/var/lib/brine/upgrade.json`, root-owned, fsynced, written before anything else changes). Running
@@ -140,8 +140,9 @@ rolls back. Steps:
    and reports it the same way; the host never waits on the client while fenced, so a client
    disconnect cannot hold the fence.
 5. **Rollback** (any failure in `publishing`, or a retry that finds `publishing`) restores
-   `brine.prev` and `control.db.prev` the same way, verifies them as in step 4 against the recorded
-   old hash, records `rolled_back` durably, and only then reopens admission and exits non-zero
+   copies of `brine.prev` and `control.db.prev` (the backups survive until `rolled_back` is durable),
+   checks the restored executable's SHA-256 against the record on the host, and then accepts a
+   successful version-only `ping` from it (a pre-upgrade binary has no `build` field), records `rolled_back` durably, and only then reopens admission and exits non-zero
    naming the failed step. A retry that finds `rolled_back` or `committed` never touches the files
    again: it only reopens admission (and, for `committed`, runs the follow-up read). The record and
    backups are deleted after that. Tests kill the updater during restore and after a rollback has
@@ -186,7 +187,7 @@ Deleted: `docs/runbooks/operator-update.md`, the "enroll a fresh target to chang
   `v0.1.77` as the first tag (asked through the managing chat). `v0.1.77` is the smoke baseline. The
   first upgrade-capable release is the one that ships slice D (expected `v0.1.78`); the vps gate
   upgrades to that.
-- Install: `gh release download` or `go install github.com/ShaulLavo/brine/cmd/brine@v0.1.x`.
+- Install: `gh release download` of the release asset. Not `go install …@version`: module-mode builds carry no VCS stamp, so they cannot match a release host.
 
 ### 3. One-command app deploy
 
@@ -296,7 +297,7 @@ D and F change host behaviour and merge only after Relay reports its vps window 
 
 - Slice D: populated-fixture migrate and rollback with CLI reads; kill the updater at each recorded
   step, during restore, after a rollback reopened admission and between `committed` and reopen, and
-  prove a rerun ends with a coherent pair and never re-restores; a migration error rolls back; a launch accepted just
+  prove a rerun ends with a coherent pair and never re-restores (a sentinel written after admission reopens survives the retry); rollback from the pre-slice-D binary accepts its version-only `ping`; a migration error rolls back; a launch accepted just
   before the fence is refused with its reconcile command; a persistent app restart during the pause
   fails closed and an explicit start succeeds after reopen.
 - Slice E: a deploy against a registry that denies anonymous reads plans, pulls and runs.
