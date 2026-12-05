@@ -15,13 +15,7 @@ import (
 // the outcome.
 func TestAwaitReadyOutcomes(t *testing.T) {
 	refused := errors.New("Control socket connect: Connection refused")
-	tests := []struct {
-		name    string
-		check   func(ctx context.Context, n int) error
-		want    error
-		checks  int
-		elapsed time.Duration
-	}{
+	tests := []awaitReadyCase{
 		{
 			// Spawning ssh -O check on a loaded host can take longer than any
 			// fixed per-check limit; the answer still counts.
@@ -45,17 +39,27 @@ func TestAwaitReadyOutcomes(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { checkAwaitReady(t, tt.check, tt.want, tt.checks, tt.elapsed) })
-		})
+		t.Run(tt.name, tt.run)
 	}
 }
 
-func checkAwaitReady(t *testing.T, check func(context.Context, int) error, want error, wantChecks int, wantElapsed time.Duration) {
-	t.Helper()
-	checks, elapsed, err := runAwaitReady(check)
-	if !errors.Is(err, want) || checks != wantChecks || elapsed != wantElapsed {
-		t.Fatalf("err=%v checks=%d elapsed=%v, want err=%v checks=%d elapsed=%v", err, checks, elapsed, want, wantChecks, wantElapsed)
+type awaitReadyCase struct {
+	name    string
+	check   func(ctx context.Context, n int) error
+	want    error
+	checks  int
+	elapsed time.Duration
+}
+
+// run polls on a fake clock inside its own synctest bubble.
+func (tt awaitReadyCase) run(t *testing.T) {
+	synctest.Test(t, tt.verify)
+}
+
+func (tt awaitReadyCase) verify(t *testing.T) {
+	checks, elapsed, err := runAwaitReady(tt.check)
+	if !errors.Is(err, tt.want) || checks != tt.checks || elapsed != tt.elapsed {
+		t.Fatalf("err=%v checks=%d elapsed=%v, want err=%v checks=%d elapsed=%v", err, checks, elapsed, tt.want, tt.checks, tt.elapsed)
 	}
 }
 
