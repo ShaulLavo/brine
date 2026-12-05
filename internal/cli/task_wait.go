@@ -75,11 +75,11 @@ func terminalTaskResult(status jobs.Status) (any, error) {
 		}
 		return nil, result.New(result.InternalError, nil)
 	}
-	if status.Outcome == nil || !status.Outcome.Valid(status.Operation) {
+	if status.Outcome == nil || !status.Outcome.ValidOnWire(status.Operation) {
 		return nil, result.New(result.TransportInvalidResponse, nil)
 	}
 	if status.Outcome.Error != "" {
 		return nil, result.New(status.Outcome.Error, nil)
 	}
-	return ops.DecodeTaskReceipt(status.Operation, status.Outcome.Receipt)
+	return ops.DecodeWireTaskReceipt(status.Operation, status.Outcome.Receipt)
 }

@@ -68,7 +68,8 @@ func TestSQLitePreparationReceiptBindsExactTask(t *testing.T) {
 }
 
 // A client reads the operation over the wire, where it has no requester.
-// Every other field of the receipt's task must still match.
+// Every other field of the receipt's task must still match. The host keeps
+// comparing the stored requester, so a blank one there is refused.
 func TestSQLitePreparationReceiptOverTheWire(t *testing.T) {
 	host := sqliteTaskOperation(SQLitePrepareAbandon)
 	raw := sqliteAbandonReceipt(host)
@@ -80,12 +81,25 @@ func TestSQLitePreparationReceiptOverTheWire(t *testing.T) {
 	if err = json.Unmarshal(wire, &op); err != nil || op.Requester != "" {
 		t.Fatalf("wire operation %s kept its requester: %v", wire, err)
 	}
-	if !(TaskOutcome{Receipt: raw}).Valid(op) {
-		t.Fatal("wire operation refused its own receipt")
+	outcome, err := json.Marshal(TaskOutcome{Receipt: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeWireTaskOutcome(op, outcome); err != nil {
+		t.Fatalf("wire operation refused its own receipt: %v", err)
+	}
+	if _, err := DecodeWireTaskReceipt(op, raw); err != nil {
+		t.Fatalf("wire operation refused its own receipt: %v", err)
+	}
+	if _, err := DecodeTaskOutcome(op, outcome); err == nil {
+		t.Fatal("a stored operation with a blank requester accepted a receipt")
+	}
+	if (TaskOutcome{Receipt: raw}).Valid(op) {
+		t.Fatal("a stored operation with a blank requester accepted a receipt")
 	}
 	crossed := op
 	crossed.SecretRef = strings.Repeat("e", 64)
-	if (TaskOutcome{Receipt: raw}).Valid(crossed) {
+	if (TaskOutcome{Receipt: raw}).ValidOnWire(crossed) {
 		t.Fatal("wire operation accepted another input's receipt")
 	}
 }
