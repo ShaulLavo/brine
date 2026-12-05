@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/ShaulLavo/brine/internal/admission"
 	"github.com/ShaulLavo/brine/internal/store"
 )
@@ -49,18 +51,39 @@ func stagingStore(t *testing.T) string {
 	return dir
 }
 
-func exclusiveLease(t *testing.T) *admission.Lease {
+// lockDescription opens a fresh description of the admission lock file, as an
+// updater does before it asks for the exclusive lease.
+func lockDescription(t *testing.T) *os.File {
 	t.Helper()
-	directory, err := admission.OpenDirectory(admissionRoot)
+	f, err := os.Open(filepath.Join(admissionRoot, "lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = directory.Close() }()
-	lease, err := directory.AcquireExclusive(t.Context())
+	t.Cleanup(func() { _ = f.Close() })
+	return f
+}
+
+// updaterLease takes the exclusive admission lease the way the root updater
+// does and returns the locked description it hands the staging child.
+func updaterLease(t *testing.T) *os.File {
+	t.Helper()
+	f := lockDescription(t)
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal("updater could not take the exclusive lease", err)
+	}
+	return f
+}
+
+// inherit duplicates a description the way fork hands it to a child.
+func inherit(t *testing.T, f *os.File) *os.File {
+	t.Helper()
+	fd, err := unix.Dup(int(f.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return lease
+	child := os.NewFile(uintptr(fd), "inherited lease")
+	t.Cleanup(func() { _ = child.Close() })
+	return child
 }
 
 func assertNoStage(t *testing.T, dir string) {
@@ -74,8 +97,21 @@ func assertNoStage(t *testing.T, dir string) {
 
 func TestStageUpgradeStoreRefusesOpenAdmission(t *testing.T) {
 	dir := stagingStore(t)
-	if err := stageUpgradeStore(t.Context(), dir); !errors.Is(err, ErrUpgradeUnfenced) {
+	lease := updaterLease(t)
+	if err := stageUpgradeStore(t.Context(), dir, int(lease.Fd())); !errors.Is(err, ErrUpgradeUnfenced) {
 		t.Fatal("staged with admission open", err)
+	}
+	assertNoStage(t, dir)
+}
+
+func TestStageUpgradeStoreRefusesWithoutTheHandedLease(t *testing.T) {
+	dir := stagingStore(t)
+	setAdmissionMarker(t, false)
+	if err := stageUpgradeStore(t.Context(), dir, 1000); !errors.Is(err, ErrUpgradeUnfenced) {
+		t.Fatal("staged with no descriptor handed", err)
+	}
+	if err := stageUpgradeStore(t.Context(), dir, int(lockDescription(t).Fd())); !errors.Is(err, ErrUpgradeUnfenced) {
+		t.Fatal("staged on an unlocked lock-file descriptor", err)
 	}
 	assertNoStage(t, dir)
 }
@@ -93,39 +129,60 @@ func TestStageUpgradeStoreRefusesHeldLeases(t *testing.T) {
 	}
 	_ = directory.Close()
 	setAdmissionMarker(t, false)
-	if err := stageUpgradeStore(t.Context(), dir); !errors.Is(err, ErrUpgradeUnfenced) {
+	if err := stageUpgradeStore(t.Context(), dir, int(lockDescription(t).Fd())); !errors.Is(err, ErrUpgradeUnfenced) {
 		t.Fatal("staged under a worker's shared lease", err)
 	}
 	assertNoStage(t, dir)
 	if err := worker.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := stageUpgradeStore(t.Context(), dir); err != nil {
+	if err := stageUpgradeStore(t.Context(), dir, int(updaterLease(t).Fd())); err != nil {
 		t.Fatal("fenced staging failed", err)
 	}
 }
 
-// A stage still running for a killed updater holds the exclusive lease, so a
-// retried stage refuses and cannot replace the first one's staging files.
-func TestConcurrentStageCannotClobberStagingFiles(t *testing.T) {
+// Updater A hands its locked lease to a staging child and is killed before the
+// child runs. The child keeps the lease, so retry updater B cannot take it and
+// no child B can stage until the stale child has finished and exited; a child
+// handed any description B could open meanwhile is refused and leaves the
+// stale child's staging files alone. What B publishes was staged under B's own
+// lease.
+func TestStaleStageChildCannotInterleaveWithRetry(t *testing.T) {
 	dir := stagingStore(t)
 	setAdmissionMarker(t, false)
-	first := exclusiveLease(t)
-	stage := filepath.Join(dir, store.UpgradeStageName)
-	if err := os.WriteFile(stage, []byte("first stage in progress"), 0600); err != nil {
+	updaterA := updaterLease(t)
+	childA := inherit(t, updaterA)
+	if err := updaterA.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := stageUpgradeStore(t.Context(), dir); !errors.Is(err, ErrUpgradeUnfenced) {
-		t.Fatal("second stage ran beside the first", err)
+	updaterB := lockDescription(t)
+	if err := unix.Flock(int(updaterB.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+		t.Fatal("retry took the lease while the stale child held it", err)
+	}
+	stage := filepath.Join(dir, store.UpgradeStageName)
+	if err := os.WriteFile(stage, []byte("stale stage in progress"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageUpgradeStore(t.Context(), dir, int(inherit(t, updaterB).Fd())); !errors.Is(err, ErrUpgradeUnfenced) {
+		t.Fatal("retry child staged beside the stale child", err)
 	}
 	raw, err := os.ReadFile(stage) // #nosec G304 -- This test's private store directory.
-	if err != nil || string(raw) != "first stage in progress" {
-		t.Fatal("second stage touched the first one's files", string(raw), err)
+	if err != nil || string(raw) != "stale stage in progress" {
+		t.Fatal("retry child touched the stale child's files", string(raw), err)
 	}
-	if err := first.Close(); err != nil {
+	if err := os.Remove(stage); err != nil {
 		t.Fatal(err)
 	}
-	if err := stageUpgradeStore(t.Context(), dir); err != nil {
-		t.Fatal("stage after the first released failed", err)
+	if err := stageUpgradeStore(t.Context(), dir, int(childA.Fd())); err != nil {
+		t.Fatal("stale child with the inherited lease failed", err)
+	}
+	if err := childA.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(int(updaterB.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal("retry could not take the lease after the stale child exited", err)
+	}
+	if err := stageUpgradeStore(t.Context(), dir, int(inherit(t, updaterB).Fd())); err != nil {
+		t.Fatal("retry child with the retry's lease failed", err)
 	}
 }
