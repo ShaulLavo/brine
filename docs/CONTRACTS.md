@@ -1260,12 +1260,16 @@ enrollment lock:
 1. **Fence.** Close the admission marker, then take the exclusive admission
    flock, waiting up to ten minutes for running workers, readers and launches
    to release their shared leases.
-2. **Stage.** As the runner, the new binary refuses any operation that is not
+2. **Stage.** Root releases the exclusive flock with admission still closed,
+   and the new binary, run as the runner, takes it itself for the whole
+   stage; it refuses while admission is open or anyone else holds the flock,
+   so a stage left running by a killed upgrade excludes a retry until it ends.
+   It refuses any operation that is not
    terminal (`recovery_required` is terminal), checkpoints the live WAL with
    `wal_checkpoint(TRUNCATE)`, copies the store with `VACUUM INTO` to
    `.control.db.upgrade` beside it, migrates the copy, checkpoints and closes
    it, and runs the open-time catalog, `quick_check` and foreign-key checks.
-   Root then copies the installed binary and the checkpointed store to
+   Root retakes the flock, then copies the installed binary and the checkpointed store to
    `/var/lib/brine/rollback/brine.prev` and `control.db.prev`, syncs them and
    records their SHA-256s. A failure or kill before the record says
    `publishing` changes nothing live: the staging is discarded and admission

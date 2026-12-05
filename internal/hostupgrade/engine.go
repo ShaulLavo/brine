@@ -47,8 +47,10 @@ type Host interface {
 	SetAdmission(ctx context.Context, open bool) error
 	// Drain takes the exclusive admission flock, waiting until ctx ends.
 	Drain(context.Context) (io.Closer, error)
-	// StageStore runs binary as the runner to stage the migrated store. It
-	// returns *store.UnfinishedError when operations are not settled.
+	// StageStore runs binary as the runner to stage the migrated store. The
+	// child takes the exclusive admission lease itself and refuses while
+	// admission is open or anyone else holds the lease. It returns
+	// *store.UnfinishedError when operations are not settled.
 	StageStore(ctx context.Context, binary string) error
 	// CheckStore runs the installed binary's open-time store check as the runner.
 	CheckStore(context.Context) error
@@ -188,6 +190,11 @@ func (e *Engine) fence(ctx context.Context) error {
 	if err := e.Host.SetAdmission(ctx, false); err != nil {
 		return err
 	}
+	return e.drainLeases(ctx)
+}
+
+// drainLeases takes the exclusive flock once every other holder releases it.
+func (e *Engine) drainLeases(ctx context.Context) error {
 	timeout := e.DrainTimeout
 	if timeout == 0 {
 		timeout = DefaultDrainTimeout
@@ -230,7 +237,16 @@ func stepError(step string, err error) error { return &stepFailure{step: step, e
 // stage migrates a copy of the store and makes both rollback sources durable.
 // Nothing live changes here: the live store is only checkpointed.
 func (e *Engine) stage(ctx context.Context, req Request, installed string) (Record, error) {
+	// The staging child holds the exclusive lease itself for the whole stage,
+	// so a stage left running by a killed updater still excludes a retry.
+	// Admission stays closed while the lease passes to the child and back.
+	if err := e.release(); err != nil {
+		return Record{}, stepError(StepStage, err)
+	}
 	if err := e.Host.StageStore(ctx, req.Staged); err != nil {
+		return Record{}, stepError(StepStage, err)
+	}
+	if err := e.drainLeases(ctx); err != nil {
 		return Record{}, stepError(StepStage, err)
 	}
 	record := Record{Version: 1, State: Publishing, Source: req.Source, Build: req.Build, PreviousBuild: installed}
