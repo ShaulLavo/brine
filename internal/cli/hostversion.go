@@ -58,6 +58,6 @@ func (c sourceCheckedClient) check(ctx context.Context, t transport.Target) erro
 		ClientSource: c.source,
 		HostSource:   ping.Source,
 		HostVersion:  ping.ServerVersion,
-		Command:      operationFlags{target: t.Name, configDir: c.configDir}.command("upgrade", "--admin", "DEST", "--host-binary", "PATH"),
+		Command:      operationFlags{target: t.Name, configDir: c.configDir}.command("upgrade", "--admin", "DEST"),
 	})
 }

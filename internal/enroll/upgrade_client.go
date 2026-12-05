@@ -3,10 +3,8 @@ package enroll
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"debug/buildinfo"
 	"debug/elf"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -57,7 +55,13 @@ func upgradeRemoteCommand(build string) string {
 
 // UpgradeClient uploads a host binary over the operator's admin SSH and runs
 // its upgrade as root. Like permissions, it uses the target's pinned host key.
-type UpgradeClient struct{ Runner localexec.InputRunner }
+// Without a local host binary it downloads the release that matches Release,
+// this client's own source.
+type UpgradeClient struct {
+	Runner  localexec.InputRunner
+	Release buildsource.Identity
+	GH      string // tests only; production finds gh at a fixed path
+}
 
 // HostBinary is a checked local host binary.
 type HostBinary struct {
@@ -86,8 +90,7 @@ func ReadHostBinary(path string) (HostBinary, error) {
 	if identity.Source == nil {
 		return HostBinary{}, result.New(result.InvalidUsage, errors.New("host binary "+identity.Unclaimed()))
 	}
-	sum := sha256.Sum256(raw)
-	return HostBinary{Bytes: raw, Build: hex.EncodeToString(sum[:]), Source: *identity.Revision}, nil
+	return HostBinary{Bytes: raw, Build: buildsource.BytesSHA256(raw), Source: *identity.Revision}, nil
 }
 
 func (b HostBinary) machine() (elf.Machine, error) {
@@ -106,21 +109,27 @@ func (c UpgradeClient) runner() localexec.InputRunner {
 	return c.Runner
 }
 
-// Upgrade runs the host upgrade and returns its outcome. Every failure the
-// host reports keeps its code and upgrade details.
+// Upgrade runs the host upgrade and returns its outcome. An empty hostBinary
+// selects this client's release. Every failure the host reports keeps its code
+// and upgrade details.
 func (c UpgradeClient) Upgrade(ctx context.Context, target transport.Target, configDir, admin, hostBinary string) (hostupgrade.Outcome, error) {
 	if err := target.Validate(); err != nil {
 		return hostupgrade.Outcome{}, err
 	}
-	binary, err := ReadHostBinary(hostBinary)
-	if err != nil {
-		return hostupgrade.Outcome{}, err
+	var local *HostBinary
+	if hostBinary != "" {
+		binary, err := ReadHostBinary(hostBinary)
+		if err != nil {
+			return hostupgrade.Outcome{}, err
+		}
+		local = &binary
 	}
-	return c.upgrade(ctx, target, configDir, admin, binary)
+	return c.upgrade(ctx, target, configDir, admin, local)
 }
 
-func (c UpgradeClient) upgrade(ctx context.Context, target transport.Target, configDir, admin string, binary HostBinary) (hostupgrade.Outcome, error) {
-	if !adminDestination.MatchString(admin) || !buildHash.MatchString(binary.Build) {
+// upgrade uploads local, or this client's release when local is nil.
+func (c UpgradeClient) upgrade(ctx context.Context, target transport.Target, configDir, admin string, local *HostBinary) (hostupgrade.Outcome, error) {
+	if !adminDestination.MatchString(admin) {
 		return hostupgrade.Outcome{}, result.New(result.InvalidUsage, nil)
 	}
 	pin, err := (transport.Client{KnownHostsDir: filepath.Join(configDir, "pins")}).PinnedHostFile(target)
@@ -132,7 +141,16 @@ func (c UpgradeClient) upgrade(ctx context.Context, target transport.Target, con
 	if err != nil {
 		return hostupgrade.Outcome{}, result.New(result.TransportFailure, err)
 	}
-	if err := matchArchitecture(strings.TrimSpace(string(out.Stdout)), binary); err != nil {
+	uname := strings.TrimSpace(string(out.Stdout))
+	arch, err := releaseArchitecture(uname)
+	if err != nil {
+		return hostupgrade.Outcome{}, result.New(result.InvalidUsage, err)
+	}
+	binary, err := c.hostBinary(ctx, local, arch)
+	if err != nil {
+		return hostupgrade.Outcome{}, err
+	}
+	if err := matchArchitecture(uname, binary); err != nil || !buildHash.MatchString(binary.Build) {
 		return hostupgrade.Outcome{}, result.New(result.InvalidUsage, err)
 	}
 	out, runErr := c.admin(ctx, admin, pin, upgradeRemoteCommand(binary.Build), binary.Bytes, UpgradeTimeout, &includeFork)
@@ -146,6 +164,13 @@ func (c UpgradeClient) upgrade(ctx context.Context, target transport.Target, con
 		return hostupgrade.Outcome{}, result.New(result.TransportFailure, errors.Join(errors.New("upgrade outcome unknown; run brine upgrade again to finish or roll back"), runErr))
 	}
 	return hostupgrade.Outcome{}, decodeErr
+}
+
+func (c UpgradeClient) hostBinary(ctx context.Context, local *HostBinary, arch string) (HostBinary, error) {
+	if local != nil {
+		return *local, nil
+	}
+	return c.releaseBinary(ctx, arch)
 }
 
 func (c UpgradeClient) admin(ctx context.Context, admin, pin, command string, stdin []byte, timeout time.Duration, includeFork *bool) (localexec.Output, error) {

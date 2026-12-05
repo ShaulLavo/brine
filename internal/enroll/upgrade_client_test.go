@@ -147,7 +147,7 @@ func TestUpgradeClientKeepsHostFailuresDespiteNonzeroExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			ssh := &scriptedSSH{replies: []scriptedReply{{stdout: []byte(uname + "\n")}, {stdout: failure, err: errors.New("exit status 6")}}}
-			_, err = (UpgradeClient{Runner: ssh}).upgrade(t.Context(), target, dir, "operator@fixture", binary)
+			_, err = (UpgradeClient{Runner: ssh}).upgrade(t.Context(), target, dir, "operator@fixture", &binary)
 			var domain *result.Error
 			if !errors.As(err, &domain) || domain.Code() != code {
 				t.Fatal("host failure lost", err)
@@ -166,7 +166,7 @@ func TestUpgradeClientReportsUnknownOutcomeWithoutAnEnvelope(t *testing.T) {
 	target, dir := permissionsClientFixture(t)
 	binary, uname := testHostBinary(t)
 	ssh := &scriptedSSH{replies: []scriptedReply{{stdout: []byte(uname + "\n")}, {err: errors.New("connection reset")}}}
-	_, err := (UpgradeClient{Runner: ssh}).upgrade(t.Context(), target, dir, "operator@fixture", binary)
+	_, err := (UpgradeClient{Runner: ssh}).upgrade(t.Context(), target, dir, "operator@fixture", &binary)
 	var domain *result.Error
 	if !errors.As(err, &domain) || domain.Code() != result.TransportFailure {
 		t.Fatal("dropped connection", err)

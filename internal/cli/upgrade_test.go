@@ -63,7 +63,7 @@ func TestSourceCheckRefusesAnotherBuild(t *testing.T) {
 				t.Fatal("mismatch was not refused", err)
 			}
 			details, ok := domain.Details().(*result.VersionDiagnostics)
-			if !ok || details.HostVersion != tt.ping.ServerVersion || details.Command != "brine upgrade --admin DEST --host-binary PATH --target box" {
+			if !ok || details.HostVersion != tt.ping.ServerVersion || details.Command != "brine upgrade --admin DEST --target box" {
 				t.Fatalf("details %+v", domain.Details())
 			}
 			if (details.ClientSource == nil) != (tt.client == nil) || (details.HostSource == nil) != (tt.ping.Source == nil) {
@@ -224,7 +224,7 @@ func TestSourceMismatchCommandKeepsConfigDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	details, ok := domain.Details().(*result.VersionDiagnostics)
-	if !ok || details.Command != "brine upgrade --admin DEST --host-binary PATH --target box --config-dir '/srv/brine targets'" {
+	if !ok || details.Command != "brine upgrade --admin DEST --target box --config-dir '/srv/brine targets'" {
 		t.Fatalf("details %+v", domain.Details())
 	}
 }
@@ -238,16 +238,27 @@ func TestUpgradeReconcileRefusesAHostBinary(t *testing.T) {
 	}
 }
 
-func TestUpgradeRequiresAdminAndHostBinary(t *testing.T) {
-	for _, args := range [][]string{
-		{"upgrade", "--target", "box", "--host-binary", "/tmp/brine"},
-		{"upgrade", "--target", "box", "--admin", "root@box"},
-	} {
-		var out bytes.Buffer
-		err := Execute(upgradeDeps(&out, nil, &pingHost{}), append(args, "--json"))
-		var domain *result.Error
-		if !errors.As(err, &domain) || domain.Code() != result.InvalidUsage {
-			t.Fatal(args, err)
-		}
+func TestUpgradeRequiresAdmin(t *testing.T) {
+	var out bytes.Buffer
+	err := Execute(upgradeDeps(&out, nil, &pingHost{}), []string{"upgrade", "--target", "box", "--host-binary", "/tmp/brine", "--json"})
+	var domain *result.Error
+	if !errors.As(err, &domain) || domain.Code() != result.InvalidUsage {
+		t.Fatal(err)
+	}
+}
+
+func TestUpgradeDefaultsToTheClientRelease(t *testing.T) {
+	var binary *string
+	upgrade := upgradeCallFunc(func(_ context.Context, _ transport.Target, _ string, _ string, hostBinary string) (hostupgrade.Outcome, error) {
+		binary = &hostBinary
+		return hostupgrade.Outcome{Source: clientSource, Build: upgradeBuild}, nil
+	})
+	host := &pingHost{ping: dispatch.PingData{ServerVersion: "fixture", Source: stringPointer(clientSource), Build: stringPointer(upgradeBuild)}}
+	var out bytes.Buffer
+	if err := Execute(upgradeDeps(&out, upgrade, host), []string{"upgrade", "--target", "box", "--admin", "root@box", "--config-dir", t.TempDir(), "--json"}); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if binary == nil || *binary != "" {
+		t.Fatal("upgrade without --host-binary did not select the release", binary)
 	}
 }
