@@ -29,7 +29,7 @@ func TestEncodeParseRoundTrip(t *testing.T) {
 }
 
 func TestParseRefusesWhatBrineDoesNotWrite(t *testing.T) {
-	for name, raw := range map[string]string{
+	for name, raw := range map[string]string{ // #nosec G101 -- Malformed fake auth files the parser must refuse.
 		"empty":            ``,
 		"no auths":         `{}`,
 		"null auths":       `{"auths":null}`,

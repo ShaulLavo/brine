@@ -53,7 +53,7 @@ const (
 	DependencyMissing            Code = "dependency_missing"
 	PolicyRefused                Code = "policy_refused"
 	PolicyRegistryDenied         Code = "policy_registry_denied"
-	RegistryCredentialsRequired  Code = "registry_credentials_required"
+	RegistryCredentialsRequired  Code = "registry_credentials_required" // #nosec G101 -- An error code name, not credential material.
 	Conflict                     Code = "conflict"
 	RecoveryRequired             Code = "recovery_required"
 	DeployStepFailed             Code = "deploy_step_failed"

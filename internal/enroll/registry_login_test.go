@@ -11,7 +11,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/result"
 )
 
-const loginPassword = "ghp_fixtureRegistryToken0123456789"
+const loginPassword = "ghp_fixtureRegistryToken0123456789" // #nosec G101 -- Fake token the tests check stays out of argv and errors.
 
 func loginRequest() RegistryLoginRequest {
 	return RegistryLoginRequest{Registry: "ghcr.io", Username: "robot", Password: []byte(loginPassword)}

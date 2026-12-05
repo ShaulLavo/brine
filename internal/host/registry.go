@@ -189,7 +189,7 @@ func registryFetch(ctx context.Context, client *http.Client, endpoint, digest st
 			continue
 		}
 		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-			res.Body.Close()
+			_ = res.Body.Close()
 			return nil, errCredentialsRequired()
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))

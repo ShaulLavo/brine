@@ -21,7 +21,7 @@ type PermissionsClient struct{ Runner localexec.InputRunner }
 const permissionsHostCommand = `if [ "$(id -u)" -eq 0 ]; then exec /usr/local/bin/brine host permissions --json; else exec sudo -n /usr/local/bin/brine host permissions --json; fi`
 
 func (c PermissionsClient) Call(ctx context.Context, target transport.Target, configDir, admin string, request PermissionsRequest) (PermissionsResponse, error) {
-	stdout, runErr, err := (adminHelper{Runner: c.Runner}).call(ctx, target, configDir, admin, permissionsHostCommand, func(identityKey []byte, hostKey string) ([]byte, error) {
+	stdout, runErr, err := adminHelper(c).call(ctx, target, configDir, admin, permissionsHostCommand, func(identityKey []byte, hostKey string) ([]byte, error) {
 		request.IdentityKey = identityKey
 		request.HostKey = hostKey
 		return json.Marshal(request)

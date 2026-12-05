@@ -86,10 +86,10 @@ func (c RegistryLoginClient) Call(ctx context.Context, target transport.Target, 
 	if !validRegistryLogin(request) {
 		return RegistryLoginResponse{}, result.New(result.InvalidUsage, nil)
 	}
-	stdout, runErr, err := (adminHelper{Runner: c.Runner}).call(ctx, target, configDir, admin, registryLoginHostCommand, func(identityKey []byte, hostKey string) ([]byte, error) {
+	stdout, runErr, err := adminHelper(c).call(ctx, target, configDir, admin, registryLoginHostCommand, func(identityKey []byte, hostKey string) ([]byte, error) {
 		request.IdentityKey = identityKey
 		request.HostKey = hostKey
-		return json.Marshal(request)
+		return json.Marshal(request) // #nosec G117 -- The login travels to the root helper on SSH stdin by design.
 	})
 	if err != nil {
 		return RegistryLoginResponse{}, err

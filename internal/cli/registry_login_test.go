@@ -13,7 +13,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/transport"
 )
 
-const registryPassword = "ghp_fixtureRegistryToken0123456789"
+const registryPassword = "ghp_fixtureRegistryToken0123456789" // #nosec G101 -- Fake token the tests check never appears in output.
 
 type registryLoginCallFunc func(context.Context, transport.Target, string, string, enroll.RegistryLoginRequest) (enroll.RegistryLoginResponse, error)
 
