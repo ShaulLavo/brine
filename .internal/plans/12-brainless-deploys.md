@@ -180,6 +180,14 @@ touches host code, driven by the same script with an SSH target instead of a VM.
 Kept: plan-before-apply inside the engine, the restricted deploy key, recorded operations and
 `recovery_required`. They are what make a one-command deploy safe to hand to an agent.
 
+### 6. Decisions and docs that change
+
+- New D17 "Brine upgrades in place": the host binary and store move forward together through
+  `brine upgrade`; re-enrollment is never an upgrade path. D7 is unchanged (upgrade is an admin action).
+- `docs/releases.md` is rewritten around tag-on-bump; `docs/CONTRACTS.md` gains the version-mismatch
+  error row with its `install brine vX` / `brine upgrade` remedy (checked by `TestDocumentedErrorCodes`).
+- `docs/status.md` lists `upgrade`, `deploy` build mode and the smoke job when each slice lands.
+
 ## PR slices
 
 Each slice is one PR, reviewed independently, merged when CI and the smoke test (from slice B on)
