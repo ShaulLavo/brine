@@ -287,8 +287,8 @@ D and F change host behaviour and merge only after Relay reports its vps window 
   fails closed and an explicit start succeeds after reopen.
 - Slice E: a deploy against a registry that denies anonymous reads plans, pulls and runs.
 - First real upgrade: vps from 0.1.76-dev to the first upgrade-capable release with `brine upgrade`
-  (0.1.76-dev has no upgrader, so this one hop uses the new binary's `host upgrade` uploaded by
-  hand over admin SSH, the same command `brine upgrade` runs), a
+  (works from 0.1.76-dev because the new binary drives the upgrade and the old one only answers
+  the version-only `ping`), a
   one-second HTTPS probe on Maple and the relay hostnames running throughout (expect zero failed
   probes), done in under five minutes.
 - Slice F: from the Maple repo, one `brine deploy --target vps --yes` builds, pushes, deploys and
