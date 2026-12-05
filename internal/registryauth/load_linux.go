@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 )
 
@@ -22,33 +23,76 @@ func Load(ctx context.Context) (map[string]Credential, error) {
 // itself is not world-readable. A file that fails these checks is refused,
 // never ignored, so a planted or loosened file cannot pass as anonymous.
 func LoadFile(ctx context.Context, path string) (map[string]Credential, error) {
+	creds, _, err := loadFile(ctx, path)
+	return creds, err
+}
+
+func loadFile(ctx context.Context, path string) (map[string]Credential, bool, error) {
 	raw, err := readTrusted(ctx, path)
 	if errors.Is(err, os.ErrNotExist) {
-		return map[string]Credential{}, nil
+		return map[string]Credential{}, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer clear(raw)
-	return Parse(raw)
+	creds, err := Parse(raw)
+	return creds, err == nil, err
 }
 
-// PodmanAuthFile returns Path for Podman's --authfile once Load accepts it,
-// or "" when no credentials are stored. Podman reads the same bytes the
-// resolver checked.
-func PodmanAuthFile(ctx context.Context) (string, error) {
-	return podmanAuthFile(ctx, Path)
+// EmptyAuthFile is what Podman reads when the host stores no logins.
+const EmptyAuthFile = "{\"auths\":{}}\n"
+
+// RunnerAuthFile returns the source of Podman's --authfile for the runner
+// with this uid. Podman always gets one explicitly, so it never falls back to
+// its runtime auth file or ~/.docker/config.json, which the resolver never
+// reads. With stored logins it is Path, once Load accepts it. Without them it
+// is an empty auth file in the runner's runtime directory (the
+// XDG_RUNTIME_DIR its Podman uses, outside the state and home trees whose
+// exact contents Brine checks); it is rewritten whenever its bytes differ.
+func RunnerAuthFile(uid uint32) func(context.Context) (string, error) {
+	empty := "/run/user/" + strconv.FormatUint(uint64(uid), 10) + "/brine-registry-auth-empty.json"
+	return func(ctx context.Context) (string, error) { return podmanAuthFile(ctx, Path, empty) }
 }
 
-func podmanAuthFile(ctx context.Context, path string) (string, error) {
-	creds, err := LoadFile(ctx, path)
+func podmanAuthFile(ctx context.Context, path, empty string) (string, error) {
+	_, present, err := loadFile(ctx, path)
 	if err != nil {
 		return "", err
 	}
-	if len(creds) == 0 {
-		return "", nil
+	if present {
+		return path, nil
 	}
-	return path, nil
+	if err = writeEmpty(empty); err != nil {
+		return "", err
+	}
+	return empty, nil
+}
+
+func writeEmpty(path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return errUntrusted
+	}
+	// #nosec G304 -- The caller's fixed private state path; a symlink is refused below.
+	if f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); err == nil {
+		raw, readErr := io.ReadAll(io.LimitReader(f, int64(len(EmptyAuthFile))+1))
+		info, statErr := f.Stat()
+		_ = f.Close()
+		if readErr == nil && statErr == nil && info.Mode().IsRegular() && string(raw) == EmptyAuthFile {
+			return nil
+		}
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".registry-auth-empty-")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	_, err = f.WriteString(EmptyAuthFile)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 var errUntrusted = errors.New("registryauth: untrusted credential file")

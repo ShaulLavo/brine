@@ -168,7 +168,7 @@ func composePreviewRuntime(ctx context.Context, deps previewDeps) (_ *Runtime, e
 	}
 	runtimePodman := deps.podman
 	if runtimePodman == nil {
-		runtimePodman = podman.New(session).WithRegistryAuth(registryauth.PodmanAuthFile)
+		runtimePodman = podman.New(session).WithRegistryAuth(registryauth.RunnerAuthFile(deps.runner.uid))
 	}
 	replicaServices := deps.services
 	if replicaServices == nil {

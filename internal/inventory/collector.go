@@ -58,6 +58,9 @@ type Collector struct {
 	LitestreamHashExecutable func(context.Context, string) (string, error) // nil uses the protected host reader.
 	// OperationState reads StateInventory as one accepted operation and plan see it.
 	OperationState func(context.Context, string, string) (target.ControlInventory, error)
+	// RegistryAuth names Podman's --authfile for registry reads; nil uses the
+	// runner's registry auth file, the one apply pulls with.
+	RegistryAuth func(context.Context) (string, error)
 }
 
 func unknown[T any]() target.Observation[T] { return target.Observation[T]{Status: target.Unknown} }

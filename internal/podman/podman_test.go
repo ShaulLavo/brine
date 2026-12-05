@@ -47,8 +47,12 @@ func client(t *testing.T, r *recorder) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(s)
+	return New(s).WithRegistryAuth(fixtureAuthFile)
 }
+
+// fixtureAuthFile stands in for the host's credential file.
+func fixtureAuthFile(context.Context) (string, error) { return authFile, nil }
+
 func image(t *testing.T) Image {
 	t.Helper()
 	v, e := ParseImage("registry.example/app@sha256:" + strings.Repeat("a", 64))
@@ -85,7 +89,7 @@ func TestArgv(t *testing.T) {
 		result   string
 	}{
 		{[]string{"version", "--format", "json"}, false, "", func(c *Client) error { _, e := c.Version(ctx); return e }, `{"Client":{"Version":"5.4.2","OsArch":"linux/arm64"}}`},
-		{[]string{"pull", im.String()}, true, "", func(c *Client) error { return c.Pull(ctx, im) }, ""},
+		{[]string{"pull", "--authfile", authFile, im.String()}, true, "", func(c *Client) error { return c.Pull(ctx, im) }, ""},
 		{[]string{"image", "exists", im.String()}, false, "", func(c *Client) error { _, e := c.ImageExists(ctx, im); return e }, ""},
 		{[]string{"secret", "create", n.String(), "-"}, true, "synthetic secret; $(no-shell)", func(c *Client) error {
 			return c.CreateSecret(ctx, n, []byte("synthetic secret; $(no-shell)"))
@@ -130,7 +134,7 @@ func TestInspectBindsIndexAndPlatform(t *testing.T) {
 	if e != nil || got.IndexDigest != "sha256:"+strings.Repeat("a", 64) || got.ManifestDigest != "sha256:"+strings.Repeat("b", 64) || got.Platform.Architecture != "arm64" {
 		t.Fatalf("inspect = %#v %v", got, e)
 	}
-	want := [][]string{{"image", "exists", image(t).String()}, {"image", "inspect", image(t).String()}, {"manifest", "inspect", image(t).String()}, {"image", "inspect", "registry.example/app@sha256:" + strings.Repeat("b", 64)}}
+	want := [][]string{{"image", "exists", image(t).String()}, {"image", "inspect", image(t).String()}, {"manifest", "inspect", "--authfile", authFile, image(t).String()}, {"image", "inspect", "registry.example/app@sha256:" + strings.Repeat("b", 64)}}
 	for i, c := range r.commands {
 		if !reflect.DeepEqual(c.Args, want[i]) {
 			t.Fatalf("argv = %#v", c.Args)

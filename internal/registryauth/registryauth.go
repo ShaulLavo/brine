@@ -40,9 +40,25 @@ var registryPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(
 
 // ValidRegistry accepts an exact registry host with an optional port, as it
 // appears before the first slash of an image reference. Paths and schemes are
-// refused, so one credential covers exactly one registry origin.
+// refused, so one credential covers exactly one registry origin. Docker Hub
+// has one name, docker.io: its aliases are refused so a login is never stored
+// twice under names Podman treats as one.
 func ValidRegistry(registry string) bool {
-	return len(registry) <= 255 && registryPattern.MatchString(registry)
+	return len(registry) <= 255 && registryPattern.MatchString(registry) && CredentialKey(registry) == registry
+}
+
+const dockerHub = "docker.io"
+
+// CredentialKey maps an image's registry to the key its login is stored
+// under. Podman (containers/image pkg/docker/config normalizeRegistry) treats
+// docker.io, index.docker.io and registry-1.docker.io as one registry, so
+// they share the docker.io login.
+func CredentialKey(registry string) string {
+	switch registry {
+	case "index.docker.io", "registry-1.docker.io":
+		return dockerHub
+	}
+	return registry
 }
 
 // Valid checks a credential before it is stored or used. Basic auth joins

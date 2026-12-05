@@ -37,6 +37,7 @@ func TestParseRefusesWhatBrineDoesNotWrite(t *testing.T) {
 		"identity token":   `{"auths":{"ghcr.io":{"auth":"cm9ib3Q6eA==","identitytoken":"x"}}}`,
 		"namespaced key":   `{"auths":{"ghcr.io/team":{"auth":"cm9ib3Q6eA=="}}}`,
 		"scheme key":       `{"auths":{"https://index.docker.io/v1/":{"auth":"cm9ib3Q6eA=="}}}`,
+		"docker alias":     `{"auths":{"index.docker.io":{"auth":"cm9ib3Q6eA=="}}}`,
 		"bad base64":       `{"auths":{"ghcr.io":{"auth":"%%%"}}}`,
 		"no colon":         `{"auths":{"ghcr.io":{"auth":"cm9ib3Q="}}}`,
 		"empty password":   `{"auths":{"ghcr.io":{"auth":"cm9ib3Q6"}}}`,
@@ -57,7 +58,7 @@ func TestValidRegistryAndCredential(t *testing.T) {
 			t.Errorf("%q refused", ok)
 		}
 	}
-	for _, bad := range []string{"", "GHCR.io", "ghcr.io/team", "https://ghcr.io", "ghcr.io:", "ghcr.io:0", "-x.io", "ghcr.io:123456", "a b"} {
+	for _, bad := range []string{"index.docker.io", "registry-1.docker.io", "", "GHCR.io", "ghcr.io/team", "https://ghcr.io", "ghcr.io:", "ghcr.io:0", "-x.io", "ghcr.io:123456", "a b"} {
 		if ValidRegistry(bad) {
 			t.Errorf("%q accepted", bad)
 		}
@@ -71,6 +72,19 @@ func TestValidRegistryAndCredential(t *testing.T) {
 	} {
 		if bad.Valid() {
 			t.Errorf("%q accepted", bad.Username)
+		}
+	}
+}
+
+// Podman treats Docker Hub's three names as one registry, so they share the
+// docker.io login and only docker.io can be stored.
+func TestCredentialKeyFoldsDockerHubAliases(t *testing.T) {
+	for registry, want := range map[string]string{
+		"docker.io": "docker.io", "index.docker.io": "docker.io", "registry-1.docker.io": "docker.io",
+		"ghcr.io": "ghcr.io", "registry.example:5000": "registry.example:5000",
+	} {
+		if got := CredentialKey(registry); got != want {
+			t.Errorf("CredentialKey(%q) = %q, want %q", registry, got, want)
 		}
 	}
 }

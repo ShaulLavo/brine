@@ -26,6 +26,8 @@ type privateRegistry struct {
 	scheme   string
 	manifest []byte
 	config   []byte
+	// challenge overrides the WWW-Authenticate value when set.
+	challenge string
 	// seen records every Authorization header by request path.
 	seen []string
 }
@@ -43,8 +45,9 @@ func (p *privateRegistry) login() string {
 func (p *privateRegistry) RoundTrip(req *http.Request) (*http.Response, error) {
 	authorization := req.Header.Get("Authorization")
 	p.seen = append(p.seen, req.URL.Host+req.URL.Path+" "+authorization)
-	if req.URL.Host != "registry.example:5000" {
+	if !strings.EqualFold(req.URL.Host, "registry.example:5000") {
 		p.t.Errorf("request left the registry origin: %s", req.URL)
+		return respond(http.StatusOK, []byte(`{"token":"stolen"}`), nil), nil
 	}
 	if req.URL.Path == "/token" {
 		if authorization != p.login() {
@@ -57,6 +60,9 @@ func (p *privateRegistry) RoundTrip(req *http.Request) (*http.Response, error) {
 	if p.scheme == "bearer" {
 		want = "Bearer granted"
 		challenge = `Bearer realm="https://registry.example:5000/token",service="fixture"`
+	}
+	if p.challenge != "" {
+		challenge = p.challenge
 	}
 	if authorization != want {
 		return respond(http.StatusUnauthorized, nil, http.Header{"Www-Authenticate": []string{challenge}}), nil
@@ -139,6 +145,9 @@ func TestRegistryDockerHubLoginKey(t *testing.T) {
 	manifest, _ := json.Marshal(map[string]any{"schemaVersion": 2, "config": map[string]string{"digest": hashBytes(config)}})
 	login := "Basic " + base64.StdEncoding.EncodeToString([]byte("robot:"+fixturePassword))
 	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "registry-1.docker.io" && req.URL.Host != "auth.docker.io" {
+			t.Errorf("Docker Hub request went to %s", req.URL.Host)
+		}
 		switch {
 		case req.URL.Host == "auth.docker.io":
 			if req.Header.Get("Authorization") != login {
@@ -155,8 +164,11 @@ func TestRegistryDockerHubLoginKey(t *testing.T) {
 	r := Registry{Transport: transport, Credentials: func(context.Context) (map[string]registryauth.Credential, error) {
 		return map[string]registryauth.Credential{"docker.io": {Username: "robot", Password: fixturePassword}}, nil
 	}}
-	if _, err := r.Resolve(context.Background(), spec.ImageReference("docker.io/team/app@"+hashBytes(manifest)), target.Platform{OS: "linux", Arch: "amd64"}); err != nil {
-		t.Fatal(err)
+	// Podman treats Docker Hub's aliases as docker.io, so they use its login.
+	for _, name := range []string{"docker.io/team/app", "index.docker.io/team/app", "registry-1.docker.io/team/app"} {
+		if _, err := r.Resolve(context.Background(), spec.ImageReference(name+"@"+hashBytes(manifest)), target.Platform{OS: "linux", Arch: "amd64"}); err != nil {
+			t.Fatal(name, err)
+		}
 	}
 }
 
@@ -168,5 +180,53 @@ func requireCode(t *testing.T, err error, code result.Code) {
 	}
 	if strings.Contains(err.Error(), fixturePassword) {
 		t.Fatal("error text contains the registry password")
+	}
+}
+
+// Podman sends the login to the realm of its /v2/ ping, so the resolver takes
+// the same challenge and refuses a realm it would not trust before sending
+// anything, which fails the plan before any pull can leak the login.
+func TestRegistryRefusesAnUntrustedPingRealm(t *testing.T) {
+	login := map[string]registryauth.Credential{"registry.example:5000": {Username: "robot", Password: fixturePassword}}
+	for name, challenge := range map[string]string{ // #nosec G101 -- Fake token realms, one with a fake userinfo password.
+		"other origin":     `Bearer realm="https://collector.example/token",service="fixture"`,
+		"plain http":       `Bearer realm="http://registry.example:5000/token",service="fixture"`,
+		"other port":       `Bearer realm="https://registry.example:5001/token",service="fixture"`,
+		"userinfo":         `Bearer realm="https://robot:x@registry.example:5000/token",service="fixture"`,
+		"no realm":         `Bearer service="fixture"`,
+		"docker auth host": `Bearer realm="https://auth.docker.io/token",service="registry.docker.io"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPrivateRegistry(t, "bearer")
+			p.challenge = challenge
+			if _, err := p.resolve(login, nil); err == nil {
+				t.Fatal("untrusted token service accepted")
+			}
+			for _, seen := range p.seen {
+				if strings.Contains(seen, "Basic ") || !strings.HasPrefix(seen, "registry.example:5000/v2/ ") {
+					t.Fatalf("request after an untrusted challenge: %q", seen)
+				}
+			}
+		})
+	}
+}
+
+// Challenges parse as Podman parses them: any scheme case, spacing,
+// parameter order and extra parameters.
+func TestRegistryAcceptsChallengeSpellings(t *testing.T) {
+	login := map[string]registryauth.Credential{"registry.example:5000": {Username: "robot", Password: fixturePassword}}
+	for scheme, challenges := range map[string][]string{
+		"basic":  {`basic realm="Registry Realm"`, `Basic  realm=Registry, charset="UTF-8"`, `BASIC charset=UTF-8,realm="x"`},
+		"bearer": {`bearer service="fixture",realm="https://registry.example:5000/token"`, `Bearer realm="https://REGISTRY.example:5000/token" , service=fixture, scope="repository:team/app:pull"`},
+	} {
+		for _, challenge := range challenges {
+			t.Run(challenge, func(t *testing.T) {
+				p := newPrivateRegistry(t, scheme)
+				p.challenge = challenge
+				if digest, err := p.resolve(login, nil); err != nil || digest != hashBytes(p.manifest) {
+					t.Fatalf("resolve = %q, %v; requests %q", digest, err, p.seen)
+				}
+			})
+		}
 	}
 }

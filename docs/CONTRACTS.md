@@ -637,7 +637,10 @@ It is not a permissions action: the permissions path never carries secret values
 
 - `REGISTRY` is one exact registry host with an optional port, as it appears
   before the first slash of an image reference: `ghcr.io`, `docker.io`,
-  `registry.example:5000`. Paths, schemes and uppercase are refused.
+  `registry.example:5000`. Paths, schemes and uppercase are refused. Docker Hub
+  is always `docker.io`; its aliases `index.docker.io` and
+  `registry-1.docker.io` are refused, and images that name them use the
+  `docker.io` login, as Podman treats all three as one registry.
 - The password or token is read from piped stdin, bounded to 8 KiB, with one
   trailing newline dropped. A terminal on stdin, an empty value, a control
   character or a colon in the username is refused before connecting. The value
@@ -645,24 +648,38 @@ It is not a permissions action: the permissions path never carries secret values
   helper inside its stdin request.
 - The helper merges the login into `/etc/brine/registry-auth.json`, Podman's auth
   file format (`{"auths":{"REGISTRY":{"auth":"base64(user:password)"}}}`), and
-  keeps other registries' logins. It writes a temporary file owned by root and
-  the runner's group with mode 0640 before any secret byte, then renames it into
-  place. The runner can read the file but not change it or its directory.
+  keeps other registries' logins. It stages the new file root-only (mode 0600)
+  while writing it, hands it to the runner's group with mode 0640 only once it
+  is complete, then renames it into place. Each login first removes staging
+  copies an interrupted login left. The runner can read the file but not
+  change it or its directory.
 - The result is `{"registry","username","changed"}`. `changed` is false when the
   same login was already stored. Running the command again with a new value
   rotates the login; a lost response is settled by running it again.
-- Enrollment undo removes the file with `/etc/brine`.
+- Enrollment undo removes the file and any staging copies with `/etc/brine`.
 
 This file is the only registry credential source on the host. The planning
 resolver reads it for manifest and config fetches, and the runner's
-`podman pull` and `podman manifest inspect` receive it as `--authfile`. A
-missing file means anonymous access, as before. A file that is not a root-owned
+`podman pull` and `podman manifest inspect` (at apply and when inventory
+observes a running image) always receive an explicit `--authfile`: this file,
+or, when it is missing, an empty `{"auths":{}}` file in the runner's runtime
+directory (`/run/user/UID`). Podman therefore never reads its own default auth
+files, which the resolver never sees. A missing file means anonymous
+access, as before. A file that is not a root-owned
 single-link mode-0640 regular file under root-owned, non-writable parents, or
 that holds anything but `auth` entries for exact registries, fails planning and
-pulls instead of falling back to anonymous access. The resolver answers a
-`Basic` challenge with the login only on the registry origin, and sends it to a
-`Bearer` token service only when that service is the registry origin or Docker
-Hub's fixed `auth.docker.io`. Docker Hub logins are stored under `docker.io`.
+pulls instead of falling back to anonymous access.
+
+The resolver authenticates as the runner's Podman does. It pings the
+registry's `/v2/`, reads its `WWW-Authenticate` headers with the same parser
+Podman uses (one challenge per header, scheme and parameter names in any case,
+parameters in any order, extra parameters ignored) and answers the first
+`basic` or `bearer` challenge for every later request. `basic` sends the login
+to the registry origin. `bearer` takes a token from the challenge's `realm`
+with the login, and the realm must be HTTPS on the registry origin, or Docker
+Hub's fixed `https://auth.docker.io/token` for Docker Hub. Any other realm
+fails planning before a request carries the login, so a reviewed plan never
+leads to a pull that sends it elsewhere.
 A registry that refuses anonymous access or the stored login returns
 `registry_credentials_required`. Digest verification is unchanged.
 

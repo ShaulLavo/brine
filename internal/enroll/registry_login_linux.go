@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/ShaulLavo/brine/internal/registryauth"
@@ -98,19 +99,25 @@ func (w registryLoginWriter) current(raw []byte) bool {
 	return err == nil && bytes.Equal(existing, raw)
 }
 
+// registryAuthStaging prefixes the credential file's staging copies.
+const registryAuthStaging = ".registry-auth-"
+
+// replace stages the file root-only (0600, root:root) while the secret is
+// written, then hands it to the runner's group just before the rename. A
+// crash before that leaves nothing the runner can read, and sweepStaging
+// removes whatever a crash left.
 func (w registryLoginWriter) replace(raw []byte) error {
 	dir := filepath.Dir(w.path)
-	f, err := os.CreateTemp(dir, ".registry-auth-")
+	if err := sweepStaging(dir); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, registryAuthStaging)
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	defer func() { _ = os.Remove(tmp) }()
-	// Owner and mode are set before any secret byte is written.
-	if err = errors.Join(w.chown(f, 0, w.gid), f.Chmod(registryauth.Mode)); err != nil {
-		return errors.Join(err, f.Close())
-	}
-	if err = writeSync(f, raw); err != nil {
+	if err = w.stage(f, raw); err != nil {
 		return err
 	}
 	if err = os.Rename(tmp, w.path); err != nil {
@@ -121,4 +128,36 @@ func (w registryLoginWriter) replace(raw []byte) error {
 		return err
 	}
 	return errors.Join(d.Sync(), d.Close())
+}
+
+func (w registryLoginWriter) stage(f *os.File, raw []byte) error {
+	err := errors.Join(w.chown(f, 0, 0), f.Chmod(0o600))
+	if err == nil {
+		_, err = f.Write(raw)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err == nil {
+		err = errors.Join(w.chown(f, 0, w.gid), f.Chmod(registryauth.Mode))
+	}
+	return errors.Join(err, f.Close())
+}
+
+// sweepStaging removes staging copies an interrupted login left in dir. It
+// runs under the enrollment lock, so no other login is writing one.
+func sweepStaging(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), registryAuthStaging) || !entry.Type().IsRegular() {
+			continue
+		}
+		if err = os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }

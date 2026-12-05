@@ -94,7 +94,7 @@ const PullTimeout = 15 * time.Minute
 type Client struct {
 	session, pullSession localexec.Session
 	// authFile names the registry credential file for commands that reach a
-	// registry, or "" for anonymous access. Nil means anonymous.
+	// registry. Those commands refuse to run without one.
 	authFile func(context.Context) (string, error)
 }
 
@@ -111,22 +111,21 @@ func (c *Client) WithRegistryAuth(authFile func(context.Context) (string, error)
 	return c
 }
 
-// registryArgs inserts --authfile after the subcommand words when credentials
-// are stored. A credential file that cannot be trusted fails the command
-// instead of falling back to anonymous access.
+// registryArgs inserts --authfile after the subcommand words. Podman always
+// gets an explicit file, so it never falls back to its own default auth
+// files. A missing or untrusted file fails the command before Podman runs.
 func (c *Client) registryArgs(ctx context.Context, subcommand []string, rest ...string) ([]string, error) {
-	args := append([]string{}, subcommand...)
-	if c.authFile != nil {
-		path, err := c.authFile(ctx)
-		if err != nil {
-			return nil, &localexec.Error{Kind: localexec.Failed}
-		}
-		if path != "" {
-			args = append(args, "--authfile", path)
-		}
+	if c.authFile == nil {
+		return nil, invalid()
 	}
+	path, err := c.authFile(ctx)
+	if err != nil || path == "" {
+		return nil, &localexec.Error{Kind: localexec.Failed}
+	}
+	args := append(append([]string{}, subcommand...), "--authfile", path)
 	return append(args, rest...), nil
 }
+
 func (c *Client) run(ctx context.Context, args []string, stdin []byte, mutation bool) (localexec.Result, error) {
 	return c.session.Execute(ctx, "podman", args, stdin, mutation)
 }

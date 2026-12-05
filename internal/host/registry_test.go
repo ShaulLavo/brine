@@ -40,9 +40,11 @@ func TestRegistryVerifiesIndexManifestAndConfig(t *testing.T) {
 			if err != nil || image.Digest != hashBytes(pin) || image.ManifestDigest.Value == nil || *image.ManifestDigest.Value != hashBytes(manifest) {
 				t.Fatalf("image %+v %v", image, err)
 			}
-			expected := 2
+			// One /v2/ ping, then the pinned manifest, the platform manifest
+			// for an index, and the config blob.
+			expected := 3
 			if multi {
-				expected = 3
+				expected = 4
 			}
 			if calls != expected {
 				t.Fatalf("calls %d", calls)
@@ -194,7 +196,7 @@ func TestRegistryDockerHubTokenConfinement(t *testing.T) {
 		{"registry-1.docker.io", "https://auth.docker.io:444/token", "registry.docker.io"},
 	} {
 		challenge := fmt.Sprintf(`Bearer realm="%s",service="%s"`, tc.realm, tc.service)
-		if _, err := registryToken(context.Background(), &http.Client{Transport: transport}, challenge, &registryAuth{host: tc.host, repository: "library/fixture"}); err == nil {
+		if _, err := registryToken(context.Background(), &http.Client{Transport: transport}, parseAuthHeader(http.Header{"Www-Authenticate": []string{challenge}})[0], &registryAuth{host: tc.host, repository: "library/fixture"}); err == nil {
 			t.Fatal("untrusted Docker token service accepted")
 		}
 	}
@@ -208,6 +210,7 @@ func TestRegistryDockerHubRepositoryNormalization(t *testing.T) {
 		{"docker.io/alpine:latest", "library/alpine"},
 		{"docker.io/library/alpine", "library/alpine"},
 		{"docker.io/team/alpine", "team/alpine"},
+		{"index.docker.io/alpine", "library/alpine"},
 		{"registry.example/alpine", "alpine"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,14 +228,19 @@ func TestRegistryDockerHubRepositoryNormalization(t *testing.T) {
 						t.Errorf("token scope %q does not match repository %q", got, tc.repository)
 					}
 					raw = []byte(`{"token":"fixture-token"}`)
+				} else if req.URL.Path == "/v2/" {
+					if req.URL.Host != host {
+						t.Errorf("ping host = %q, want %q", req.URL.Host, host)
+					}
+					status, raw = http.StatusUnauthorized, nil
+					header.Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s",service="%s"`, realm, service))
 				} else {
 					if req.URL.Host != host {
 						t.Errorf("registry host = %q, want %q", req.URL.Host, host)
 					}
 					expected := "/v2/" + tc.repository + "/manifests/" + hashBytes(manifest)
-					if req.Header.Get("Authorization") == "" {
-						status, raw = http.StatusUnauthorized, nil
-						header.Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s",service="%s"`, realm, service))
+					if req.Header.Get("Authorization") != "Bearer fixture-token" {
+						t.Errorf("registry request without the ping's token")
 					} else if strings.HasSuffix(req.URL.Path, "/blobs/"+hashBytes(config)) {
 						expected, raw = "/v2/"+tc.repository+"/blobs/"+hashBytes(config), config
 					}

@@ -16,7 +16,7 @@ const authFile = "/etc/brine/registry-auth.json"
 // credential file; local image lookups never do.
 func TestRegistryCommandsUseTheCredentialFile(t *testing.T) {
 	r := &recorder{results: []localexec.Result{{}, {}, {Stdout: fixture(t, "image-inspect.json")}, {Stdout: fixture(t, "manifest-inspect.json")}, {Stdout: fixture(t, "platform-image-inspect.json")}}}
-	c := client(t, r).WithRegistryAuth(func(context.Context) (string, error) { return authFile, nil })
+	c := client(t, r)
 	if err := c.Pull(t.Context(), image(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -38,25 +38,34 @@ func TestRegistryCommandsUseTheCredentialFile(t *testing.T) {
 	}
 }
 
-func TestRegistryCommandsWithoutStoredLoginStayAnonymous(t *testing.T) {
-	r := &recorder{results: []localexec.Result{{}}}
-	c := client(t, r).WithRegistryAuth(func(context.Context) (string, error) { return "", nil })
-	if err := c.Pull(t.Context(), image(t)); err != nil {
-		t.Fatal(err)
-	}
-	if got := r.commands[0].Args; !reflect.DeepEqual(got, []string{"pull", image(t).String()}) {
-		t.Fatalf("argv = %#v", got)
-	}
-}
-
-// An untrusted or malformed file fails closed before Podman runs.
-func TestRegistryCommandsRefuseAnUntrustedCredentialFile(t *testing.T) {
-	r := &recorder{results: []localexec.Result{{}}}
-	c := client(t, r).WithRegistryAuth(func(context.Context) (string, error) { return "", errors.New("untrusted") })
-	if err := c.Pull(t.Context(), image(t)); err == nil {
-		t.Fatal("pull ran with an untrusted credential file")
-	}
-	if len(r.commands) != 0 {
-		t.Fatalf("podman ran: %#v", r.commands)
+// Podman always gets an explicit auth file. Without one it would read its
+// runtime auth file or ~/.docker/config.json, which the resolver never sees,
+// so a client without registry auth wiring, or a wiring that names no file,
+// refuses before Podman runs.
+func TestRegistryCommandsNeverFallBackToPodmanDefaults(t *testing.T) {
+	for name, wire := range map[string]func(*Client) *Client{
+		"no wiring": func(c *Client) *Client { return c.WithRegistryAuth(nil) },
+		"empty path": func(c *Client) *Client {
+			return c.WithRegistryAuth(func(context.Context) (string, error) { return "", nil })
+		},
+		"untrusted": func(c *Client) *Client {
+			return c.WithRegistryAuth(func(context.Context) (string, error) { return "", errors.New("untrusted") })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &recorder{results: []localexec.Result{{}, {}, {Stdout: fixture(t, "image-inspect.json")}}}
+			c := wire(client(t, r))
+			if err := c.Pull(t.Context(), image(t)); err == nil {
+				t.Fatal("pull ran without an explicit auth file")
+			}
+			if _, err := c.Inspect(t.Context(), image(t)); err == nil {
+				t.Fatal("manifest inspect ran without an explicit auth file")
+			}
+			for _, command := range r.commands {
+				if command.Args[0] == "pull" || command.Args[0] == "manifest" {
+					t.Fatalf("podman reached the registry: %#v", command.Args)
+				}
+			}
+		})
 	}
 }

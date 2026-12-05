@@ -71,8 +71,10 @@ func TestRegistryLoginWriterStoresRotatesAndKeepsOtherLogins(t *testing.T) {
 	if err != nil || info.Mode().Perm() != registryauth.Mode || info.Sys().(*syscall.Stat_t).Nlink != 1 {
 		t.Fatalf("credential file mode %v, %v", info.Mode(), err)
 	}
-	if len(*owners) != 6 || (*owners)[0] != 0 || (*owners)[1] != w.gid {
-		t.Fatalf("each write must chown root:runner before writing, got %v", *owners)
+	// Each write stages as root:root, then hands the file to the runner's
+	// group only after every byte is written.
+	if len(*owners) != 12 || (*owners)[0] != 0 || (*owners)[1] != 0 || (*owners)[2] != 0 || (*owners)[3] != w.gid {
+		t.Fatalf("each write must stage root-only, then chown root:runner, got %v", *owners)
 	}
 	entries, err := os.ReadDir(filepath.Dir(w.path))
 	if err != nil || len(entries) != 1 {
@@ -101,5 +103,56 @@ func TestRegistryLoginHostOperationRequiresRoot(t *testing.T) {
 	}
 	if string(request.Password) == loginPassword {
 		t.Fatal("password not cleared")
+	}
+}
+
+// A login interrupted mid-write leaves a staging copy. The next login, under
+// the enrollment lock, removes it, and a crash before the copy is complete
+// leaves it root-only.
+func TestRegistryLoginSweepsInterruptedStaging(t *testing.T) {
+	w, _ := fixtureWriter(t)
+	dir := filepath.Dir(w.path)
+	stale := filepath.Join(dir, registryAuthStaging+"123")
+	if err := os.WriteFile(stale, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(dir, "unrelated")
+	if err := os.WriteFile(keep, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.merge(t.Context(), "ghcr.io", registryauth.Credential{Username: "robot", Password: loginPassword}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatal("stale staging copy survived a login")
+	}
+	if _, err := os.Lstat(keep); err != nil {
+		t.Fatal("sweep removed an unrelated file")
+	}
+	if err := sweepStaging(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("sweep of a missing directory reported success")
+	}
+}
+
+func TestRegistryLoginStagingStaysRootOnlyUntilComplete(t *testing.T) {
+	w, _ := fixtureWriter(t)
+	var staged os.FileMode
+	w.chown = func(f *os.File, uid, gid int) error {
+		if gid == 0 {
+			return nil
+		}
+		// The handoff to the runner's group comes after the secret is written.
+		info, err := f.Stat()
+		if err != nil || info.Size() == 0 {
+			t.Fatal("runner group set before the secret was written")
+		}
+		staged = info.Mode().Perm()
+		return nil
+	}
+	if _, err := w.merge(t.Context(), "ghcr.io", registryauth.Credential{Username: "robot", Password: loginPassword}); err != nil {
+		t.Fatal(err)
+	}
+	if staged != 0o600 {
+		t.Fatalf("staging copy was %v while the secret was written, want 0600", staged)
 	}
 }

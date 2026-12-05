@@ -70,11 +70,11 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 		inactive   string
 	}{
 		{"matching", nil, true, nil, ""},
-		{"running local pins without registry", func(m map[string]string) { delete(m, "manifest inspect "+repository+index) }, true, nil, ""},
+		{"running local pins without registry", func(m map[string]string) { delete(m, manifestInspect+repository+index) }, true, nil, ""},
 		{"running after deploy within request budget", nil, true, nil, ""},
 		{"running single manifest without registry", func(m map[string]string) {
-			delete(m, "manifest inspect "+repository+index)
-			delete(m, "manifest inspect "+repository+manifest)
+			delete(m, manifestInspect+repository+index)
+			delete(m, manifestInspect+repository+manifest)
 		}, true, func(s string) string { return strings.ReplaceAll(s, "# IndexDigest="+index, "# IndexDigest="+manifest) }, ""},
 		{"running missing selected manifest", func(m map[string]string) { delete(m, "image inspect "+repository+manifest) }, false, nil, ""},
 		{"running mismatched selected image", func(m map[string]string) {
@@ -85,7 +85,7 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 		}, false, nil, ""},
 		{"missing container", func(m map[string]string) { delete(m, "container exists systemd-hello") }, false, nil, ""},
 		{"unreadable image", func(m map[string]string) { delete(m, "image inspect "+repository+index) }, false, nil, ""},
-		{"unreadable manifest with verified local pins", func(m map[string]string) { delete(m, "manifest inspect "+repository+index) }, true, nil, ""},
+		{"unreadable manifest with verified local pins", func(m map[string]string) { delete(m, manifestInspect+repository+index) }, true, nil, ""},
 		{"stopped", func(m map[string]string) {
 			m["container inspect systemd-hello"] = strings.ReplaceAll(m["container inspect systemd-hello"], `"Running":true`, `"Running":false`)
 		}, false, nil, ""},
@@ -103,12 +103,12 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 		}, ""},
 		{"inactive stored image", func(m map[string]string) {
 			m["container inspect systemd-hello"] = strings.ReplaceAll(strings.ReplaceAll(m["container inspect systemd-hello"], `"Running":true`, `"Running":false`), `"Status":"running"`, `"Status":"exited"`)
-			delete(m, "manifest inspect "+repository+index)
+			delete(m, manifestInspect+repository+index)
 		}, true, nil, "inactive"},
 		{"inactive multi-platform primary manifest alias", func(m map[string]string) {
 			m["container inspect systemd-hello"] = strings.ReplaceAll(strings.ReplaceAll(m["container inspect systemd-hello"], `"Running":true`, `"Running":false`), `"Status":"running"`, `"Status":"exited"`)
 			m["image inspect "+repository+index] = m["image inspect "+repository+manifest]
-			delete(m, "manifest inspect "+repository+index)
+			delete(m, manifestInspect+repository+index)
 		}, true, nil, "inactive"},
 
 		{"inactive missing index association stays unknown", func(m map[string]string) {
@@ -129,7 +129,7 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 		{"inactive but running container", nil, false, nil, "inactive"},
 		{"inactive missing container", func(m map[string]string) {
 			delete(m, "container exists systemd-hello")
-			delete(m, "manifest inspect "+repository+index)
+			delete(m, manifestInspect+repository+index)
 		}, true, nil, "inactive"},
 		{"inactive wrong stored ID", func(m map[string]string) {
 			m["image inspect "+repository+manifest] = strings.ReplaceAll(m["image inspect "+repository+manifest], imageID, strings.Repeat("f", 64))
@@ -154,14 +154,14 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 				f.files[dir+"/hello.container"] = tc.unitChange(f.files[dir+"/hello.container"])
 			}
 			results := map[string]string{
-				"container exists systemd-hello":            "",
-				"container inspect systemd-hello":           `[{"Name":"systemd-hello","Image":"` + imageID + `","Config":{"Labels":{"PODMAN_SYSTEMD_UNIT":"hello.service"}},"State":{"Status":"running","Running":true}}]`,
-				"image exists " + repository + index:        "",
-				"image exists " + repository + manifest:     "",
-				"image inspect " + repository + index:       string(read("../podman/testdata/image-inspect.json")),
-				"manifest inspect " + repository + index:    string(read("../podman/testdata/manifest-inspect.json")),
-				"manifest inspect " + repository + manifest: string(read("../podman/testdata/platform-manifest.stderr")),
-				"image inspect " + repository + manifest:    string(read("../podman/testdata/platform-image-inspect.json")),
+				"container exists systemd-hello":         "",
+				"container inspect systemd-hello":        `[{"Name":"systemd-hello","Image":"` + imageID + `","Config":{"Labels":{"PODMAN_SYSTEMD_UNIT":"hello.service"}},"State":{"Status":"running","Running":true}}]`,
+				"image exists " + repository + index:     "",
+				"image exists " + repository + manifest:  "",
+				"image inspect " + repository + index:    string(read("../podman/testdata/image-inspect.json")),
+				manifestInspect + repository + index:     string(read("../podman/testdata/manifest-inspect.json")),
+				manifestInspect + repository + manifest:  string(read("../podman/testdata/platform-manifest.stderr")),
+				"image inspect " + repository + manifest: string(read("../podman/testdata/platform-image-inspect.json")),
 			}
 			if tc.change != nil {
 				tc.change(results)
@@ -182,7 +182,7 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 				snapshot.UsedPorts = target.Known([]target.Port{})
 				snapshot.PortOwners = target.Known([]target.PortOwner{})
 			}
-			collector := Collector{FS: f, Runner: r, RunnerUser: "brine"}
+			collector := Collector{FS: f, Runner: r, RunnerUser: "brine", RegistryAuth: fixtureRegistryAuth}
 			artifacts := collector.discoverApps(context.Background(), &snapshot, "/home/brine", true, nil)
 			collector.enrichRuntime(context.Background(), &snapshot, "/home/brine", collectionRequest{mode: collectFull}, &artifacts, nil)
 			imageContext := context.Background()
@@ -198,7 +198,7 @@ func TestInstalledImageObservationAndPlanning(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				legacy := podman.New(session)
+				legacy := podman.New(session).WithRegistryAuth(fixtureRegistryAuth)
 				_, err = legacy.Inspect(imageContext, pin)
 				var failure *localexec.Error
 				if !errors.As(err, &failure) || failure.Kind != localexec.Timeout {
@@ -408,7 +408,7 @@ func TestUnavailableImagesDoNotExhaustCollection(t *testing.T) {
 	r.fakeRunner["podman --remote=false inspect --type container --format "+runtimePortFormat+" systemd-api systemd-web systemd-worker"] = strings.Join(inspectLines, "\n")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	s, err := (Collector{FS: f, Runner: r, IdentityKey: []byte("fixture")}).Collect(ctx)
+	s, err := (Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), RegistryAuth: fixtureRegistryAuth}).Collect(ctx)
 	if err != nil {
 		t.Fatalf("image probes exhausted inventory: %v", err)
 	}
@@ -464,6 +464,7 @@ func TestCollectPlanStoppedImageFallbackAndSelectedPriority(t *testing.T) {
 		Runner:         r,
 		IdentityKey:    []byte("fixture"),
 		StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil },
+		RegistryAuth:   fixtureRegistryAuth,
 	}
 	snap, err := c.CollectPlan(t.Context(), "app-02")
 	if err != nil {
@@ -511,4 +512,12 @@ func TestCollectPlanStoppedImageFallbackAndSelectedPriority(t *testing.T) {
 			t.Fatalf("CollectStatus should not probe inactive unrelated app-00: %+v", a)
 		}
 	}
+}
+
+// manifestInspect is the argv prefix of a registry read: it always names the
+// registry auth file, never Podman's defaults.
+const manifestInspect = "manifest inspect --authfile /etc/brine/registry-auth.json "
+
+func fixtureRegistryAuth(context.Context) (string, error) {
+	return "/etc/brine/registry-auth.json", nil
 }

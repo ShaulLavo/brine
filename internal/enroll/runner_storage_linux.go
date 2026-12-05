@@ -42,7 +42,11 @@ func (h *host) undoRunnerStorage(context.Context) error {
 	if !ok {
 		return nil
 	}
-	// Registry logins stored after enrollment leave with the directory.
+	// Registry logins stored after enrollment, and any staging copy an
+	// interrupted login left, leave with the directory.
+	if err := sweepStaging("/etc/brine"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := os.Remove(registryauth.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
