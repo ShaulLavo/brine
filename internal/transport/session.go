@@ -443,10 +443,26 @@ func (s *Session) waitMasterReady(ctx context.Context, socketDir string, master 
 		check:  func(ctx context.Context) error { return s.sendControl(ctx, master, "check") },
 	})
 	if err != nil {
-		return s.masterStartFailure(master, op, err)
+		return s.readinessFailure(master, op, err)
 	}
 	return nil
 }
+
+// readinessFailure reports why startup gave up. A refused control socket stays
+// the cause even if the master exits afterwards: the socket is what failed.
+func (s *Session) readinessFailure(master *masterHandle, op string, err error) error {
+	var refused *controlSocketError
+	if errors.As(err, &refused) {
+		return transportFailure(op, master.proc.Stderr(), refused.cause)
+	}
+	return s.masterStartFailure(master, op, err)
+}
+
+// controlSocketError marks a control socket that exists but fails validation.
+type controlSocketError struct{ cause error }
+
+func (e *controlSocketError) Error() string { return e.cause.Error() }
+func (e *controlSocketError) Unwrap() error { return e.cause }
 
 var errMasterExited = errors.New("ssh control master exited before ready")
 
@@ -487,7 +503,7 @@ func (p masterProbe) poll(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, &controlSocketError{cause: err}
 	}
 	if p.check(ctx) == nil {
 		return true, nil
