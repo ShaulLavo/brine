@@ -41,6 +41,7 @@ func newVM(t *testing.T, root, name string) *vm {
 		t.Fatal(err)
 	}
 	keygen(t, filepath.Join(dir, "host"), "brine-smoke-"+name)
+	// #nosec G304 -- Reads the host key this test just generated.
 	public, err := os.ReadFile(filepath.Join(dir, "host.pub"))
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +66,7 @@ func (v *vm) boot(t, owner *testing.T, g guestConfig) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// #nosec G204 -- Starts QEMU with typed arguments built from harness-owned paths and ports.
 	v.cmd = exec.Command("qemu-system-x86_64", "-name", "brine-smoke-"+v.name,
 		"-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "2", "-m", "2048",
 		"-display", "none", "-serial", "file:"+filepath.Join(v.dir, "serial.log"),
@@ -168,6 +170,7 @@ func (v *vm) root(t *testing.T, timeout time.Duration, command string) ([]byte, 
 func (v *vm) rootInput(timeout time.Duration, command string, stdin []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// #nosec G204 -- Runs the harness-written command on its own disposable guest; the guest shell is the intended interpreter.
 	cmd := exec.CommandContext(ctx, "ssh", "-F", v.sshConfig, "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", "root@"+v.name, command)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
@@ -222,6 +225,7 @@ func run(t *testing.T, timeout time.Duration, name string, args ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// #nosec G204 -- Runs fixed tools (qemu-img, ssh-keygen) with typed arguments.
 	if out, err := exec.CommandContext(ctx, name, args...).CombinedOutput(); err != nil {
 		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
 	}
@@ -233,7 +237,7 @@ func freePort(t *testing.T) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
@@ -244,6 +248,7 @@ func indent(text string, n int) string {
 }
 
 func tail(path string, lines int) string {
+	// #nosec G304 -- Reads a log this harness writes in its work directory.
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err.Error()

@@ -45,6 +45,7 @@ func newClient(t *testing.T, binary, sshConfig string, guest *vm) client {
 	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// #nosec G304 -- Copies the harness-written SSH config from its own work directory.
 	config, err := os.ReadFile(sshConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +67,7 @@ func (c client) command(ctx context.Context, args ...string) *exec.Cmd {
 	// refuses them, so an empty system config also keeps the client hermetic.
 	script := `mount --bind "$1" "$2" && { [ ! -e /etc/ssh/ssh_config ] || mount --bind "$3" /etc/ssh/ssh_config; } && uid=$4 gid=$5 && shift 5 && exec unshare --user --map-user="$uid" --map-group="$gid" -- "$@"`
 	argv := append([]string{"--user", "--map-root-user", "--mount", "--", "/bin/sh", "-c", script, "sh", c.home, me.HomeDir, c.systemSSHConfig, me.Uid, me.Gid, c.binary}, args...)
+	// #nosec G204 -- Runs the Brine binary under test with typed arguments; no shell parses them.
 	cmd := exec.CommandContext(ctx, "unshare", argv...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + me.HomeDir, "TERM=dumb"}
 	return cmd
@@ -114,7 +116,7 @@ func (c client) diagnose(t *testing.T, stderr string) string {
 func (c client) enroll(t *testing.T, extra ...string) string {
 	t.Helper()
 	master, slave := openPTY(t)
-	defer master.Close()
+	defer func() { _ = master.Close() }()
 	args := append([]string{"enroll", c.admin, "--target-name", c.target}, extra...)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -124,7 +126,7 @@ func (c client) enroll(t *testing.T, extra ...string) string {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	slave.Close()
+	_ = slave.Close()
 	// The reader goroutine owns the transcript until done closes.
 	var transcript bytes.Buffer
 	done := make(chan struct{})

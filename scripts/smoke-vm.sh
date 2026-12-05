@@ -40,7 +40,8 @@ run=$(basename "$work" | tr -cd 'a-zA-Z0-9' | tr 'A-Z' 'a-z')
 cleanup() {
   status=$?
   set +e
-  docker ps -aq --filter "label=brine-smoke-run=$run" | xargs -r docker rm -fv > /dev/null
+  # Hang caps, so a stuck Docker CLI cannot block scratch removal.
+  timeout 60 docker ps -aq --filter "label=brine-smoke-run=$run" | xargs -r timeout 120 docker rm -fv > /dev/null
   rm -rf -- "$work"
   exit "$status"
 }

@@ -57,6 +57,7 @@ func (r registry) repository() string {
 func startRegistry(t *testing.T, dir, run string, ca authority) registry {
 	t.Helper()
 	certs := filepath.Join(dir, "registry-certs")
+	// #nosec G301 -- The registry container reads its bind-mounted certificates as another user.
 	if err := os.Mkdir(certs, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,13 @@ func startRegistry(t *testing.T, dir, run string, ca authority) registry {
 		"-p", "127.0.0.1::5000", "-v", certs+":/certs:ro",
 		"-e", "REGISTRY_HTTP_TLS_CERTIFICATE=/certs/registry.crt", "-e", "REGISTRY_HTTP_TLS_KEY=/certs/registry.key",
 		"-e", "REGISTRY_HTTP_DEBUG_ADDR=", registryImage)
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-fv", container).Run() })
+	t.Cleanup(func() {
+		// A hang cap, so a stuck Docker CLI cannot block the rest of teardown.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		// #nosec G204 G702 -- Removes the container this test started, by its generated name.
+		_ = exec.CommandContext(ctx, "docker", "rm", "-fv", container).Run()
+	})
 	address := strings.TrimSpace(docker(t, "port", container, "5000/tcp"))
 	_, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -121,7 +128,7 @@ func (r registry) ping(ctx context.Context, client *http.Client) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	return response.StatusCode, nil
 }
@@ -151,6 +158,7 @@ func (r registry) pushFixture(t *testing.T, binary, tag string) string {
 }
 
 func fixtureImage(binary string) (v1.Image, error) {
+	// #nosec G304 -- Reads the fixture binary this test just built.
 	program, err := os.ReadFile(binary)
 	if err != nil {
 		return nil, err
@@ -192,6 +200,7 @@ func docker(t *testing.T, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
+	// #nosec G204 G702 -- Runs the docker CLI with typed arguments from this harness.
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -203,6 +212,7 @@ func docker(t *testing.T, args ...string) string {
 func buildFixture(t *testing.T, dir, version string) string {
 	t.Helper()
 	out := filepath.Join(dir, "fixture-"+version)
+	// #nosec G204 -- Builds the in-tree fixture with typed arguments.
 	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", fmt.Sprintf("-s -w -X main.version=%s", version), "-o", out, "./testdata/fixture")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
 	if output, err := cmd.CombinedOutput(); err != nil {

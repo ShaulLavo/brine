@@ -240,6 +240,11 @@ jobs:
       - name: Lint isolated protocol experiment
         working-directory: tools/webtransport-experiment
         run: golangci-lint run --config ../../.golangci.yml --new-from-merge-base= --new-from-rev= ./...
+      - name: Vet and lint the smoke harness module
+        working-directory: integration/smoke
+        run: |
+          go vet -tags smoke ./...
+          golangci-lint run --config ../../.golangci.yml --build-tags smoke --new-from-merge-base= --new-from-rev= ./...
 
   structure:
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}

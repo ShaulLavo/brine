@@ -96,6 +96,7 @@ func (a authority) write(t *testing.T, dir, base string) {
 
 func writeFile(t *testing.T, path string, data []byte, mode os.FileMode) {
 	t.Helper()
+	// #nosec G703 -- Writes harness-generated files under the test work directory.
 	if err := os.WriteFile(path, data, mode); err != nil {
 		t.Fatal(err)
 	}

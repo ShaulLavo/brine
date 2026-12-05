@@ -47,6 +47,7 @@ func TestSmoke(t *testing.T) {
 	adminKey := filepath.Join(root, "admin")
 	keygen(t, adminKey, "brine-smoke-admin")
 	keygen(t, filepath.Join(root, "deploy"), "brine-smoke-deploy")
+	// #nosec G304 -- Reads the public key this test just generated.
 	adminPublic, err := os.ReadFile(adminKey + ".pub")
 	if err != nil {
 		t.Fatal(err)
