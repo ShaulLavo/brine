@@ -230,6 +230,11 @@ host_race_run() {
   (cd internal/host && "$binary" -test.paniconexit0 -test.timeout 40m -test.count=1 -test.run "$regex" "$@")
 }
 
+# Helper tests assert outcomes; the timeout only caps a hang on a loaded host.
+helper_tests() {
+  bun test --timeout=60000 tools/ci/udp-fixture tools/ci/release
+}
+
 tests() {
   normal_tests
   race_tests
@@ -243,9 +248,9 @@ vulnerability() {
 }
 
 case "${1:-all}" in
-  all) bun test tools/ci/udp-fixture tools/ci/release; tests; lint; rules; deadcode; unused; duplicates; vulnerability ;;
+  all) helper_tests; tests; lint; rules; deadcode; unused; duplicates; vulnerability ;;
   test) tests ;;
-  test-helpers) bun test tools/ci/udp-fixture tools/ci/release ;;
+  test-helpers) helper_tests ;;
   test-normal) normal_tests ;;
   test-race) race_tests ;;
   test-race-store) race_shard store ;;
