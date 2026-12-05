@@ -87,6 +87,16 @@ jobs:
           path: ${{ runner.temp }}/brine-cli
       # Slice D adds the release baseline here for the upgrade leg.
       - run: ./scripts/smoke-vm.sh "$RUNNER_TEMP/brine-cli/brine-amd64"
+        env:
+          BRINE_SMOKE_ARTIFACTS: ${{ runner.temp }}/smoke-evidence
+      # Guest journals, the operator policy and service logs. No credential values.
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: smoke-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/smoke-evidence
+          if-no-files-found: ignore
+          retention-days: 7
 
   helpers:
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}

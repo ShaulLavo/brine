@@ -6,8 +6,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"io"
 	"net"
@@ -15,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -62,34 +59,11 @@ func startRegistry(t *testing.T, dir, run string, ca authority) registry {
 		t.Fatal(err)
 	}
 	ca.issue(t, registryName).write(t, certs, "registry")
-	container := "brine-smoke-registry-" + run
-	docker(t, "run", "-d", "--name", container, "--label", "brine-smoke-run="+run,
-		"-p", "127.0.0.1::5000", "-v", certs+":/certs:ro",
+	address := runContainer(t, run, "registry", "5000", "-v", certs+":/certs:ro",
 		"-e", "REGISTRY_HTTP_TLS_CERTIFICATE=/certs/registry.crt", "-e", "REGISTRY_HTTP_TLS_KEY=/certs/registry.key",
 		"-e", "REGISTRY_HTTP_DEBUG_ADDR=", registryImage)
-	t.Cleanup(func() {
-		// A hang cap, so a stuck Docker CLI cannot block the rest of teardown.
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		// #nosec G204 G702 -- Removes the container this test started, by its generated name.
-		_ = exec.CommandContext(ctx, "docker", "rm", "-fv", container).Run()
-	})
-	address := strings.TrimSpace(docker(t, "port", container, "5000/tcp"))
-	_, port, err := net.SplitHostPort(address)
-	if err != nil {
-		t.Fatalf("registry port %q: %v", address, err)
-	}
-	roots := x509.NewCertPool()
-	roots.AddCert(ca.cert)
-	// Requests name the registry as the guests do and dial the published port.
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	transport := &http.Transport{
-		Proxy:           nil,
-		TLSClientConfig: &tls.Config{RootCAs: roots},
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, network, address)
-		},
-	}
+	_, port, _ := net.SplitHostPort(address)
+	transport := loopbackTransport(address, ca)
 	r := registry{address: address, port: port, transport: transport}
 	r.waitReady(t)
 	return r
@@ -195,25 +169,11 @@ func fixtureImage(binary string) (v1.Image, error) {
 	return mutate.ConfigFile(image, config)
 }
 
-func docker(t *testing.T, args ...string) string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	var stdout, stderr bytes.Buffer
-	// #nosec G204 G702 -- Runs the docker CLI with typed arguments from this harness.
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("docker %s: %v\n%s%s", strings.Join(args, " "), err, stdout.Bytes(), stderr.Bytes())
-	}
-	return stdout.String()
-}
-
 func buildFixture(t *testing.T, dir, version string) string {
 	t.Helper()
 	out := filepath.Join(dir, "fixture-"+version)
 	// #nosec G204 -- Builds the in-tree fixture with typed arguments.
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", fmt.Sprintf("-s -w -X main.version=%s", version), "-o", out, "./testdata/fixture")
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", fmt.Sprintf("-s -w -X main.version=%s", version), "-o", out, "./fixture")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build fixture: %v\n%s", err, output)

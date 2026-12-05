@@ -6,8 +6,6 @@
 package smoke
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,7 +15,14 @@ import (
 	"time"
 )
 
-const domain = "fixture.smoke.localhost"
+const (
+	domain      = "fixture.smoke.localhost"
+	notesDomain = "notes.smoke.localhost"
+	// dataRoot is the operator's persistent root for app databases.
+	dataRoot = "/srv/brine-data"
+	// notesWrites is how many rows the notes legs write and restore.
+	notesWrites = 3
+)
 
 type leg struct {
 	name string
@@ -34,14 +39,18 @@ func runLegs(t *testing.T, legs []leg) {
 	}
 }
 
+// chain runs dependent legs as one group. A failed group does not stop its
+// independent siblings, so one run can report several separate failures.
+func chain(t *testing.T, name string, legs []leg) bool {
+	return t.Run(name, func(t *testing.T) { runLegs(t, legs) })
+}
+
 func TestSmoke(t *testing.T) {
 	binary := requireEnv(t, "BRINE_SMOKE_BINARY")
 	image := requireEnv(t, "BRINE_SMOKE_IMAGE")
 	runID := os.Getenv("BRINE_SMOKE_RUN")
 	if runID == "" {
-		b := make([]byte, 4)
-		_, _ = rand.Read(b)
-		runID = hex.EncodeToString(b)
+		runID = randomHex(t, 4)
 	}
 	root := t.TempDir()
 	adminKey := filepath.Join(root, "admin")
@@ -56,7 +65,9 @@ func TestSmoke(t *testing.T) {
 	registryCA := newAuthority(t, "brine smoke registry CA", registryName, 0)
 	// Caddy signs its own intermediate under this root for the .localhost sites.
 	caddyCA := newAuthority(t, "brine smoke Caddy local CA", "localhost", 1)
+	storeCA := newAuthority(t, "brine smoke object store CA", objectStoreName, 0)
 	reg := startRegistry(t, root, runID, registryCA)
+	store := startObjectStore(t, root, runID, storeCA)
 	v1 := reg.pushFixture(t, buildFixture(t, root, "v1"), "v1")
 	v2 := reg.pushFixture(t, buildFixture(t, root, "v2"), "v2")
 
@@ -64,10 +75,11 @@ func TestSmoke(t *testing.T) {
 	e := env{
 		binary:    binary,
 		sshConfig: writeSSHConfig(t, root, adminKey, deployVM, undoVM),
-		guest:     guestConfig{image: image, adminKey: strings.TrimSpace(string(adminPublic)), trusted: []authority{registryCA, caddyCA}},
+		guest:     guestConfig{image: image, adminKey: strings.TrimSpace(string(adminPublic)), trusted: []authority{registryCA, caddyCA, storeCA}},
 		deployKey: filepath.Join(root, "deploy.pub"),
 		caddyCA:   caddyCA,
 		registry:  reg,
+		store:     store,
 		v1:        v1,
 		v2:        v2,
 	}
@@ -83,17 +95,20 @@ type env struct {
 	guest                        guestConfig
 	caddyCA                      authority
 	registry                     registry
+	store                        objectStore
 	v1, v2                       string
 }
 
-// deployLegs enrolls one VM, then deploys, changes and rolls back the fixture.
+// deployLegs enrolls one VM and gives it the operator's data policy. The
+// persistent notes app then deploys, writes and passes a restore test, and
+// keeps running while the stateless fixture deploys, changes and rolls back.
 // Slice D enrolls with the release baseline here and adds the upgrade leg to
 // the PR binary right after the first deploy.
 func deployLegs(t *testing.T, e env, guest *vm) {
 	t.Parallel()
 	c := newClient(t, e.binary, e.sshConfig, guest)
 	specs := filepath.Join(guest.dir, "specs")
-	if err := os.Mkdir(specs, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(specs, "db"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	owner := t
@@ -102,10 +117,25 @@ func deployLegs(t *testing.T, e env, guest *vm) {
 		{"enroll", func(t *testing.T) { enroll(t, c, e.deployKey) }},
 		{"trust-caddy-ca", func(t *testing.T) { seedCaddyCA(t, guest, e.caddyCA) }},
 		{"permissions", func(t *testing.T) { allow(t, c, e.registry) }},
+		{"data-policy", func(t *testing.T) { installDataPolicy(t, guest, e.store) }},
+	})
+	notes := chain(t, "notes", []leg{
+		{"deploy", func(t *testing.T) { deployNotes(t, c, e, specs) }},
+		{"write", func(t *testing.T) { writeNotes(t, guest) }},
+		{"restore-test", func(t *testing.T) { restoreNotes(t, c) }},
+	})
+	chain(t, "fixture", []leg{
 		deployLeg(c, specs, "deploy-v1", e.v1, fixtureReply{"v1", "first"}),
 		deployLeg(c, specs, "deploy-v2-image", e.v2, fixtureReply{"v2", "first"}),
 		deployLeg(c, specs, "deploy-v2-config", e.v2, fixtureReply{"v2", "second"}),
 		{"rollback", func(t *testing.T) { rollback(t, c, fixtureReply{"v2", "first"}) }},
+	})
+	if !notes {
+		return
+	}
+	chain(t, "notes-after", []leg{
+		{"survived", func(t *testing.T) { notesSurvived(t, guest) }},
+		{"restore-detects-lost-backup", func(t *testing.T) { restoreDetectsLoss(t, c, e.store) }},
 	})
 }
 
@@ -122,7 +152,7 @@ func undoLegs(t *testing.T, e env, guest *vm) {
 }
 
 func allow(t *testing.T, c client, reg registry) {
-	plan := c.json(t, 5*time.Minute, "permissions", "plan", "--admin", c.admin, "--allow-domain", domain, "--allow-registry", reg.repository())
+	plan := c.json(t, 5*time.Minute, "permissions", "plan", "--admin", c.admin, "--allow-domain", domain, "--allow-domain", notesDomain, "--allow-registry", reg.repository())
 	applied := c.json(t, 5*time.Minute, "permissions", "apply", "--admin", c.admin, "--plan-id", field(t, plan, "plan", "id"), "--idempotency-key", idempotencyKey(t))
 	if state := field(t, applied, "operation", "state"); state != "succeeded" {
 		t.Fatalf("permissions operation %s", state)
@@ -177,8 +207,8 @@ func seedCaddyCA(t *testing.T, guest *vm, ca authority) {
 d=%s
 test ! -e "$d/root.crt" || { echo "Caddy already created its local CA" >&2; exit 1; }
 install -d -m 0700 "$d"`, dir))
-	guest.mustRootSecret(t, "install the Caddy CA certificate", "umask 022 && cat > "+dir+"/root.crt", ca.certPEM)
-	guest.mustRootSecret(t, "install the Caddy CA key", "umask 077 && cat > "+dir+"/root.key", ca.keyPEM)
+	guest.mustRootInput(t, "install the Caddy CA certificate", "umask 022 && cat > "+dir+"/root.crt", ca.certPEM)
+	guest.mustRootInput(t, "install the Caddy CA key", "umask 077 && cat > "+dir+"/root.key", ca.keyPEM)
 	guest.mustRoot(t, "chown -R caddy:caddy /var/lib/caddy/.local")
 }
 

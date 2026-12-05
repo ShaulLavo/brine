@@ -5,8 +5,6 @@ package smoke
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -76,6 +74,16 @@ func (c client) command(ctx context.Context, args ...string) *exec.Cmd {
 // json runs a machine-mode command against the target and returns its data.
 func (c client) json(t *testing.T, timeout time.Duration, args ...string) map[string]any {
 	t.Helper()
+	data, failure := c.try(timeout, args...)
+	if failure != "" {
+		t.Fatalf("%s\n%s", failure, c.diagnose(t, failure))
+	}
+	return data
+}
+
+// try runs a machine-mode command and returns its data, or a report of why
+// it did not succeed.
+func (c client) try(timeout time.Duration, args ...string) (map[string]any, string) {
 	args = append(args, "--target", c.target, "--json", "--no-input")
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -88,27 +96,32 @@ func (c client) json(t *testing.T, timeout time.Duration, args ...string) map[st
 		Data map[string]any `json:"data"`
 	}
 	if err != nil || json.Unmarshal(stdout.Bytes(), &envelope) != nil || !envelope.OK {
-		t.Fatalf("brine %s: %v\nstdout: %s\nstderr: %s\n%s", strings.Join(args, " "), err, stdout.Bytes(), stderr.Bytes(), c.diagnose(t, stderr.String()))
+		return nil, fmt.Sprintf("brine %s: %v\nstdout: %s\nstderr: %s", strings.Join(args, " "), err, stdout.Bytes(), stderr.Bytes())
 	}
-	return envelope.Data
+	return envelope.Data, ""
 }
 
-var unfinished = regexp.MustCompile(`--operation ([0-9a-f]+)`)
+var unfinished = regexp.MustCompile(`(?:--operation |operation_id=)([0-9a-f]+)`)
 
 // diagnose gathers what a failed command points at: the unfinished
 // operation's events and the guest's recent journal.
 func (c client) diagnose(t *testing.T, stderr string) string {
 	t.Helper()
-	var report strings.Builder
-	if match := unfinished.FindStringSubmatch(stderr); match != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		out, _ := c.command(ctx, "status", "--operation", match[1], "--target", c.target, "--json", "--no-input").CombinedOutput()
-		fmt.Fprintf(&report, "operation %s:\n%s\n", match[1], out)
-	}
 	journal, _ := c.guest.root(t, time.Minute, "journalctl --no-pager -n 150 -o short-iso")
-	fmt.Fprintf(&report, "%s journal:\n%s", c.guest.name, journal)
-	return report.String()
+	return fmt.Sprintf("%s%s journal:\n%s", c.operationReport(stderr), c.guest.name, journal)
+}
+
+// operationReport shows the status, including the failure code, of the
+// operation a failed command names.
+func (c client) operationReport(text string) string {
+	match := unfinished.FindStringSubmatch(text)
+	if match == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	out, _ := c.command(ctx, "status", "--operation", match[1], "--target", c.target, "--json", "--no-input").CombinedOutput()
+	return fmt.Sprintf("operation %s:\n%s\n", match[1], out)
 }
 
 // enroll drives `brine enroll` through a terminal, the only way it accepts a
@@ -217,9 +230,5 @@ func field(t *testing.T, data map[string]any, path ...string) string {
 
 func idempotencyKey(t *testing.T) string {
 	t.Helper()
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(b)
+	return randomHex(t, 16)
 }
