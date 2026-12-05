@@ -370,24 +370,37 @@ func startDisposableSSHD(t *testing.T, restricted bool, authorizedPubKeys []stri
 		_ = logFile.Close()
 	})
 	// Wait for sshd to log "Server listening on" without creating a preauth TCP
-	// probe. An sshd that exits first fails now; one that hangs is capped by
-	// the test binary's -timeout, not by a fixed limit a loaded host can miss.
+	// probe. An sshd that exits first fails now; one that neither listens nor
+	// exits fails at fixtureCap through t.Fatal, so cleanup still kills it.
+	waitSSHDListening(t, logPath, exited)
+	return srv
+}
+
+func waitSSHDListening(t *testing.T, logPath string, exited <-chan struct{}) {
+	t.Helper()
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
-	for {
-		// #nosec G304 -- Read test sshd log inside temporary test directory.
-		raw, _ := os.ReadFile(logPath)
-		if strings.Contains(string(raw), "Server listening on") {
-			return srv
-		}
+	limit := time.NewTimer(fixtureCap)
+	defer limit.Stop()
+	for !sshdListening(logPath) {
 		select {
 		case <-exited:
-			// #nosec G304 -- Read test sshd log inside temporary test directory.
-			raw, _ = os.ReadFile(logPath)
-			t.Fatalf("sshd exited before listening:\n%s", raw)
+			t.Fatalf("sshd exited before listening:\n%s", readSSHDLog(logPath))
+		case <-limit.C:
+			t.Fatalf("sshd did not listen within %v:\n%s", fixtureCap, readSSHDLog(logPath))
 		case <-ticker.C:
 		}
 	}
+}
+
+func sshdListening(logPath string) bool {
+	return strings.Contains(readSSHDLog(logPath), "Server listening on")
+}
+
+func readSSHDLog(logPath string) string {
+	// #nosec G304 -- Read test sshd log inside temporary test directory.
+	raw, _ := os.ReadFile(logPath)
+	return string(raw)
 }
 
 func (s *disposableSSHD) counts(t *testing.T) (handshakes, channels, subprocesses int) {
