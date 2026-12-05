@@ -267,11 +267,14 @@ func fixtureFor(t testing.TB, host *testHost, paths Paths, staged string) *fixtu
 }
 
 // reload rebuilds the fixture over an existing root for a rerun.
-func reload(t testing.TB, root string) *fixture {
+func reload(t testing.TB, root string) *fixture { t.Helper(); return reloadAs(t, root, stagedPath) }
+
+// reloadAs rebuilds the fixture for the attempt that runs upload's file.
+func reloadAs(t testing.TB, root string, upload func(Paths) string) *fixture {
 	t.Helper()
 	host := &testHost{root: root}
 	paths := Paths{Binary: host.path("bin/brine"), Dir: host.path("var"), StateDir: host.path("state")}
-	return fixtureFor(t, host, paths, stagedPath(paths))
+	return fixtureFor(t, host, paths, upload(paths))
 }
 
 func liveRows(t *testing.T, dir string) string {
@@ -333,6 +336,9 @@ func assertPair(t *testing.T, f *fixture, upgraded bool) {
 		if _, err := os.Lstat(leftover); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("upgrade left", leftover, err)
 		}
+	}
+	if uploads, err := os.ReadDir(f.engine.Paths.StageDir()); err != nil || len(uploads) != 0 {
+		t.Fatal("upgrade left uploads", uploads, err)
 	}
 	if err := store.CheckInitialized(t.Context(), f.engine.Paths.StateDir); err != nil {
 		t.Fatal(err)
@@ -490,7 +496,7 @@ func TestUpgradeHelperProcess(t *testing.T) {
 	if root == "" {
 		t.Skip("helper process")
 	}
-	f := reload(t, root)
+	f := reloadAs(t, root, killedPath)
 	point := os.Getenv(helperPoint)
 	f.engine.Crash = killSelfAt(point)
 	outcome, err := f.engine.Run(context.Background(), f.req)
@@ -507,8 +513,28 @@ func killSelfAt(point string) func(string) {
 	}
 }
 
+// killedPath is the upload of the attempt a crash test kills. The rerun
+// uploads its own afterwards, as a real retry does, so it must collect this
+// one.
+func killedPath(paths Paths) string { return filepath.Join(paths.StageDir(), "brine.attempt0") }
+
+// killAt runs the fixture's upload as the attempt killed at point, then
+// uploads the same binary again for the rerun.
 func killAt(t *testing.T, root, point string) {
 	t.Helper()
+	paths := reload(t, root).engine.Paths
+	raw, err := os.ReadFile(stagedPath(paths))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(stagedPath(paths), killedPath(paths)); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.WriteFile(stagedPath(paths), raw, 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
+			t.Fatal(err)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(t.Context(), helperTimeout)
 	defer cancel()
 	// #nosec G204 G702 -- Re-executes this test binary with a fixed helper selection.
@@ -604,25 +630,97 @@ func TestUpgradeRecordWriteFailureLeavesStateForTheRerun(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.state), func(t *testing.T) {
-			f := setup(t, t.TempDir(), newBinary)
-			f.engine.Fault = func(point string) error {
-				if point == "journal_renamed:"+string(tt.state) {
-					return errors.New("directory sync failed")
-				}
-				return nil
-			}
-			_, err := f.engine.Run(t.Context(), f.req)
-			code, details := upgradeCode(t, err)
-			if code != result.RecoveryRequired || details == nil || details.Step != tt.step {
-				t.Fatal("record write failure", err)
-			}
-			assertFencedWithBackups(t, f, tt.state)
+			f := failRecordSync(t, tt.state, tt.step)
 			rerun := reloadStaged(t, f, newBinary)
-			_, err = rerun.engine.Run(t.Context(), rerun.req)
+			_, err := rerun.engine.Run(t.Context(), rerun.req)
 			assertRerun(t, err, tt.code)
 			assertPair(t, rerun, tt.upgraded)
 		})
 	}
+}
+
+// failRecordSync runs an upgrade whose directory sync fails right after the
+// record moves to state, and checks it stopped at step with admission closed
+// and both backups kept.
+func failRecordSync(t *testing.T, state State, step string) *fixture {
+	t.Helper()
+	f := setup(t, t.TempDir(), newBinary)
+	f.engine.Fault = faultAt("journal_renamed:" + string(state))
+	_, err := f.engine.Run(t.Context(), f.req)
+	code, details := upgradeCode(t, err)
+	if code != result.RecoveryRequired || details == nil || details.Step != step {
+		t.Fatal("record write failure", err)
+	}
+	assertFencedWithBackups(t, f, state)
+	return f
+}
+
+func faultAt(point string) func(string) error {
+	return func(at string) error {
+		if at == point {
+			return errors.New("directory sync failed")
+		}
+		return nil
+	}
+}
+
+// A retry first makes the record it found durable, so a second crash at any
+// later step still finds that record and not an older one. The retry is
+// killed after each step and the next run ends coherent.
+func TestUpgradeRetryMakesTheRecordDurableBeforeActingOnIt(t *testing.T) {
+	tests := []struct {
+		state    State
+		step     string
+		point    string
+		upgraded bool
+		code     result.Code
+	}{
+		{Committed, StepVerify, "settled", true, ""},
+		{Committed, StepVerify, "reopened", true, ""},
+		{Publishing, StepBackup, "settled", false, result.UpgradeRolledBack},
+		{Publishing, StepBackup, "binary_restored", false, result.UpgradeRolledBack},
+		{Publishing, StepBackup, "rolled_back", false, result.UpgradeRolledBack},
+		{Publishing, StepBackup, "rollback_reopened", false, result.UpgradeRolledBack},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.state)+"/"+tt.point, func(t *testing.T) {
+			f := failRecordSync(t, tt.state, tt.step)
+			reloadStaged(t, f, newBinary)
+			killAt(t, f.host.root, tt.point)
+			rerun := reload(t, f.host.root)
+			_, err := rerun.engine.Run(t.Context(), rerun.req)
+			assertRerun(t, err, tt.code)
+			assertPair(t, rerun, tt.upgraded)
+		})
+	}
+}
+
+// The retry rewrites the record before it reopens admission: when that sync
+// fails too, admission stays closed and the backups stay.
+func TestUpgradeRetryKeepsAdmissionClosedUntilTheRecordIsDurable(t *testing.T) {
+	f := failRecordSync(t, Committed, StepVerify)
+	rerun := reloadStaged(t, f, newBinary)
+	rerun.engine.Fault = faultAt("journal_renamed:" + string(Committed))
+	_, err := rerun.engine.Run(t.Context(), rerun.req)
+	if code, details := upgradeCode(t, err); code != result.RecoveryRequired || details == nil || details.Step != StepFence {
+		t.Fatal("retry acted on a record it could not make durable", err)
+	}
+	assertFencedWithBackups(t, rerun, Committed)
+}
+
+// A committed record found with admission still closed is verified again
+// before anything is admitted to the published pair.
+func TestUpgradeRetryVerifiesACommittedPairBeforeReopening(t *testing.T) {
+	f := failRecordSync(t, Committed, StepVerify)
+	if err := os.WriteFile(f.engine.Paths.Binary, []byte(brokenBinary), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
+		t.Fatal(err)
+	}
+	rerun := reloadStaged(t, f, newBinary)
+	_, err := rerun.engine.Run(t.Context(), rerun.req)
+	if code, details := upgradeCode(t, err); code != result.UpgradeUnverified || details == nil || details.Step != StepVerify {
+		t.Fatal("retry reopened an unverified pair", err)
+	}
+	assertFencedWithBackups(t, rerun, Committed)
 }
 
 // assertFencedWithBackups checks that a failed record write left admission
@@ -649,13 +747,13 @@ func assertFencedWithBackups(t *testing.T, f *fixture, state State) {
 func TestConcurrentAttemptKeepsTheRunningUpload(t *testing.T) {
 	f := setup(t, t.TempDir(), newBinary)
 	second := filepath.Join(f.engine.Paths.StageDir(), "brine.attempt2")
-	if err := os.WriteFile(second, []byte(newBinary), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
-		t.Fatal(err)
-	}
 	var secondErr error
 	f.engine.Crash = func(point string) {
 		if point != "fenced" {
 			return
+		}
+		if err := os.WriteFile(second, []byte(newBinary), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
+			t.Fatal(err)
 		}
 		retry := fixtureFor(t, &testHost{root: f.host.root}, f.engine.Paths, second)
 		_, secondErr = retry.engine.Run(t.Context(), retry.req)

@@ -204,6 +204,28 @@ func TestUpgradeRefusalNamesRunnableRecoveryCommands(t *testing.T) {
 	}
 }
 
+// Without --json the error line points at error.details, so the terminal
+// shows the same step, operations and recovery commands under it.
+func TestUpgradeRefusalPrintsRecoveryCommandsWithoutJSON(t *testing.T) {
+	deps := upgradeDeps(&bytes.Buffer{}, &recordingUpgrade{refuse: true}, &pingHost{})
+	var stderr bytes.Buffer
+	deps.Stderr = &stderr
+	err := Execute(deps, []string{"upgrade", "--target", "box", "--admin", "root@box", "--host-binary", "/tmp/brine"})
+	if err == nil {
+		t.Fatal("refusal succeeded")
+	}
+	for _, want := range []string{
+		"  step: fence\n",
+		"  unsettled operations: 01abc\n",
+		"  run: brine upgrade --admin root@box --reconcile --target box\n",
+		"  run: brine upgrade --admin root@box --host-binary /tmp/brine --target box\n",
+	} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("missing %q in:\n%s", want, stderr.String())
+		}
+	}
+}
+
 // shellWords splits a command printed by shellCommand.
 func shellWords(t *testing.T, command string) []string {
 	t.Helper()
