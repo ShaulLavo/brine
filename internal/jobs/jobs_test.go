@@ -401,3 +401,7 @@ func TestConflictAfterEffectsRequiresRecovery(t *testing.T) {
 		t.Fatalf("conflict after effects became safe refusal: state=%s error=%v", s.operation.State, err)
 	}
 }
+
+func (s *fakeStore) NewestResolution(context.Context, string) (*ops.Resolution, error) {
+	return nil, nil
+}

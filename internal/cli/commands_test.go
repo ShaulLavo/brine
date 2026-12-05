@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -44,8 +45,8 @@ func TestVersionOutput(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"human", []string{"version"}, "brine 0.1.0-dev\n"},
-		{"json", []string{"version", "--json", "--no-input"}, "{\"schema_version\":1,\"command\":\"brine version\",\"ok\":true,\"data\":{\"version\":\"0.1.0-dev\"},\"error\":null}\n"},
+		{"human", []string{"version"}, unstampedVersionHuman},
+		{"json", []string{"version", "--json", "--no-input"}, unstampedVersionJSON},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -68,8 +69,41 @@ func TestVersionSource(t *testing.T) {
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	assertStreams(t, &stdout, &stderr, "brine test-version\n")
+	assertStreams(t, &stdout, &stderr, "brine test-version\nsource unknown (no VCS revision recorded)\n")
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	for _, tt := range []struct {
+		name     string
+		settings []debug.BuildSetting
+		human    string
+		json     string
+	}{
+		{"clean", []debug.BuildSetting{{Key: "vcs.revision", Value: revision}, {Key: "vcs.modified", Value: "false"}}, "brine test-version\nsource test-version+" + revision + "\n", `{"version":"test-version","source":"test-version+` + revision + `","revision":"` + revision + `","modified":false}`},
+		{"modified", []debug.BuildSetting{{Key: "vcs.revision", Value: revision}, {Key: "vcs.modified", Value: "true"}}, "brine test-version\nsource unknown (built from a modified tree)\n", `{"version":"test-version","source":null,"revision":"` + revision + `","modified":true}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, args := range [][]string{{"version"}, {"version", "--json"}} {
+				var stdout, stderr bytes.Buffer
+				deps := testDependencies(t, &stdout, &stderr)
+				deps.Version = "test-version"
+				deps.BuildSettings = tt.settings
+				root := NewRootCommand(deps)
+				root.SetArgs(args)
+				if err := root.Execute(); err != nil {
+					t.Fatal(err)
+				}
+				want := tt.human
+				if len(args) == 2 {
+					want = `{"schema_version":1,"command":"brine version","ok":true,"data":` + tt.json + `,"error":null}` + "\n"
+				}
+				assertStreams(t, &stdout, &stderr, want)
+			}
+		})
+	}
 }
+
+const unstampedVersionHuman = "brine 0.1.0-dev\nsource unknown (no VCS revision recorded)\n"
+
+const unstampedVersionJSON = `{"schema_version":1,"command":"brine version","ok":true,"data":{"version":"0.1.0-dev","source":null,"revision":null,"modified":false},"error":null}` + "\n"
 
 func TestTUIFlagRefusal(t *testing.T) {
 	for _, args := range [][]string{
@@ -179,8 +213,8 @@ func TestCommandTreesAreIndependent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	assertStreams(t, &firstOut, &stderr, "{\"schema_version\":1,\"command\":\"brine version\",\"ok\":true,\"data\":{\"version\":\"0.1.0-dev\"},\"error\":null}\n")
-	assertStreams(t, &secondOut, &stderr, "brine 0.1.0-dev\n")
+	assertStreams(t, &firstOut, &stderr, unstampedVersionJSON)
+	assertStreams(t, &secondOut, &stderr, unstampedVersionHuman)
 }
 
 func TestParserErrorsLeaveStreamsEmpty(t *testing.T) {
@@ -230,7 +264,7 @@ func TestRootHelpDescribesShippedStatelessCapabilities(t *testing.T) {
 	if strings.Contains(help, "Deployment operations are not implemented yet") {
 		t.Fatal("help still denies shipped deployment operations")
 	}
-	for _, text := range []string{"stateless apps", "enrolled Linux servers", "Acceptance is not completion", "idempotency key", "Persistent apps", "Restore tests", "without changing live data"} {
+	for _, text := range []string{"stateless and persistent apps", "enrolled Linux servers", "brine deploy brine.toml --target NAME --yes", "Acceptance is not completion", "idempotency key", "Persistent apps", "Restore tests", "without changing live data"} {
 		if !strings.Contains(help, text) {
 			t.Fatalf("help missing %q", text)
 		}

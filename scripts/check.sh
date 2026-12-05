@@ -91,6 +91,7 @@ lint() {
   golangci run --new-from-merge-base= --new-from-rev="$base" ./...
   local config="$PWD/.golangci.yml"
   (cd tools/webtransport-experiment && golangci run --config "$config" --new-from-merge-base= --new-from-rev= ./...)
+  (cd integration/smoke && GOOS=linux go vet -tags smoke ./... && GOOS=linux golangci run --config "$config" --build-tags smoke --new-from-merge-base= --new-from-rev= ./...)
 }
 
 fast() {
@@ -230,6 +231,11 @@ host_race_run() {
   (cd internal/host && "$binary" -test.paniconexit0 -test.timeout 40m -test.count=1 -test.run "$regex" "$@")
 }
 
+# Helper tests assert outcomes; the timeout only caps a hang on a loaded host.
+helper_tests() {
+  bun test --timeout=300000 tools/ci/udp-fixture tools/ci/release
+}
+
 tests() {
   normal_tests
   race_tests
@@ -243,9 +249,9 @@ vulnerability() {
 }
 
 case "${1:-all}" in
-  all) bun test tools/ci/udp-fixture tools/ci/release; tests; lint; rules; deadcode; unused; duplicates; vulnerability ;;
+  all) helper_tests; tests; lint; rules; deadcode; unused; duplicates; vulnerability ;;
   test) tests ;;
-  test-helpers) bun test tools/ci/udp-fixture tools/ci/release ;;
+  test-helpers) helper_tests ;;
   test-normal) normal_tests ;;
   test-race) race_tests ;;
   test-race-store) race_shard store ;;

@@ -229,6 +229,12 @@ func newOperationStatusCmd(machine *bool, modes *machineModes, deps Dependencies
 			return err
 		}
 		guidance := recoveryGuidance(flags, status.Operation, status.Events, cursor == 0 && len(status.Events) < jobs.EventPageLimit)
+		if r := status.ResolvedBy; r != nil {
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "Resolution %s: %s\n", r.ID, r.State); err != nil {
+				return err
+			}
+			guidance = familyGuidance(flags, *r, guidance)
+		}
 		if guidance != "" {
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), guidance)
 		}

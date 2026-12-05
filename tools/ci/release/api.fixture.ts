@@ -40,26 +40,36 @@ function oversized() {
 async function response(input: RequestInfo | URL): Promise<Response> {
   const url = String(input);
   appendFileSync(calls, "fetch\n");
-  if (url.includes("/compare/")) return Response.json({ status: "identical", merge_base_commit: { sha } });
-  if (url.includes("/actions/")) return ciResponse();
-  if (url.includes("/commits/")) return Response.json({ sha: mode === "wrong-tag" ? "b".repeat(40) : sha });
-  if (url.includes("/releases/tags/")) return absenceResponse();
+  if (url.includes("/releases?")) return releaseResponse(url);
+  if (url.includes("/git/ref/tags/")) return tagResponse();
   return Response.json({});
 }
 
-function ciResponse() {
+function releaseResponse(url: string) {
   if (mode.startsWith("oversized")) return oversized();
   if (mode === "malformed") return new Response("private body diagnostic", { status: 200 });
   if (mode === "stream-error") return new Response(new ReadableStream({ start(controller) { controller.error(new Error("fixture stream stopped")); } }));
-  if (mode.endsWith("-ci")) mutation();
-  if (mode === "error-dirty-ci") return Response.json({}, { status: 500 });
-  return Response.json({ workflow_runs: [{ head_sha: sha, head_branch: "main", event: "push", path: ".github/workflows/ci.yml", status: mode === "pending" ? "in_progress" : "completed", conclusion: mode === "failed" ? "failure" : "success", repository: { full_name: "ShaulLavo/brine" } }] });
+  if (mode.endsWith("-release")) mutation();
+  if (mode === "error-dirty-release") return Response.json({}, { status: 500 });
+  if (mode === "unknown") return Response.json({ message: "Forbidden" }, { status: 403 });
+  if (mode === "existing") return Response.json([{ tag_name: "v0.1.74", draft: false }]);
+  if (mode === "draft") return Response.json([{ tag_name: "v0.1.74", draft: true }]);
+  if (mode === "draft-page2") return pagedDraft(new URL(url).searchParams.get("page"));
+  return Response.json([{ tag_name: "v0.1.73", draft: false }]);
 }
 
-function absenceResponse() {
-  if (mode.endsWith("-absence")) mutation();
-  const status = mode === "existing" ? 200 : mode === "unknown" ? 403 : 404;
-  return Response.json({ message: "Not Found" }, { status });
+function pagedDraft(page: string | null) {
+  if (page === "1") return Response.json(Array.from({ length: 100 }, (_, i) => ({ tag_name: `v0.0.${i}`, draft: false })));
+  if (page === "2") return Response.json([{ tag_name: "v0.1.74", draft: true }]);
+  throw new Error(`unexpected release page ${page}`);
+}
+
+function tagResponse() {
+  if (mode.endsWith("-tag")) mutation();
+  if (mode === "tag-elsewhere") return Response.json({ object: { type: "commit", sha: "b".repeat(40) } });
+  if (mode === "tag-annotated") return Response.json({ object: { type: "tag", sha } });
+  if (mode === "tag-here") return Response.json({ object: { type: "commit", sha } });
+  return Response.json({ message: "Not Found" }, { status: 404 });
 }
 
 Object.defineProperty(globalThis, "fetch", { value: response });

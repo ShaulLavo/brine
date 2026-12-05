@@ -4,12 +4,14 @@ Find the symptom, read what it means, and follow the fix. Every code below is in
 
 ## A mutation timed out or the connection dropped
 
-**Symptom:** `transport_failure` (exit 1), a lost response from `apply`, or Ctrl-C during `apply`.
+**Symptom:** `transport_failure` (exit 1) or `interrupted` (exit 130) from `deploy` or `apply`, a lost response from `apply`, or Ctrl-C during either.
 
 Ctrl-C and a dropped SSH session stop only your observer. The operation keeps running on the server. The error message tells you to reconcile before you retry, and that is the rule.
 
-1. Rerun the same `apply` with the same `--idempotency-key`. The key finds the existing operation. A new key starts a second one.
-2. If you lost the key, do not guess. Inspect first:
+1. Run the same command again:
+   - For `brine deploy`, use the same `brine.toml`, target and `--config-dir`. It reads its saved journal and waits for the operation it already started.
+   - For `brine apply`, use the same plan ID and `--idempotency-key`. The key finds the existing operation. A new key starts a second one.
+2. If you lost an `apply` key, do not guess. Inspect first:
 
    ```sh
    brine reconcile --target NAME --dry-run
@@ -28,7 +30,9 @@ Brine stopped because it could not prove what state the server is in. It never s
 2. Run `brine reconcile --target NAME` to settle interrupted operations, or `brine resolve OPERATION_ID --target NAME` for a terminal operation that needs resolution.
 3. Plan again before you change anything else.
 
-`recovery_required` is terminal for that operation. A successful resolve creates a successor and keeps the original record.
+`recovery_required` is terminal for that operation. A successful resolve creates a successor and keeps the original record. `brine status --operation OPERATION_ID` names the deciding resolve in the family (`data.resolved_by` in JSON). Once it ends `succeeded` or `rolled_back`, running the same `brine deploy` again continues from live server state.
+
+A `brine deploy` preparation or release step that ended `failed` or `rolled_back` returns `deploy_step_failed` (exit 1) instead. Inspect the operation, fix the cause and run the same command again. If its failure code is `host_recovery_pending`, settle the blocking operation first.
 
 ## An apply or resolve failed with `host_recovery_pending`
 

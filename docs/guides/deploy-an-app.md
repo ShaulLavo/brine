@@ -1,32 +1,24 @@
 # How to deploy an app to a server
 
-Enroll a Debian 13 server, allow your image and domain, then plan, apply and check a deployment.
+Enroll a Debian 13 server, allow your image and domain, then deploy with one command:
 
-This guide changes a real server. Enrollment installs packages and an SSH restriction, so read the change list before you confirm it. The commands below follow the code and [CONTRACTS](../CONTRACTS.md). They were not run against a live server when this page was written, so treat the JSON field paths as the first thing to check if a command surprises you.
+```sh
+./brine deploy brine.toml --target mybox --yes
+```
+
+`brine deploy` plans the release, applies it with an idempotency key it saves for you, and waits until the release succeeds or fails. If the connection drops, run the same command again and it picks up the same operation.
+
+This guide changes a real server. Enrollment installs packages and an SSH restriction, so read the change list before you confirm it. The commands below follow the code and [CONTRACTS](../CONTRACTS.md). Treat the JSON field paths as the first thing to check if a command surprises you.
 
 You need:
 
-- A Debian 13 server (amd64 or arm64), because enrollment requires systemd 257, cgroup v2 and Debian's Podman 5.4 packages. You must be able to reach it you can reach by SSH as root, or as a user with non-interactive sudo.
+- A Debian 13 server (amd64 or arm64), because enrollment requires systemd 257, cgroup v2 and Debian's Podman 5.4 packages. You must be able to reach it by SSH as root, or as a user with non-interactive sudo.
 - A digest-pinned image in a registry that needs no login. Brine reads only anonymous registry tokens.
 - A DNS name for the app that points at the server.
 - A built `brine` binary. See [Getting started](../getting-started.md#build-the-cli).
-- `ssh` and `scp` on your machine, because enrollment connects and copies the binary with them. `ssh-keygen` makes the deploy key, `openssl` makes idempotency keys, and `jq` reads the JSON output.
+- `ssh` and `scp` on your machine, because enrollment connects and copies the binary with them. `ssh-keygen` makes the deploy key, `openssl` makes the permission change key, and `jq` reads the JSON output.
 - A server whose SSH host key your machine already trusts. Enrollment connects with `StrictHostKeyChecking=yes`, so run `ssh root@server.example.com true` once first and accept the key.
 - Outbound HTTPS from the server. Enrollment downloads pinned Litestream on the server and installs missing Debian packages.
-
-```mermaid
-flowchart LR
-  plan["brine plan"] --> check{"kind is conflict?"}
-  check -- yes --> fix["fix input or host"] --> plan
-  check -- no --> apply["brine apply PLAN_ID --idempotency-key KEY"]
-  apply --> poll["brine status --operation ID"]
-  poll --> done{"terminal state?"}
-  done -- succeeded --> ok["app is live"]
-  done -- "failed, rolled_back" --> inspect["diagnose, then plan again"]
-  done -- recovery_required --> recover["diagnose, reconcile, resolve"]
-```
-
-*Every change follows this loop. A `conflict` plan loops back to planning, and `recovery_required` leaves the loop for the recovery commands.*
 
 ## Create a local app definition
 
@@ -41,8 +33,10 @@ Review with `a` then `y`, or use `--yes` to
 create only `brine.toml`. Without approval, machine and nonterminal invocations
 preview the same content. Existing identical files are unchanged; other paths
 are never overwritten. Init makes no host changes and does not check image
-availability or host policy. Follow its connected `plan` command after selecting
-an enrolled target. See the [init contract](../CONTRACTS.md#local-initialization).
+availability or host policy. Human output shows a `tui --spec` review as
+`Next`, and machine output carries a connected `plan` command as its hint.
+After you enroll a target, [deploy the app](#deploy-the-app) instead. See
+the [init contract](../CONTRACTS.md#local-initialization).
 
 ## What enrollment changes on the server
 
@@ -141,47 +135,92 @@ KEY=$(openssl rand -hex 16)
 
 If the connection drops, run `permissions status` with the same key. Never invent a second key for the same change. This command edits registries, domains, UDP grants and exact per-app secret-reference grants. To allow a secret reference, use a separate reviewed permission plan. See the [configuration reference](../reference/configuration.md#operator-policy).
 
-## Plan and apply a deployment
+## Deploy the app
 
-1. Write `brine.toml` for your app. The [configuration reference](../reference/configuration.md#app-definition-brinetoml) lists every key.
+1. Write `brine.toml` for your app, or use the one `brine init` made. The [configuration reference](../reference/configuration.md#app-definition-brinetoml) lists every key.
 
-2. Plan against the server, and read the result:
-
-   ```sh
-   ./brine plan brine.toml --target mybox --json | jq '{plan_id: .data.plan_id, kind: .data.kind, conflicts: .data.conflicts}'
-   ```
-
-   If `kind` is `conflict`, do not apply. Fix the input or the host condition and plan again. If the app fails policy, the command exits 4.
-
-3. Save an idempotency key before you apply. Any token of letters, digits, `_` and `-` up to 128 characters works.
+2. Preview the deployment. This reads the server and does not apply changes:
 
    ```sh
-   KEY=$(openssl rand -hex 16); echo "$KEY"
-   ./brine apply PLAN_ID --target mybox --idempotency-key "$KEY" --json
+   ./brine deploy brine.toml --target mybox --no-input
    ```
 
-   The response says `accepted` and carries an `operation_id`. Accepted does not mean deployed.
+   Brine reads the file, plans against the server and prints the release plan ID, its kind (`create`, `update` or `no-op`), the diff, the image, port and domains, then stops. Without `--no-input`, a terminal asks `Type yes to approve these steps:` after the review.
 
-4. Poll the operation until its state is terminal:
+3. Deploy:
 
    ```sh
-   ./brine status --operation OPERATION_ID --target mybox --json | jq -r .data.operation.state
+   ./brine deploy brine.toml --target mybox --yes
    ```
 
-   `succeeded` ends the loop. `failed` and `rolled_back` mean the app did not change as planned. `recovery_required` means Brine stopped rather than guess. Pass `--after-cursor N` with the returned `next_cursor` to read only new events.
+   Brine applies the plan, saves the operation ID and waits for the release. On the server, the release checks the container directly, then checks every domain over HTTPS through Caddy, using `[health]` from `brine.toml`. Only then does it commit. A failed check makes Brine attempt a rollback. When the release succeeds, Brine prints `Deployment completed.` and exits 0.
 
-5. Check the app and its logs:
+4. Check the app and its logs:
 
    ```sh
    ./brine status hello --target mybox
    ./brine logs hello --target mybox --tail 50
    ```
 
-If `apply` loses its response, rerun it with the same `--idempotency-key`. The key finds the same operation. A fresh key starts a second one.
+An app with `[[databases]]` goes through the same command. The review adds data preparation, backup credentials and schema initialization, and the first deploy needs `--backup-credentials FILE` unless the credentials were already delivered. See [Using a database](../using-a-database.md#deploy-with-one-command).
+
+### From a script or an agent
+
+Add `--json --no-input`:
+
+```sh
+./brine deploy brine.toml --target mybox --yes --json --no-input
+```
+
+stdout carries one JSON envelope. `data.steps` lists each step with its `name` and `complete`, plus `plan_id`, `idempotency_key` and `operation_id` once that step has them. `data.review.release` holds the release plan (`plan_id`, `kind`, `diff`) when one was built. Expect any of these to be absent: a first persistent deploy reviews data preparation before any release plan exists, and an early failure stops before a step gets an ID or key. Without `--yes`, the same command returns only the review and does not apply changes, so an agent can show the review before it deploys. A failure envelope carries the same `data.steps`, so read the operation ID from it when present. When Brine stopped because watching a step's operation failed, that step has `"failed": true`.
+
+Common cases:
+
+| Exit | Code | Meaning | What to do |
+| --- | --- | --- | --- |
+| 0 | | The release succeeded, or the plan was `no-op` and nothing was applied. | Nothing. |
+| 2 | `spec_invalid`, `invalid_usage` | `brine.toml` or the arguments are invalid. | Fix the field the error names. |
+| 4 | `policy_refused` | The operator policy does not allow the image registry or a domain. | [Allow your registry and domain](#allow-your-registry-and-domain). |
+| 5 | `conflict` | The plan is a conflict, the server changed after the review, or another `brine deploy` of the same file to the same target is running. | Read the review, fix the input or wait, and run the command again. |
+| 1 | `deploy_step_failed` | The data preparation or release ended `failed` or `rolled_back`. Credential delivery and schema initialization return their own typed errors instead. | Run `brine status --operation OPERATION_ID` and `brine logs` to find the cause, fix it, and run the same command again. A `host_recovery_pending` failure code means another operation needs `brine reconcile` first. |
+| 6 | `recovery_required` | A step ended `recovery_required`. Brine could not prove the server's state. | Use the [recovery commands](#recover-from-an-uncertain-outcome). Once the resolve ends `succeeded` or `rolled_back`, run the same command again. |
+| 130 | `interrupted` | You pressed Ctrl-C, or the wait for one operation ran past 16 minutes. The operation keeps running on the server. | Run the same command again. |
+
+Other typed errors exist, for example `policy_registry_denied` (exit 4), `input_required` (exit 2) and `transport_failure` (exit 1, also returned when an SSH poll hits its deadline). [CONTRACTS](../CONTRACTS.md#error-codes-and-exit-categories) lists every code.
+
+On a nonzero exit after the server accepted an operation, stderr names it:
+
+```text
+Inspect unfinished release with: brine status --operation OPERATION_ID --target mybox
+```
+
+### Running it again
+
+Brine keeps a private journal of each step's plan ID, idempotency key and operation ID in your client config directory, under `brine/targets/deploys/`, or under `deploys/` in the directory you pass with `--config-dir`. The journal belongs to one target and the exact contents of `brine.toml`, its schema files and its `[[files]]` sources. Run the same command with the same file again and Brine:
+
+- waits for an operation it already started, using the saved key, and never starts a second one;
+- starts a fresh attempt after a release that ended `failed` or `rolled_back`;
+- stops with exit 6 when a step is `recovery_required`, until a `brine resolve` in that operation's family ends `succeeded` or `rolled_back`. Then it plans again from the server's state: a release the resolve committed needs nothing more, and one it rolled back gets a fresh attempt;
+- applies nothing when the new plan is `no-op`, so a repeat of a finished deploy exits 0 and does not apply changes.
+
+Changing `brine.toml` or a file it delivers starts a new journal, and the next run is a new deployment.
+
+## Plan and apply by hand
+
+`brine deploy` is built from three lower-level commands. Use them when your own tooling needs to hold the plan ID, the key or the polling loop:
+
+```sh
+./brine plan brine.toml --target mybox --json | jq '{plan_id: .data.plan_id, kind: .data.kind}'
+KEY=$(openssl rand -hex 16)
+./brine apply PLAN_ID --target mybox --idempotency-key "$KEY" --json
+./brine status --operation OPERATION_ID --target mybox --json | jq -r .data.operation.state
+```
+
+Apply only a `create` or `update` plan. Apply returns `accepted` and an `operation_id`, which does not mean deployed: poll `status --operation` until the state is `succeeded`, `failed`, `rolled_back` or `recovery_required`, passing the returned `next_cursor` as `--after-cursor` to read only new events. If `apply` loses its response, rerun it with the same plan ID and key. A fresh key starts a second operation. [Automating Brine](agents.md) covers the JSON contract for this loop.
 
 ## Change configuration or secrets
 
-Configuration changes are plans too. Set an environment variable, then apply the plan it returns:
+Configuration changes made on the server are plans too. Set an environment variable, then apply the plan it returns with `brine apply`:
 
 ```sh
 ./brine config set hello APP_ENV=production --target mybox --json | jq -r .data.plan_id
@@ -216,7 +255,7 @@ printf '%s' "$VALUE" | ./brine secret set hello hello-token --target mybox
 
 ## Roll back, stop or remove
 
-Each of these returns a plan. Apply it the same way as a deployment.
+Each of these returns a plan. Review it, then apply it with `brine apply` and poll it as in [Plan and apply by hand](#plan-and-apply-by-hand).
 
 ```sh
 ./brine rollback hello --target mybox          # previous known-good release

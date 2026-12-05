@@ -73,3 +73,45 @@ func TestResolutionOperationStatusClosedLink(t *testing.T) {
 		}
 	}
 }
+
+func TestOperationStatusResolvedByRoundTrip(t *testing.T) {
+	now := time.Now().UTC()
+	source := ops.Operation{ID: "source", PlanID: "sha256:" + strings.Repeat("a", 64), Kind: ops.Deploy, App: "hello", State: ops.RecoveryRequired, CreatedAt: now, UpdatedAt: now}
+	status := jobs.Status{Operation: source, Events: []ops.Event{}, ResolvedBy: &ops.Resolution{ID: "successor", State: ops.Succeeded}}
+	raw, err := json.Marshal(result.Success("brine host operation", status))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := DecodeResponse(raw, "operation")
+	if err != nil || *response.Data.(jobs.Status).ResolvedBy != *status.ResolvedBy {
+		t.Fatal(response, err)
+	}
+	for name, mutate := range map[string]func(*jobs.Status){
+		"settled source": func(s *jobs.Status) { s.Operation.State = ops.Failed },
+		"invalid id":     func(s *jobs.Status) { s.ResolvedBy = &ops.Resolution{ID: "../foreign", State: ops.Succeeded} },
+		"self":           func(s *jobs.Status) { s.ResolvedBy = &ops.Resolution{ID: "source", State: ops.Succeeded} },
+		"unknown state":  func(s *jobs.Status) { s.ResolvedBy = &ops.Resolution{ID: "successor", State: "done"} },
+	} {
+		bad := status
+		mutate(&bad)
+		raw, _ = json.Marshal(result.Success("brine host operation", bad))
+		if _, err := DecodeResponse(raw, "operation"); err == nil {
+			t.Fatal("accepted", name)
+		}
+	}
+	raw, _ = json.Marshal(result.Success("brine host operation", status))
+	extra := bytes.Replace(raw, []byte(`"id":"successor","state":"succeeded"`), []byte(`"id":"successor","state":"succeeded","note":"x"`), 1)
+	if bytes.Equal(extra, raw) {
+		t.Fatal("fixture did not add a field")
+	}
+	if _, err := DecodeResponse(extra, "operation"); err == nil {
+		t.Fatal("accepted unknown resolved_by field")
+	}
+	null := bytes.Replace(raw, []byte(`{"id":"successor","state":"succeeded"}`), []byte(`null`), 1)
+	if bytes.Equal(null, raw) {
+		t.Fatal("fixture did not null the field")
+	}
+	if _, err := DecodeResponse(null, "operation"); err == nil {
+		t.Fatal("accepted null resolved_by")
+	}
+}

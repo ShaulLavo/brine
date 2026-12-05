@@ -190,7 +190,7 @@ func testDeploymentEngineCombinedFailure(t *testing.T) {
 	f := newDeploymentEngineFixture(t, true, false)
 	close(f.gate)
 	envelope, err := f.machine("deploy", f.path, "--yes")
-	if result.Classify(err).Code() != result.RecoveryRequired || result.ExitCode(err) != 6 || envelope.OK {
+	if result.Classify(err).Code() != result.DeployStepFailed || result.ExitCode(err) != 1 || envelope.OK {
 		t.Fatalf("failure invocation: %v %+v", err, envelope)
 	}
 	report := deploymentEngineFailureReport(t, envelope)

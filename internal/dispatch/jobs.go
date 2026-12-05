@@ -85,15 +85,7 @@ func decodeAccepted(raw json.RawMessage) (jobs.Accepted, error) {
 }
 func decodeStatus(raw json.RawMessage) (jobs.Status, error) {
 	bad := func() (jobs.Status, error) { return jobs.Status{}, strictjson.ErrObject }
-	var outer map[string]json.RawMessage
-	if json.Unmarshal(raw, &outer) != nil {
-		return bad()
-	}
-	fields := []string{"operation", "events", "next_cursor"}
-	if _, ok := outer["outcome"]; ok {
-		fields = append(fields, "outcome")
-	}
-	f, err := strictjson.Object(raw, fields...)
+	f, err := strictjson.OptionalObject(raw, []string{"operation", "events", "next_cursor"}, []string{"outcome", "resolved_by"})
 	if err != nil {
 		return bad()
 	}
@@ -176,5 +168,27 @@ func decodeStatus(raw json.RawMessage) (jobs.Status, error) {
 	if op.Kind.IsTask() && op.State == ops.Succeeded && outcome == nil {
 		return bad()
 	}
-	return jobs.Status{Operation: op, Events: events, NextCursor: cursor, Outcome: outcome}, nil
+	var resolvedBy *ops.Resolution
+	if value, ok := f["resolved_by"]; ok {
+		resolvedBy, err = decodeResolvedBy(op, value)
+		if err != nil {
+			return bad()
+		}
+	}
+	return jobs.Status{Operation: op, Events: events, NextCursor: cursor, Outcome: outcome, ResolvedBy: resolvedBy}, nil
+}
+
+// Only a recovery_required deploy, resolve or secret_set has resolve descendants.
+func decodeResolvedBy(source ops.Operation, raw json.RawMessage) (*ops.Resolution, error) {
+	if source.State != ops.RecoveryRequired || source.Kind != ops.Deploy && source.Kind != ops.Resolve && source.Kind != ops.SecretSet {
+		return nil, strictjson.ErrObject
+	}
+	if _, err := strictjson.Object(raw, "id", "state"); err != nil {
+		return nil, err
+	}
+	r, err := strictjson.Value[ops.Resolution](raw)
+	if err != nil || !jobs.ValidID(r.ID) || r.ID == source.ID || !ops.ValidState(r.State) {
+		return nil, strictjson.ErrObject
+	}
+	return &r, nil
 }

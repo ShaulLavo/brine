@@ -8,7 +8,7 @@ trap 'exit 143' TERM HUP
 export BRINE_CHECK_OUTPUT="$scratch/output"
 
 check_scope() {
-  local old=$1 new=$2 want=$3 base got
+  local old=$1 new=$2 want=$3 base got classifier=${classifier:-ci-scope.sh} unchanged=${unchanged:-full}
   local fixture="$scratch/repo-$((++count))"
   mkdir -p "$fixture/$(dirname "$old")"
   git -C "$fixture" init -q
@@ -19,8 +19,8 @@ check_scope() {
   git -C "$fixture" add .
   git -C "$fixture" -c commit.gpgsign=false commit -qm base
   base=$(git -C "$fixture" rev-parse HEAD)
-  got=$(cd "$fixture" && "$root/scripts/ci-scope.sh" "$base" "$base")
-  [[ $got == full ]]
+  got=$(cd "$fixture" && "$root/scripts/$classifier" "$base" "$base")
+  [[ $got == "$unchanged" ]]
   rm -- "$fixture/$old"
   if [[ -n $new ]]; then
     mkdir -p "$fixture/$(dirname "$new")"
@@ -33,7 +33,7 @@ check_scope() {
   printf 'mixed documentation change\n' > "$fixture/docs/also.md"
   git -C "$fixture" add -A
   git -C "$fixture" -c commit.gpgsign=false commit -qm change
-  got=$(cd "$fixture" && "$root/scripts/ci-scope.sh" "$base" HEAD)
+  got=$(cd "$fixture" && "$root/scripts/$classifier" "$base" HEAD)
   if [[ $got != "$want" ]]; then
     printf 'scope %q -> %q = %q, expected %q\n' "$old" "$new" "$got" "$want" >&2
     exit 1
@@ -63,6 +63,16 @@ if "$root/scripts/ci-scope.sh" > "$scratch/invalid" 2>&1; then
   echo 'Missing refs must not classify successfully.' >&2
   exit 1
 fi
+
+smoke_scope() { classifier=smoke-scope.sh unchanged=skip check_scope "$@"; }
+for path in internal/example.go go.mod go.sum integration/smoke/testdata/fixture/main.go integration/smoke/go.mod scripts/smoke-vm.sh scripts/smoke-scope.sh scripts/lint-base.sh scripts/build-cli-pair.sh .github/workflows/ci.yml .github/actions/go-ci/action.yml; do
+  smoke_scope "$path" "$path" run
+done
+for path in README.md docs/CONTRACTS.md scripts/release.ts tools/ci/release/gates.test.ts .github/workflows/release.yml mise.toml; do
+  smoke_scope "$path" "$path" skip
+done
+smoke_scope docs/removed.md '' run
+smoke_scope docs/old.md docs/new.md run
 
 mkdir "$scratch/bin"
 cat > "$scratch/bin/go" <<'MOCK'
@@ -97,10 +107,10 @@ check_commands() {
 }
 
 check_commands test-helpers <<'EXPECTED'
-bun|test tools/ci/udp-fixture tools/ci/release
+bun|test --timeout=300000 tools/ci/udp-fixture tools/ci/release
 EXPECTED
 if HELPER_TEST_STATUS=17 check_commands test-helpers <<'EXPECTED'
-bun|test tools/ci/udp-fixture tools/ci/release
+bun|test --timeout=300000 tools/ci/udp-fixture tools/ci/release
 EXPECTED
 then
   echo 'A failing helper assertion must fail its CI command.' >&2

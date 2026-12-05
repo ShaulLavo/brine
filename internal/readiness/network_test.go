@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ShaulLavo/brine/internal/target"
 )
@@ -141,5 +143,35 @@ func TestReadinessDockerHubUsesExistingAPIOriginWithoutRedirect(t *testing.T) {
 		if reachable, err := n.Registry(t.Context(), host); reachable || err != nil || dialed != "registry-1.docker.io:443" {
 			t.Fatal(host, reachable, err, dialed)
 		}
+	}
+}
+
+func TestReadinessRegistryStopsWithCallerContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	release := make(chan struct{})
+	n, _ := fixtureNetwork(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		cancel() // The registry stalls before headers; only the caller's context can end the probe.
+		<-release
+	}))
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock) // Runs before server.Close, which waits for the handler.
+	type outcome struct {
+		ok  bool
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		ok, err := n.Registry(ctx, "example.com")
+		done <- outcome{ok, err}
+	}()
+	select {
+	case got := <-done:
+		if got.ok || !errors.Is(got.err, context.Canceled) {
+			t.Fatal(got.ok, got.err)
+		}
+	case <-time.After(2 * time.Minute): // Hang cap only: a probe that ignores its context never returns.
+		unblock()
+		t.Fatal("registry probe ignored the caller's cancelled context")
 	}
 }

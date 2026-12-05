@@ -784,7 +784,7 @@ func TestCheckInitializedAcceptsLargeStoreAndWALCommittedV38(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, controlFilename), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
-		db, err := openControlFile(filepath.Join(dir, controlFilename), true, writerLockWait)
+		db, err := openControlFile(filepath.Join(dir, controlFilename), true)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -55,6 +55,7 @@ const (
 	PolicyRegistryDenied         Code = "policy_registry_denied"
 	Conflict                     Code = "conflict"
 	RecoveryRequired             Code = "recovery_required"
+	DeployStepFailed             Code = "deploy_step_failed"
 	Interrupted                  Code = "interrupted"
 	TUIInteractive               Code = "tui_interactive"
 	TUITerminalRequired          Code = "tui_terminal_required"
@@ -119,6 +120,7 @@ var descriptions = map[Code]description{
 	PolicyRegistryDenied:           {Policy, "The image registry or repository is not allowed by operator policy.", false},
 	Conflict:                       {StateConflict, "The plan is stale or another operation holds the lock.", true},
 	RecoveryRequired:               {Recovery, "Manual recovery is required before continuing.", false},
+	DeployStepFailed:               {Operational, "A preparation or release step ended failed or rolled back. Inspect its operation, fix the cause, then run the same deploy again.", false},
 	Interrupted:                    {Interruption, "The client was interrupted.", false},
 	TUIInteractive:                 {Validation, "tui is interactive; remove --json, --jsonl and --no-input", false},
 	TUITerminalRequired:            {Validation, "tui requires terminal input and output.", false},

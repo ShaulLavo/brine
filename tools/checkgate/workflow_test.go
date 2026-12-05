@@ -27,6 +27,9 @@ func TestCIRequiresEveryJobAndPinnedActions(t *testing.T) {
 		t.Fatal("missing CI jobs")
 	}
 	gate := strings.SplitN(parts[1], "  gate:\n", 2)
+	if len(gate) == 2 {
+		gate[1] = jobSection(gate[1])
+	}
 	if len(gate) != 2 || !strings.Contains(gate[1], "if: always()") {
 		t.Fatal("the final gate must run even after a skipped or failed job")
 	}
@@ -41,7 +44,7 @@ func TestCIRequiresEveryJobAndPinnedActions(t *testing.T) {
 	jobs := regexp.MustCompile(`(?m)^  ([a-zA-Z0-9_-]+):$`).FindAllStringSubmatch(parts[1], -1)
 	for _, job := range jobs {
 		name := job[1]
-		if name == "gate" {
+		if name == "gate" || postGate(parts[1], name) {
 			continue
 		}
 		if !required[name] {
@@ -85,7 +88,7 @@ func TestCIGateRejectsEveryUnsuccessfulResult(t *testing.T) {
 	if len(parts) != 2 {
 		t.Fatal("missing gate command")
 	}
-	command := parts[1]
+	command := jobSection(parts[1])
 	bindings := regexp.MustCompile(`(?m)^          ([A-Z_]+): \$\{\{ needs\.[a-zA-Z0-9_-]+\.result \}\}$`).FindAllStringSubmatch(parts[0], -1)
 	if len(bindings) == 0 {
 		t.Fatal("missing prerequisite result bindings")
@@ -98,6 +101,15 @@ func TestCIGateRejectsEveryUnsuccessfulResult(t *testing.T) {
 	t.Run("all successful", func(t *testing.T) { runCIGate(t, command, jobs, "full", "", "", true) })
 	for _, scope := range []string{"docs", "", "unknown"} {
 		t.Run("scope/"+scope, func(t *testing.T) { runCIGate(t, command, jobs, scope, "", "", scope == "docs") })
+	}
+	for _, scope := range []string{"full", "docs"} {
+		t.Run(scope+"/smoke-skipped", func(t *testing.T) { runGate(t, command, jobs, scope, "skip", "", "", true) })
+		for _, result := range []string{"success", "failure", "cancelled", ""} {
+			t.Run(scope+"/smoke-skipped/"+result, func(t *testing.T) { runGate(t, command, jobs, scope, "skip", "SMOKE", result, false) })
+		}
+		for _, smokeScope := range []string{"", "unknown"} {
+			t.Run(scope+"/smoke-scope/"+smokeScope, func(t *testing.T) { runGate(t, command, jobs, scope, smokeScope, "", "", false) })
+		}
 	}
 	for _, job := range jobs {
 		checkUnsuccessfulResults(t, command, jobs, job)
@@ -118,13 +130,18 @@ func checkUnsuccessfulResults(t *testing.T, command string, jobs []string, job s
 
 func runCIGate(t *testing.T, command string, jobs []string, scope, changed, result string, wantSuccess bool) {
 	t.Helper()
+	runGate(t, command, jobs, scope, "run", changed, result, wantSuccess)
+}
+
+func runGate(t *testing.T, command string, jobs []string, scope, smokeScope, changed, result string, wantSuccess bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "-euo", "pipefail", "-c", command) // #nosec G204 -- Executes this checkout's reviewed CI gate, never runtime input.
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SCOPE=" + scope}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SCOPE=" + scope, "SMOKE_SCOPE=" + smokeScope}
 	for _, job := range jobs {
 		value := "success"
-		if scope == "docs" && strings.HasPrefix(job, "RACE") {
+		if scope == "docs" && strings.HasPrefix(job, "RACE") || smokeScope == "skip" && job == "SMOKE" {
 			value = "skipped"
 		}
 		if job == changed {
@@ -191,4 +208,18 @@ func TestDeadcodeLoadsUnimportedPackages(t *testing.T) {
 	if !strings.Contains(string(data), `"$bin" -json ./...`) {
 		t.Fatal("deadcode must load all packages, not only CLI imports")
 	}
+}
+
+// jobSection returns text up to the next top-level job line (header or comment), so a later job never joins a parsed section.
+func jobSection(text string) string {
+	if next := regexp.MustCompile(`(?m)^  [^ \n]`).FindStringIndex(text); next != nil {
+		return text[:next[0]]
+	}
+	return text
+}
+
+// postGate reports a job that runs only after the complete gate, such as release publication.
+func postGate(jobs, name string) bool {
+	section := strings.SplitN(jobs, "\n  "+name+":\n", 2)
+	return len(section) == 2 && strings.Contains(jobSection(section[1]), "\n    needs: gate\n")
 }

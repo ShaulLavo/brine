@@ -36,6 +36,7 @@ type Store interface {
 	// The store atomically binds requester+key to one plan and one operation.
 	CreateOperation(context.Context, ops.Intent, string, string) (ops.Operation, bool, error)
 	EventsAfter(context.Context, string, uint64, int) ([]ops.Event, error)
+	NewestResolution(context.Context, string) (*ops.Resolution, error)
 }
 type Launcher interface {
 	Launch(context.Context, systemd.OperationID) error
@@ -53,6 +54,7 @@ type Status struct {
 	Events     []ops.Event      `json:"events"`
 	NextCursor uint64           `json:"next_cursor"`
 	Outcome    *ops.TaskOutcome `json:"outcome,omitempty"`
+	ResolvedBy *ops.Resolution  `json:"resolved_by,omitempty"`
 }
 type Service struct {
 	Store     Store
@@ -178,7 +180,14 @@ func (s Service) Operation(ctx context.Context, id string, cursor uint64) (Statu
 			return Status{}, result.New(result.InternalError, nil)
 		}
 	}
-	return Status{Operation: op, Events: events, NextCursor: next, Outcome: outcome}, nil
+	var resolvedBy *ops.Resolution
+	if op.State == ops.RecoveryRequired && (op.Kind == ops.Deploy || op.Kind == ops.Resolve || op.Kind == ops.SecretSet) {
+		resolvedBy, err = s.Store.NewestResolution(ctx, id)
+		if err != nil {
+			return Status{}, err
+		}
+	}
+	return Status{Operation: op, Events: events, NextCursor: next, Outcome: outcome, ResolvedBy: resolvedBy}, nil
 }
 
 var planIDPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
