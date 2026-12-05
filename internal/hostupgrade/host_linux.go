@@ -85,8 +85,8 @@ func (SystemHost) SetAdmission(ctx context.Context, open bool) error {
 
 // Drain polls the non-blocking exclusive flock until every shared lease is
 // released or ctx ends.
-func (SystemHost) Drain(ctx context.Context) (io.Closer, error) {
-	return withAdmission(func(d *admission.Directory) (io.Closer, error) {
+func (SystemHost) Drain(ctx context.Context) (Lease, error) {
+	return withAdmission(func(d *admission.Directory) (Lease, error) {
 		ticker := time.NewTicker(drainPoll)
 		defer ticker.Stop()
 		for {
@@ -107,14 +107,20 @@ func (SystemHost) Drain(ctx context.Context) (io.Closer, error) {
 }
 
 func (h SystemHost) asRunner(ctx context.Context, stdin []byte, args ...string) (localexec.Output, error) {
-	command := localexec.Command{Path: runuser, Args: append([]string{"-u", runnerName, "--"}, args...), Stdin: stdin, Dir: "/", OutputLimit: dispatch.ResponseLimit}
-	return h.runner().RunInput(ctx, command)
+	return h.runner().RunInput(ctx, runnerCommand(stdin, args...))
+}
+
+func runnerCommand(stdin []byte, args ...string) localexec.Command {
+	return localexec.Command{Path: runuser, Args: append([]string{"-u", runnerName, "--"}, args...), Stdin: stdin, Dir: "/", OutputLimit: dispatch.ResponseLimit}
 }
 
 // StageStore runs the staged binary's hidden upgrade-store command as the
-// runner and maps its refusal back to *store.UnfinishedError.
-func (h SystemHost) StageStore(ctx context.Context, binary string) error {
-	out, err := h.asRunner(ctx, nil, binary, "host", "upgrade-store", "--json")
+// runner with the locked lease as its descriptor 3, and maps its refusal back
+// to *store.UnfinishedError.
+func (h SystemHost) StageStore(ctx context.Context, binary string, lease *os.File) error {
+	command := runnerCommand(nil, binary, "host", "upgrade-store", "--json")
+	command.ExtraFiles = []*os.File{lease}
+	out, err := h.runner().RunInput(ctx, command)
 	if err == nil {
 		return nil
 	}

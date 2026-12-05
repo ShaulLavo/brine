@@ -16,14 +16,16 @@ import (
 // a binary that claims no source never matches.
 // A client bound to a multi-RPC session remembers matched targets, so a
 // command pings each host once.
+// configDir is the operator's --config-dir, repeated in the remedy command.
 type sourceCheckedClient struct {
-	inner   OperationClient
-	source  *string
-	matched *sync.Map
+	inner     OperationClient
+	source    *string
+	configDir string
+	matched   *sync.Map
 }
 
-func checkHostSource(deps Dependencies, inner OperationClient) OperationClient {
-	return sourceCheckedClient{inner: inner, source: buildsource.FromSettings(deps.Version, deps.BuildSettings).Source, matched: &sync.Map{}}
+func checkHostSource(deps Dependencies, configDir string, inner OperationClient) OperationClient {
+	return sourceCheckedClient{inner: inner, source: buildsource.FromSettings(deps.Version, deps.BuildSettings).Source, configDir: configDir, matched: &sync.Map{}}
 }
 
 func (c sourceCheckedClient) Call(ctx context.Context, t transport.Target, request dispatch.Request) (result.Envelope, error) {
@@ -56,6 +58,6 @@ func (c sourceCheckedClient) check(ctx context.Context, t transport.Target) erro
 		ClientSource: c.source,
 		HostSource:   ping.Source,
 		HostVersion:  ping.ServerVersion,
-		Command:      "brine upgrade --target " + t.Name + " --admin DEST",
+		Command:      operationFlags{target: t.Name, configDir: c.configDir}.command("upgrade", "--admin", "DEST"),
 	})
 }

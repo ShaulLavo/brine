@@ -17,9 +17,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// UpgradeClient runs a host upgrade over the operator's admin SSH.
+// UpgradeClient runs a host upgrade, or the installed build's own reconcile,
+// over the operator's admin SSH.
 type UpgradeClient interface {
 	Upgrade(ctx context.Context, target transport.Target, configDir, admin, hostBinary string) (hostupgrade.Outcome, error)
+	ReconcileInstalled(ctx context.Context, target transport.Target, configDir, admin string) (json.RawMessage, error)
 }
 
 // UpgradeResult is what brine upgrade reports.
@@ -30,15 +32,26 @@ type UpgradeResult struct {
 	Changed bool   `json:"changed"`
 }
 
+// InstalledReconcileResult is what brine upgrade --reconcile reports: the
+// installed build's own reconcile report, passed through unchanged.
+type InstalledReconcileResult struct {
+	Target string          `json:"target"`
+	Report json.RawMessage `json:"report"`
+}
+
 func newUpgradeCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 	var flags operationFlags
 	var admin, hostBinary string
+	var reconcileInstalled bool
 	cmd := &cobra.Command{
 		Use:   "upgrade --target NAME --admin DEST [--host-binary PATH]",
 		Short: "Upgrade an enrolled host's Brine binary and control store in place",
 		Long:  "Upload a host binary over the operator's admin SSH and run its upgrade as root. By default the binary is this client's own release for the host's architecture, downloaded with the GitHub CLI and checked against its build provenance, SHA256SUMS and receipt. The host drains admission, migrates a copy of the control store, swaps the binary and store together, verifies them through the restricted dispatcher, and rolls both back on failure. Apps keep running. Rerun the same command after an error, a lost connection or a reboot; it finishes or rolls back the recorded upgrade.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if reconcileInstalled {
+				return runInstalledReconcile(cmd, deps, modes, flags, admin, hostBinary)
+			}
 			upgraded, err := runUpgrade(cmd.Context(), deps, flags, admin, hostBinary)
 			if err != nil {
 				return err
@@ -57,7 +70,40 @@ func newUpgradeCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 	flags.register(cmd)
 	cmd.Flags().StringVar(&admin, "admin", "", "Operator admin SSH destination; never the restricted deploy credential")
 	cmd.Flags().StringVar(&hostBinary, "host-binary", "", "Local Linux host binary built from a clean checkout, instead of this client's release")
+	cmd.Flags().BoolVar(&reconcileInstalled, "reconcile", false, "Run the installed host build's own reconcile instead of upgrading, to settle the operations a refused upgrade names")
 	return cmd
+}
+
+// runInstalledReconcile settles unfinished operations through the build the
+// host runs, which a client of another build cannot reach through dispatch.
+func runInstalledReconcile(cmd *cobra.Command, deps Dependencies, modes *machineModes, flags operationFlags, admin, hostBinary string) error {
+	if !flags.validSelection() || admin == "" || hostBinary != "" {
+		return result.New(result.InvalidUsage, nil)
+	}
+	target, err := flags.loadTarget(deps)
+	if err != nil {
+		return err
+	}
+	dir, err := flags.targetsDir()
+	if err != nil {
+		return err
+	}
+	report, err := upgradeClient(deps).ReconcileInstalled(cmd.Context(), target, dir, admin)
+	if err != nil {
+		return err
+	}
+	if modes.enabled() {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(result.Success(cmd.CommandPath(), InstalledReconcileResult{Target: target.Name, Report: report}))
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s reconciled with its installed build; run brine upgrade again.\n", target.Name)
+	return err
+}
+
+func upgradeClient(deps Dependencies) UpgradeClient {
+	if deps.UpgradeClient == nil {
+		return enroll.UpgradeClient{Release: buildsource.FromSettings(deps.Version, deps.BuildSettings)}
+	}
+	return deps.UpgradeClient
 }
 
 func runUpgrade(ctx context.Context, deps Dependencies, flags operationFlags, admin, hostBinary string) (UpgradeResult, error) {
@@ -72,13 +118,9 @@ func runUpgrade(ctx context.Context, deps Dependencies, flags operationFlags, ad
 	if err != nil {
 		return UpgradeResult{}, err
 	}
-	client := deps.UpgradeClient
-	if client == nil {
-		client = enroll.UpgradeClient{Release: buildsource.FromSettings(deps.Version, deps.BuildSettings)}
-	}
-	outcome, err := client.Upgrade(ctx, target, dir, admin, hostBinary)
+	outcome, err := upgradeClient(deps).Upgrade(ctx, target, dir, admin, hostBinary)
 	if err != nil {
-		return UpgradeResult{}, withReconcileCommands(err, target.Name)
+		return UpgradeResult{}, withReconcileCommands(err, flags, admin, hostBinary)
 	}
 	if err := confirmRestrictedLogin(ctx, deps, dir, target, outcome); err != nil {
 		return UpgradeResult{}, err
@@ -86,9 +128,12 @@ func runUpgrade(ctx context.Context, deps Dependencies, flags operationFlags, ad
 	return UpgradeResult{Target: target.Name, Source: outcome.Source, Build: outcome.Build, Changed: outcome.Changed}, nil
 }
 
-// withReconcileCommands adds the client-side command that settles the
-// operations a refused upgrade names.
-func withReconcileCommands(err error, target string) error {
+// withReconcileCommands adds the commands that settle the operations a
+// refused upgrade names and then retry it. The host still runs its installed
+// build, so they settle through that build's own reconcile over admin SSH
+// instead of a source-checked request, and keep the operator's target
+// selection.
+func withReconcileCommands(err error, flags operationFlags, admin, hostBinary string) error {
 	var domain *result.Error
 	if !errors.As(err, &domain) {
 		return err
@@ -98,14 +143,18 @@ func withReconcileCommands(err error, target string) error {
 		return err
 	}
 	withCommands := *details
-	withCommands.Commands = []string{"brine reconcile --target " + target}
+	retry := []string{"upgrade", "--admin", admin}
+	if hostBinary != "" {
+		retry = append(retry, "--host-binary", hostBinary)
+	}
+	withCommands.Commands = []string{flags.command("upgrade", "--admin", admin, "--reconcile"), flags.command(retry...)}
 	return result.UpgradeError(domain.Code(), errors.Unwrap(err), withCommands)
 }
 
 // confirmRestrictedLogin pings through the real deploy key, as every later
 // command will, and checks it reaches the upgraded binary.
 func confirmRestrictedLogin(ctx context.Context, deps Dependencies, dir string, target transport.Target, outcome hostupgrade.Outcome) error {
-	client := operationClientFor(deps, filepath.Join(dir, "pins"))
+	client := operationClientFor(deps, "", filepath.Join(dir, "pins"))
 	envelope, err := client.Call(ctx, target, dispatch.Request{SchemaVersion: dispatch.SchemaVersion, Op: "ping", RequestID: "upgrade-login", Args: json.RawMessage(`{}`)})
 	unverified := func(cause error) error {
 		return result.UpgradeError(result.UpgradeUnverified, cause, result.UpgradeDiagnostics{Step: hostupgrade.StepFollowUp})

@@ -801,6 +801,7 @@ Flags:
       --config-dir string    Private client target directory
   -h, --help                 help for upgrade
       --host-binary string   Local Linux host binary built from a clean checkout, instead of this client's release
+      --reconcile            Run the installed host build's own reconcile instead of upgrading, to settle the operations a refused upgrade names
       --target string        Pinned target name
 ```
 

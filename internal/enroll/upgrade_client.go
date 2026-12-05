@@ -30,18 +30,22 @@ const maxHostBinaryBytes = 256 << 20
 
 var buildHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// upgradeScript runs as root. It stages stdin as the new binary in a
-// root-owned directory, checks it against the expected SHA-256 ($1, which
-// the client validated as 64 hex digits) and runs it. It uses only the base
-// system, so the installed Brine never needs to know how to upgrade.
+// upgradeScript runs as root. It stages stdin as the new binary in a fresh
+// file of its own in a root-owned directory, checks it against the expected
+// SHA-256 ($1, which the client validated as 64 hex digits) and runs it. A
+// retry after a dropped connection never rewrites a running attempt's file;
+// the trap removes this attempt's file if it fails before exec, and the
+// updater removes it afterwards. It uses only the base system, so the
+// installed Brine never needs to know how to upgrade.
 const upgradeScript = `set -eu
 umask 022
 install -d -m 0755 -o root -g root /var/lib/brine /var/lib/brine/stage
-f=/var/lib/brine/stage/brine
-rm -f "$f"
+f=$(mktemp /var/lib/brine/stage/brine.XXXXXXXXXX)
+trap "rm -f -- \"\$f\"" EXIT
 cat > "$f"
 chmod 0755 "$f"
 printf "%s  %s\n" "$1" "$f" | sha256sum -c --status
+trap - EXIT
 exec "$f" host upgrade --json --sha256 "$1"`
 
 func upgradeRemoteCommand(build string) string {
@@ -112,16 +116,21 @@ func (c UpgradeClient) Upgrade(ctx context.Context, target transport.Target, con
 	if err := target.Validate(); err != nil {
 		return hostupgrade.Outcome{}, err
 	}
-	if !adminDestination.MatchString(admin) {
-		return hostupgrade.Outcome{}, result.New(result.InvalidUsage, nil)
-	}
-	var binary HostBinary
+	var local *HostBinary
 	if hostBinary != "" {
-		local, err := ReadHostBinary(hostBinary)
+		binary, err := ReadHostBinary(hostBinary)
 		if err != nil {
 			return hostupgrade.Outcome{}, err
 		}
-		binary = local
+		local = &binary
+	}
+	return c.upgrade(ctx, target, configDir, admin, local)
+}
+
+// upgrade uploads local, or this client's release when local is nil.
+func (c UpgradeClient) upgrade(ctx context.Context, target transport.Target, configDir, admin string, local *HostBinary) (hostupgrade.Outcome, error) {
+	if !adminDestination.MatchString(admin) {
+		return hostupgrade.Outcome{}, result.New(result.InvalidUsage, nil)
 	}
 	pin, err := (transport.Client{KnownHostsDir: filepath.Join(configDir, "pins")}).PinnedHostFile(target)
 	if err != nil {
@@ -137,20 +146,31 @@ func (c UpgradeClient) Upgrade(ctx context.Context, target transport.Target, con
 	if err != nil {
 		return hostupgrade.Outcome{}, result.New(result.InvalidUsage, err)
 	}
-	if hostBinary == "" {
-		if binary, err = c.releaseBinary(ctx, arch); err != nil {
-			return hostupgrade.Outcome{}, err
-		}
+	binary, err := c.hostBinary(ctx, local, arch)
+	if err != nil {
+		return hostupgrade.Outcome{}, err
 	}
 	if err := matchArchitecture(uname, binary); err != nil || !buildHash.MatchString(binary.Build) {
 		return hostupgrade.Outcome{}, result.New(result.InvalidUsage, err)
 	}
 	out, runErr := c.admin(ctx, admin, pin, upgradeRemoteCommand(binary.Build), binary.Bytes, UpgradeTimeout, &includeFork)
-	outcome, err := decodeUpgradeResponse(out.Stdout)
-	if err != nil && runErr != nil {
+	// The host exits nonzero with its failure envelope, so an envelope that
+	// decodes is the outcome whatever the exit status says.
+	outcome, hostErr, decodeErr := decodeUpgradeResponse(out.Stdout)
+	if decodeErr == nil {
+		return outcome, hostErr
+	}
+	if runErr != nil {
 		return hostupgrade.Outcome{}, result.New(result.TransportFailure, errors.Join(errors.New("upgrade outcome unknown; run brine upgrade again to finish or roll back"), runErr))
 	}
-	return outcome, err
+	return hostupgrade.Outcome{}, decodeErr
+}
+
+func (c UpgradeClient) hostBinary(ctx context.Context, local *HostBinary, arch string) (HostBinary, error) {
+	if local != nil {
+		return *local, nil
+	}
+	return c.releaseBinary(ctx, arch)
 }
 
 func (c UpgradeClient) admin(ctx context.Context, admin, pin, command string, stdin []byte, timeout time.Duration, includeFork *bool) (localexec.Output, error) {
@@ -191,9 +211,11 @@ func matchArchitecture(uname string, binary HostBinary) error {
 	return nil
 }
 
-func decodeUpgradeResponse(raw []byte) (hostupgrade.Outcome, error) {
-	invalid := func() (hostupgrade.Outcome, error) {
-		return hostupgrade.Outcome{}, result.New(result.TransportInvalidResponse, nil)
+// decodeUpgradeResponse returns the host's outcome or its reported failure,
+// and a separate error when raw is not a valid upgrade response.
+func decodeUpgradeResponse(raw []byte) (hostupgrade.Outcome, error, error) {
+	invalid := func() (hostupgrade.Outcome, error, error) {
+		return hostupgrade.Outcome{}, nil, result.New(result.TransportInvalidResponse, nil)
 	}
 	if len(raw) > dispatch.ResponseLimit {
 		return invalid()
@@ -209,13 +231,17 @@ func decodeUpgradeResponse(raw []byte) (hostupgrade.Outcome, error) {
 		return invalid()
 	}
 	if !ok {
-		return hostupgrade.Outcome{}, decodeUpgradeFailure(fields["error"])
+		failure, err := decodeUpgradeFailure(fields["error"])
+		if err != nil {
+			return invalid()
+		}
+		return hostupgrade.Outcome{}, failure, nil
 	}
 	outcome, err := decodeOutcome(fields["data"])
 	if err != nil {
 		return invalid()
 	}
-	return outcome, nil
+	return outcome, nil, nil
 }
 
 func decodeOutcome(raw []byte) (hostupgrade.Outcome, error) {
@@ -243,9 +269,10 @@ var upgradeSteps = map[string]bool{
 }
 
 // decodeUpgradeFailure keeps the host's code and fixed step. Messages are
-// fixed per code, so they are checked, never shown from the wire.
-func decodeUpgradeFailure(raw []byte) error {
-	invalid := result.New(result.TransportInvalidResponse, nil)
+// fixed per code, so they are checked, never shown from the wire. The second
+// error reports an invalid failure.
+func decodeUpgradeFailure(raw []byte) (error, error) {
+	invalid := errors.New("invalid upgrade failure")
 	var failure struct {
 		Code      result.Code                `json:"code"`
 		Message   string                     `json:"message"`
@@ -255,25 +282,32 @@ func decodeUpgradeFailure(raw []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&failure) != nil || !result.KnownCode(failure.Code) {
-		return invalid
+		return nil, invalid
 	}
 	expected := result.Failure("brine host upgrade", result.New(failure.Code, nil)).Error
 	if failure.Message != expected.Message || failure.Retryable != expected.Retryable {
-		return invalid
+		return nil, invalid
 	}
 	if failure.Details == nil {
-		return result.New(failure.Code, nil)
+		return result.New(failure.Code, nil), nil
 	}
 	details := *failure.Details
+	if !validUpgradeDetails(details) {
+		return nil, invalid
+	}
+	return result.UpgradeError(failure.Code, nil, details), nil
+}
+
+func validUpgradeDetails(details result.UpgradeDiagnostics) bool {
 	if !upgradeSteps[details.Step] || len(details.Commands) != 0 || len(details.Operations) > 33 {
-		return invalid
+		return false
 	}
 	for _, id := range details.Operations {
 		if !operationID.MatchString(id) {
-			return invalid
+			return false
 		}
 	}
-	return result.UpgradeError(failure.Code, nil, details)
+	return true
 }
 
 var operationID = regexp.MustCompile(`^[0-9a-z]{1,64}$`)

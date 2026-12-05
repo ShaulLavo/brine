@@ -18,7 +18,7 @@ func Upgrade(ctx context.Context, build, source string) (Outcome, error) {
 	}
 	paths := ProductionPaths()
 	self, err := os.Executable()
-	if err != nil || self != paths.Staged() {
+	if err != nil || !paths.IsStaged(self) {
 		return Outcome{}, result.UpgradeError(result.UpgradeRefused, errors.Join(errors.New("host upgrade runs only from the staged binary"), err), result.UpgradeDiagnostics{Step: StepStage})
 	}
 	engine := Engine{Paths: paths, Host: SystemHost{}}

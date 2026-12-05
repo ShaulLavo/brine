@@ -82,3 +82,58 @@ func TestAcquireExclusiveRefusesWhileReaderHoldsLease(t *testing.T) {
 	}
 	mustClose(t, reopened)
 }
+
+func TestHoldsExclusiveAcceptsOnlyTheHoldingDescription(t *testing.T) {
+	d, _ := fixture(t)
+	if err := d.HoldsExclusive(t.Context(), int(d.dir.Fd())); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("directory descriptor accepted: %v", err)
+	}
+	unheld, err := d.openFile("lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unheld.Close() })
+	if err := d.HoldsExclusive(t.Context(), int(unheld.Fd())); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("lock file accepted with nothing held: %v", err)
+	}
+	lease, err := d.AcquireExclusive(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lease.Close() })
+	if err := d.HoldsExclusive(t.Context(), int(unheld.Fd())); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("another description accepted while the lease is held: %v", err)
+	}
+	// A child inherits a duplicate of the parent's description.
+	inherited, err := unix.Dup(int(lease.file.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(inherited) })
+	if err := d.HoldsExclusive(t.Context(), inherited); err != nil {
+		t.Fatalf("inherited holding description refused: %v", err)
+	}
+	other, err := os.Create(filepath.Join(t.TempDir(), "lock")) // #nosec G304 -- Private test directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	if err := unix.Flock(int(other.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.HoldsExclusive(t.Context(), int(other.Fd())); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("exclusive lock on another file accepted: %v", err)
+	}
+}
+
+func TestHoldsExclusiveRefusesSharedLease(t *testing.T) {
+	d, _ := fixture(t)
+	reader, err := d.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	if err := d.HoldsExclusive(t.Context(), int(reader.file.Fd())); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("shared lease accepted as exclusive: %v", err)
+	}
+}

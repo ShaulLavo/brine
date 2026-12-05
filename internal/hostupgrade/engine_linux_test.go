@@ -82,7 +82,12 @@ func (h *testHost) admissionOpen(t *testing.T) bool {
 	return state.Open
 }
 
-func (h *testHost) Drain(ctx context.Context) (io.Closer, error) {
+type fileLease struct{ f *os.File }
+
+func (l fileLease) Close() error   { return l.f.Close() }
+func (l fileLease) File() *os.File { return l.f }
+
+func (h *testHost) Drain(ctx context.Context) (Lease, error) {
 	f, err := os.OpenFile(h.path("admission.lock"), os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
 		return nil, err
@@ -90,7 +95,7 @@ func (h *testHost) Drain(ctx context.Context) (io.Closer, error) {
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
-			return f, nil
+			return fileLease{f}, nil
 		}
 		select {
 		case <-ctx.Done():
@@ -116,18 +121,13 @@ func (h *testHost) lease() (*os.File, error) {
 	return f, nil
 }
 
-// StageStore holds the exclusive flock itself and refuses while admission
-// is open, as host upgrade-store does.
-func (h *testHost) StageStore(ctx context.Context, _ string) error {
+// StageStore refuses unless the handed lease holds the exclusive flock and
+// admission is closed, as host upgrade-store does.
+func (h *testHost) StageStore(ctx context.Context, _ string, lease *os.File) error {
 	if h.stageErr != nil {
 		return h.stageErr
 	}
-	f, err := os.OpenFile(h.path("admission.lock"), os.O_RDWR|os.O_CREATE, 0600)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := h.holdsExclusive(lease); err != nil {
 		return errors.Join(errStageUnfenced, err)
 	}
 	raw, err := os.ReadFile(h.path("admission.json"))
@@ -143,6 +143,31 @@ func (h *testHost) StageStore(ctx context.Context, _ string) error {
 	}
 	_, err = db.Exec("PRAGMA application_id = 7")
 	return errors.Join(err, db.Close())
+}
+
+// holdsExclusive mirrors admission.Directory.HoldsExclusive for the test
+// host's lock file.
+func (h *testHost) holdsExclusive(lease *os.File) error {
+	probe, err := os.Open(h.path("admission.lock"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = probe.Close() }()
+	if !os.SameFile(mustStat(probe), mustStat(lease)) {
+		return errors.New("not the admission lock")
+	}
+	if syscall.Flock(int(probe.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) == nil {
+		return errors.New("nothing holds the exclusive lease")
+	}
+	return syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+}
+
+func mustStat(f *os.File) os.FileInfo {
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	return info
 }
 
 func (h *testHost) CheckStore(ctx context.Context) error {
@@ -206,7 +231,7 @@ func setup(t testing.TB, root, staged string) *fixture {
 	if err := os.WriteFile(paths.Binary, []byte(legacyBinary), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(paths.Staged(), []byte(staged), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
+	if err := os.WriteFile(stagedPath(paths), []byte(staged), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
 		t.Fatal(err)
 	}
 	for _, name := range []string{"control.db", "control.db-wal"} {
@@ -226,11 +251,19 @@ func setup(t testing.TB, root, staged string) *fixture {
 	if err := host.SetAdmission(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
-	build, err := buildsource.FileSHA256(paths.Staged())
+	return fixtureFor(t, host, paths, stagedPath(paths))
+}
+
+// stagedPath is the fixture's upload attempt.
+func stagedPath(paths Paths) string { return filepath.Join(paths.StageDir(), "brine.attempt1") }
+
+func fixtureFor(t testing.TB, host *testHost, paths Paths, staged string) *fixture {
+	t.Helper()
+	build, err := buildsource.FileSHA256(staged)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{host: host, engine: &Engine{Paths: paths, Host: host, DrainTimeout: 5 * time.Second}, req: Request{Staged: paths.Staged(), Build: build, Source: newSource}}
+	return &fixture{host: host, engine: &Engine{Paths: paths, Host: host, DrainTimeout: 5 * time.Second}, req: Request{Staged: staged, Build: build, Source: newSource}}
 }
 
 // reload rebuilds the fixture over an existing root for a rerun.
@@ -238,11 +271,7 @@ func reload(t testing.TB, root string) *fixture {
 	t.Helper()
 	host := &testHost{root: root}
 	paths := Paths{Binary: host.path("bin/brine"), Dir: host.path("var"), StateDir: host.path("state")}
-	build, err := buildsource.FileSHA256(paths.Staged())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &fixture{host: host, engine: &Engine{Paths: paths, Host: host, DrainTimeout: 5 * time.Second}, req: Request{Staged: paths.Staged(), Build: build, Source: newSource}}
+	return fixtureFor(t, host, paths, stagedPath(paths))
 }
 
 func liveRows(t *testing.T, dir string) string {
@@ -463,14 +492,19 @@ func TestUpgradeHelperProcess(t *testing.T) {
 	}
 	f := reload(t, root)
 	point := os.Getenv(helperPoint)
-	f.engine.Crash = func(at string) {
-		if at == point {
-			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
-			select {}
-		}
-	}
+	f.engine.Crash = killSelfAt(point)
 	outcome, err := f.engine.Run(context.Background(), f.req)
 	t.Fatal("helper finished without reaching", point, outcome, err, errors.Unwrap(err))
+}
+
+func killSelfAt(point string) func(string) {
+	return func(at string) {
+		if at != point {
+			return
+		}
+		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		select {}
+	}
 }
 
 func killAt(t *testing.T, root, point string) {
@@ -518,16 +552,24 @@ func TestUpgradeKilledAtEachStepEndsCoherent(t *testing.T) {
 			killAt(t, root, tt.point)
 			rerun := reload(t, root)
 			_, err := rerun.engine.Run(t.Context(), rerun.req)
-			if tt.code == "" && err != nil {
-				t.Fatal("rerun", err)
-			}
-			if tt.code != "" {
-				if code, _ := upgradeCode(t, err); code != tt.code {
-					t.Fatal("rerun", err)
-				}
-			}
+			assertRerun(t, err, tt.code)
 			assertPair(t, rerun, tt.upgraded)
 		})
+	}
+}
+
+// assertRerun checks a rerun's result: success when want is empty, else the
+// upgrade error code want.
+func assertRerun(t *testing.T, err error, want result.Code) {
+	t.Helper()
+	if want == "" {
+		if err != nil {
+			t.Fatal("rerun", err)
+		}
+		return
+	}
+	if code, _ := upgradeCode(t, err); code != want {
+		t.Fatal("rerun", err)
 	}
 }
 
@@ -538,27 +580,152 @@ func TestUpgradeRetryAfterRollbackReopenKeepsLaterWrites(t *testing.T) {
 	setup(t, root, brokenBinary+"source="+newSource+"\n")
 	killAt(t, root, "rollback_reopened")
 	f := reload(t, root)
+	sentinel := writeSentinel(t, f, "written-after-reopen")
+	_, err := f.engine.Run(t.Context(), f.req)
+	if code, _ := upgradeCode(t, err); code != result.UpgradeRolledBack {
+		t.Fatal("retry", err)
+	}
+	assertSentinel(t, f, sentinel)
+}
+
+// A record write whose directory sync fails may or may not have reached the
+// disk. The updater keeps admission closed and every backup, and the rerun
+// reconciles from the record on disk: publishing rolls both files back,
+// committed finishes.
+func TestUpgradeRecordWriteFailureLeavesStateForTheRerun(t *testing.T) {
+	tests := []struct {
+		state    State
+		step     string
+		upgraded bool
+		code     result.Code
+	}{
+		{Publishing, StepBackup, false, result.UpgradeRolledBack},
+		{Committed, StepVerify, true, ""},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.state), func(t *testing.T) {
+			f := setup(t, t.TempDir(), newBinary)
+			f.engine.Fault = func(point string) error {
+				if point == "journal_renamed:"+string(tt.state) {
+					return errors.New("directory sync failed")
+				}
+				return nil
+			}
+			_, err := f.engine.Run(t.Context(), f.req)
+			code, details := upgradeCode(t, err)
+			if code != result.RecoveryRequired || details == nil || details.Step != tt.step {
+				t.Fatal("record write failure", err)
+			}
+			assertFencedWithBackups(t, f, tt.state)
+			rerun := reloadStaged(t, f, newBinary)
+			_, err = rerun.engine.Run(t.Context(), rerun.req)
+			assertRerun(t, err, tt.code)
+			assertPair(t, rerun, tt.upgraded)
+		})
+	}
+}
+
+// assertFencedWithBackups checks that a failed record write left admission
+// closed, both backups in place and the record in state.
+func assertFencedWithBackups(t *testing.T, f *fixture, state State) {
+	t.Helper()
+	if f.host.admissionOpen(t) {
+		t.Fatal("record write failure reopened admission")
+	}
+	for _, backup := range []string{f.engine.Paths.prevBinary(), f.engine.Paths.prevStore()} {
+		if _, err := os.Lstat(backup); err != nil {
+			t.Fatal("record write failure removed a backup", backup, err)
+		}
+	}
+	record, found, err := readRecord(f.engine.Paths.record())
+	if err != nil || !found || record.State != state {
+		t.Fatal("record on disk", record, found, err)
+	}
+}
+
+// A second upload attempt, such as a retry after a dropped SSH connection,
+// stages its own file. Losing the enrollment lock, it removes only that file
+// and the running upgrade keeps its own.
+func TestConcurrentAttemptKeepsTheRunningUpload(t *testing.T) {
+	f := setup(t, t.TempDir(), newBinary)
+	second := filepath.Join(f.engine.Paths.StageDir(), "brine.attempt2")
+	if err := os.WriteFile(second, []byte(newBinary), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
+		t.Fatal(err)
+	}
+	var secondErr error
+	f.engine.Crash = func(point string) {
+		if point != "fenced" {
+			return
+		}
+		retry := fixtureFor(t, &testHost{root: f.host.root}, f.engine.Paths, second)
+		_, secondErr = retry.engine.Run(t.Context(), retry.req)
+		if _, err := os.Lstat(f.req.Staged); err != nil {
+			t.Error("the losing attempt removed the running upload", err)
+		}
+	}
+	if _, err := f.engine.Run(t.Context(), f.req); err != nil {
+		t.Fatal("running upgrade", err)
+	}
+	if code, _ := upgradeCode(t, secondErr); code != result.Conflict {
+		t.Fatal("concurrent attempt", secondErr)
+	}
+	if _, err := os.Lstat(second); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the losing attempt left its upload", err)
+	}
+	assertPair(t, f, true)
+}
+
+func TestUpgradeRefusesABinaryOutsideTheStageDirectory(t *testing.T) {
+	f := setup(t, t.TempDir(), newBinary)
+	f.req.Staged = f.engine.Paths.Binary
+	_, err := f.engine.Run(t.Context(), f.req)
+	if code, _ := upgradeCode(t, err); code != result.UpgradeRefused {
+		t.Fatal("ran from outside the stage directory", err)
+	}
+	if _, err := os.Lstat(f.engine.Paths.Binary); err != nil {
+		t.Fatal("refusal removed the installed binary", err)
+	}
+}
+
+// A retry after a commit reopened admission finishes without restoring
+// anything, so a write made after the reopen survives.
+func TestUpgradeRetryAfterCommitKeepsLaterWrites(t *testing.T) {
+	root := t.TempDir()
+	setup(t, root, newBinary)
+	killAt(t, root, "reopened")
+	f := reload(t, root)
+	sentinel := writeSentinel(t, f, "written-after-commit")
+	if _, err := f.engine.Run(t.Context(), f.req); err != nil {
+		t.Fatal("retry", err)
+	}
+	assertPair(t, f, true)
+	assertSentinel(t, f, sentinel)
+}
+
+func writeSentinel(t *testing.T, f *fixture, key string) string {
+	t.Helper()
 	if !f.host.admissionOpen(t) {
-		t.Fatal("rollback did not reopen before the kill")
+		t.Fatal("admission closed before the sentinel write")
 	}
 	s, err := store.OpenReadWrite(t.Context(), f.engine.Paths.StateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sentinel, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.Reconcile}, "deploy", "written-after-reopen")
+	sentinel, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.Reconcile}, "deploy", key)
 	if err := errors.Join(err, s.Close()); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.engine.Run(t.Context(), f.req)
-	if code, _ := upgradeCode(t, err); code != result.UpgradeRolledBack {
-		t.Fatal("retry", err)
-	}
-	s, err = store.OpenReadOnly(t.Context(), f.engine.Paths.StateDir)
+	return sentinel.ID
+}
+
+func assertSentinel(t *testing.T, f *fixture, id string) {
+	t.Helper()
+	s, err := store.OpenReadOnly(t.Context(), f.engine.Paths.StateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	if _, err := s.GetOperation(t.Context(), sentinel.ID); err != nil {
-		t.Fatal("retry restored the store over a later write", err)
+	if _, err := s.GetOperation(t.Context(), id); err != nil {
+		t.Fatal("retry lost a write made after the reopen", err)
 	}
 }

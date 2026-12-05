@@ -39,10 +39,10 @@ func TestBindTransportSessionResolvesConfigDirAndSharesAcrossAdapters(t *testing
 	if !isSession(checked.inner) {
 		t.Fatalf("expected *transport.Session, got %T", checked.inner)
 	}
-	if got := operationClientFor(boundDeps, wantPins); got != boundDeps.OperationClient {
+	if got := operationClientFor(boundDeps, "", wantPins); got != boundDeps.OperationClient {
 		t.Fatalf("operationClientFor did not return bound session: %T", got)
 	}
-	if got := logsClientFor(boundDeps, wantPins); got != boundDeps.OperationClient {
+	if got := logsClientFor(boundDeps, "", wantPins); got != boundDeps.OperationClient {
 		t.Fatalf("logsClientFor did not share bound session: %T", got)
 	}
 	if err := closeSession(); err != nil {
@@ -53,7 +53,7 @@ func TestBindTransportSessionResolvesConfigDirAndSharesAcrossAdapters(t *testing
 	}
 
 	// Single-RPC default (no bindTransportSession) returns stateless transport.Client.
-	stateless := operationClientFor(deps, wantPins)
+	stateless := operationClientFor(deps, "", wantPins)
 	checkedStateless, ok := stateless.(sourceCheckedClient)
 	if !ok {
 		t.Fatalf("expected a source-checked client, got %T", stateless)
