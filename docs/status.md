@@ -14,7 +14,8 @@ Brine is pre-1.0 and experimental. It has one maintainer, no release and no tag.
 | --- | --- |
 | Validation and planning, offline and connected | Implemented. |
 | Enrollment, restricted dispatcher, operator permissions | Implemented. |
-| Detached deploy, status, logs, diagnose, reconcile, resolve | Implemented. |
+| One-command deploy (`brine deploy --yes`): review, apply, wait and resume | Implemented. Owns the idempotency key and a resumable client journal; the release commits only after routed HTTPS health passes. |
+| Detached plan, apply, status, logs, diagnose, reconcile, resolve | Implemented. |
 | Config and secret changes, start, stop, restart, rollback | Implemented. |
 | Delivered read-only config files (`[[files]]`) | Implemented with local tests. No physical drill yet. |
 | App removal | Stateless removal and prepared SQLite archive removal are implemented. SQLite removal retains data for thirty days, starts no service, and refuses unsupported engines or missing preparation. Physical archive-removal acceptance remains open. |

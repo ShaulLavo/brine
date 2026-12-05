@@ -71,7 +71,7 @@ func NewRootCommand(deps Dependencies) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "brine",
 		Short:         "Agent-first self-hosted deployments",
-		Long:          "Deploy stateless apps to enrolled Linux servers through Podman, Quadlet/systemd and Caddy. Plan before apply and save the idempotency key. Acceptance is not completion; poll the operation ID. Diagnose and reconcile uncertain outcomes before retrying. Persistent apps use declared databases and immutable replica bindings. Restore tests verify remote recoverability without changing live data. The Charm TUI browses targets, apps, operations and bounded logs, reviews stateless HTTP releases with --spec, resumes operations with --operation, and confirms lifecycle or previous known-good rollback plans.",
+		Long:          "Deploy stateless and persistent apps to enrolled Linux servers through Podman, Quadlet/systemd and Caddy. Start with brine deploy brine.toml --target NAME --yes: it reviews, applies with its own saved idempotency key and waits for the outcome, and the same command resumes after a dropped connection. plan, apply and status are the lower-level steps for tooling. Acceptance is not completion; poll the operation ID. Diagnose and reconcile uncertain outcomes before retrying. Persistent apps use declared databases and immutable replica bindings. Restore tests verify remote recoverability without changing live data. The Charm TUI browses targets, apps, operations and bounded logs, reviews stateless HTTP releases with --spec, resumes operations with --operation, and confirms lifecycle or previous known-good rollback plans.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {

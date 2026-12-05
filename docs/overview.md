@@ -30,8 +30,8 @@ Brine is pre-1.0 and experimental. Output above is trimmed from a real run.
 
 ## Why Brine
 
-- **Plan, then apply.** `brine plan` saves a plan on the server. `brine apply PLAN_ID` runs that plan after checking it is still fresh and still allowed by the operator policy.
-- **Safe to retry.** You choose an idempotency key before `apply`. If the connection drops, the same key finds the same operation instead of starting a second one. Accepted does not mean finished: you poll `brine status --operation ID`.
+- **One command to deploy.** `brine deploy brine.toml --target NAME --yes` reviews a plan, applies it and waits until the release passes its HTTPS health check through Caddy. Underneath, `brine plan` saves a plan on the server and `brine apply PLAN_ID` runs it after checking it is still fresh and still allowed by the operator policy.
+- **Safe to retry.** Every apply carries an idempotency key, and `brine deploy` saves its own. If the connection drops, running the same command again finds the same operation instead of starting a second one.
 - **Narrow credentials.** The deploy key can run one forced command, `brine host serve`. It gets no shell, no Podman socket and no root. The operator policy decides which images, domains and secrets it can use.
 - **Built for agents.** `--json` prints exactly one envelope on stdout. `--no-input` forbids prompts. Exit codes separate usage errors (2), policy refusals (4), stale plans (5) and "recover first" (6).
 - **Existing tools underneath.** Caddy for HTTPS, rootless Podman with Quadlet and systemd for containers, SQLite for control state, and Litestream for app databases.
@@ -63,7 +63,7 @@ There are no release binaries yet, so building from source is the only install p
 ## What you can do
 
 - Preview a deploy without a server: [Getting started](getting-started.md)
-- Enroll a server, then plan, apply, roll back and remove an app: [Deploy an app](guides/deploy-an-app.md)
+- Enroll a server, then deploy, roll back and remove an app: [Deploy an app](guides/deploy-an-app.md)
 - Give an app a SQLite database with backups: [Using a database](using-a-database.md)
 - Fix a failed or stuck operation: [Troubleshooting](troubleshooting.md)
 - Look up a command, flag or config key: [Commands](reference/commands.md), [Configuration](reference/configuration.md)
