@@ -89,7 +89,7 @@ func deployReviewBudgetCase(t *testing.T, op string, args any) {
 	runner := &deployReviewBudgetRunner{}
 	client := Client{KnownHostsDir: dir, Runner: runner, LookPath: func(string) (string, error) { return "/fixture/ssh", nil }}
 	started := time.Now()
-	response, err := client.Call(t.Context(), validTarget(), dispatch.Request{SchemaVersion: 1, Op: op, RequestID: "budget", Args: raw})
+	response, err := client.Call(t.Context(), validTarget(), dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: op, RequestID: "budget", Args: raw})
 	if err != nil || !response.OK {
 		t.Fatal(op, err, response.Error)
 	}

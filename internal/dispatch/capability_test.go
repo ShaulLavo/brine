@@ -115,7 +115,7 @@ func assertReconcileDryRunCapability(t *testing.T, dry bool) {
 		return configured, nil
 	}
 	raw, _ := json.Marshal(ReconcileArgs{DryRun: dry})
-	request, err := EncodeRequest(Request{SchemaVersion: SchemaVersion, Op: "reconcile", RequestID: "reconcile-cap", Args: raw})
+	request, err := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: SchemaVersion, Op: "reconcile", RequestID: "reconcile-cap", Args: raw})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func assertMissingAuthorizerRefused(t *testing.T, op string, arg any) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := EncodeRequest(Request{SchemaVersion: SchemaVersion, Op: op, RequestID: "no-auth", Args: raw})
+	request, err := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: SchemaVersion, Op: op, RequestID: "no-auth", Args: raw})
 	if err != nil {
 		t.Fatal(err)
 	}

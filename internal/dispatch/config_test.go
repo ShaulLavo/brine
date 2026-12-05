@@ -27,7 +27,7 @@ func TestConfigLifecycleAndSecretRequestBoundaries(t *testing.T) {
 		{"secret_set", `{"app":"hello","reference":"hello-token","value":"cHJpdmF0ZQ==","value":"cHJpdmF0ZQ=="}`, false},
 	} {
 		t.Run(tc.op+tc.args, func(t *testing.T) {
-			raw, _ := json.Marshal(Request{SchemaVersion: 1, Op: tc.op, RequestID: "request", Args: json.RawMessage(tc.args)})
+			raw, _ := json.Marshal(Request{Source: "fixture+test", SchemaVersion: 1, Op: tc.op, RequestID: "request", Args: json.RawMessage(tc.args)})
 			_, err := DecodeRequest(raw)
 			if tc.valid && err != nil || !tc.valid && err == nil {
 				t.Fatal("unexpected decoding", err)

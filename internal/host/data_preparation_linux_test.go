@@ -124,7 +124,7 @@ func TestConnectedPreparationPlansWithoutAllocationThenAppliesExactIDs(t *testin
 	// A rejected alternate declaration may neither append a reservation nor poison
 	// the original immutable candidate writer database set.
 	request, _ := json.Marshal(dispatch.PlanArgs{Spec: renamed})
-	wire, _ := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: 1, Op: "data_prepare_plan", RequestID: "rename", Args: request})
+	wire, _ := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "data_prepare_plan", RequestID: "rename", Args: request})
 	if _, err = r.server.Handle(ctx, strings.NewReader(string(wire))); err == nil {
 		t.Fatal("renamed database preparation accepted")
 	}

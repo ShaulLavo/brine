@@ -76,7 +76,7 @@ type Host interface {
 	// Ping and FollowUp send a request to the installed binary as the
 	// runner through the forced command's dispatch entry point.
 	Ping(context.Context) (dispatch.PingData, error)
-	FollowUp(context.Context) error
+	FollowUp(ctx context.Context, source string) error
 	// Runner returns the runner's uid and gid; Owner is root's.
 	Runner() (uid, gid int, err error)
 	Owner() (uid, gid int)
@@ -408,7 +408,7 @@ func (e *Engine) finish(ctx context.Context, r Record) (Outcome, error) {
 		return unverified(StepReopen, err)
 	}
 	e.crash("reopened")
-	if err := e.Host.FollowUp(ctx); err != nil {
+	if err := e.Host.FollowUp(ctx, r.Source); err != nil {
 		return unverified(StepFollowUp, err)
 	}
 	if err := e.cleanup(); err != nil {

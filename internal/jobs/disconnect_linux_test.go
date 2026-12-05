@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -169,7 +170,7 @@ func TestDetachedProcessHelper(t *testing.T) {
 			os.Exit(11)
 		}
 		service := jobs.Service{Store: store, Requester: "fixture", Launcher: systemd.NewJobLauncher(session, 1234)}
-		deps := cli.Dependencies{Context: context.Background(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Version: "fixture", HostUID: func() int { return 1234 }, HostJobs: service, HostAuthorization: func(context.Context, dispatch.Class) error { return nil }}
+		deps := cli.Dependencies{Context: context.Background(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Version: "fixture", BuildSettings: []debug.BuildSetting{{Key: "vcs.revision", Value: "1111111111111111111111111111111111111111"}}, HostUID: func() int { return 1234 }, HostJobs: service, HostAuthorization: func(context.Context, dispatch.Class) error { return nil }}
 		os.Exit(result.ExitCode(cli.Execute(deps, []string{"host", "serve"})))
 	case "systemd-run":
 		raw, err := io.ReadAll(os.Stdin)
@@ -237,7 +238,7 @@ func TestDispatcherJobSurvivesSSHParentExitAndCollection(t *testing.T) {
 	defer cancel()
 	parent := exec.CommandContext(ctx, binary, "-test.run=^TestDetachedProcessHelper$")
 	parent.Env = append(os.Environ(), "BRINE_JOB_HELPER=ssh-parent", "BRINE_JOB_DIR="+dir)
-	parent.Stdin = strings.NewReader(`{"schema_version":1,"op":"apply","request_id":"disconnect-fixture","args":{"plan_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","idempotency_key":"fixture-key"}}`)
+	parent.Stdin = strings.NewReader(`{"schema_version":1,"op":"apply","request_id":"disconnect-fixture","source":"fixture+1111111111111111111111111111111111111111","args":{"plan_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","idempotency_key":"fixture-key"}}`)
 	var stdout, stderr bytes.Buffer
 	parent.Stdout = &stdout
 	parent.Stderr = &stderr
@@ -270,7 +271,7 @@ func TestDispatcherJobSurvivesSSHParentExitAndCollection(t *testing.T) {
 		t.Fatalf("unit not collected: %v", err)
 	}
 	service := jobs.Service{Store: disconnectStore{dir: dir}}
-	input := `{"schema_version":1,"op":"operation","request_id":"poll","args":{"operation_id":"op1","after_cursor":0}}`
+	input := `{"schema_version":1,"op":"operation","request_id":"poll","source":"fixture+test","args":{"operation_id":"op1","after_cursor":0}}`
 	response, err = dispatch.NewServer("fixture", nil).WithJobs(service, nil).Handle(context.Background(), strings.NewReader(input))
 	if err != nil {
 		t.Fatal(err)

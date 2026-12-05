@@ -41,7 +41,7 @@ func TestApplyAndOperationThroughSSHTransport(t *testing.T) {
 	stub := &operationStub{}
 	runner := &dispatcherSSH{server: dispatch.NewServer("fixture", nil).WithJobs(stub, func(context.Context, dispatch.Class) error { return nil })}
 	client := Client{Runner: runner, KnownHostsDir: filepath.Join(t.TempDir(), "pins"), LookPath: func(string) (string, error) { return "/fixture/ssh", nil }}
-	response, err := client.Call(context.Background(), validTarget(), dispatch.Request{SchemaVersion: 1, Op: "apply", RequestID: "apply1", Args: json.RawMessage(`{"plan_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","idempotency_key":"key1"}`)})
+	response, err := client.Call(context.Background(), validTarget(), dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "apply", RequestID: "apply1", Args: json.RawMessage(`{"plan_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","idempotency_key":"key1"}`)})
 	if err != nil || !stub.applied {
 		t.Fatal("apply not transported", err)
 	}
@@ -49,7 +49,7 @@ func TestApplyAndOperationThroughSSHTransport(t *testing.T) {
 	if !ok || accepted.Status != "accepted" || accepted.OperationID != "op1" {
 		t.Fatalf("%+v", response)
 	}
-	response, err = client.Call(context.Background(), validTarget(), dispatch.Request{SchemaVersion: 1, Op: "operation", RequestID: "poll1", Args: json.RawMessage(`{"operation_id":"op1","after_cursor":42}`)})
+	response, err = client.Call(context.Background(), validTarget(), dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "operation", RequestID: "poll1", Args: json.RawMessage(`{"operation_id":"op1","after_cursor":42}`)})
 	if err != nil {
 		t.Fatal(err)
 	}

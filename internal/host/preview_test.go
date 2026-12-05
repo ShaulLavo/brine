@@ -83,7 +83,7 @@ func assertPreviewNeverInitializesDatabase(t *testing.T, fixture string) {
 	}
 	server := dispatch.NewServer("fixture", nil)
 	server.Factory = f.Build
-	data, _ := json.Marshal(dispatch.Request{SchemaVersion: dispatch.SchemaVersion, RequestID: "preview", Op: "reconcile", Args: json.RawMessage(`{"dry_run":true}`)})
+	data, _ := json.Marshal(dispatch.Request{Source: "fixture+test", SchemaVersion: dispatch.SchemaVersion, RequestID: "preview", Op: "reconcile", Args: json.RawMessage(`{"dry_run":true}`)})
 	response, err := server.Handle(context.Background(), bytes.NewReader(data))
 	if err != nil || !response.OK {
 		t.Fatalf("preview: %#v %v", response, err)

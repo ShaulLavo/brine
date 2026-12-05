@@ -228,7 +228,7 @@ func (r *deployRig) tryCall(t *testing.T, op string, args any) (result.Envelope,
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: 1, Op: op, RequestID: "fixture", Args: raw})
+	request, err := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: op, RequestID: "fixture", Args: raw})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestPlanningDependenciesFailClosed(t *testing.T) {
 			}
 			r.server.Planner = s
 			raw, _ := json.Marshal(dispatch.PlanArgs{Spec: r.spec})
-			request, _ := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: 1, Op: "plan", RequestID: "fixture", Args: raw})
+			request, _ := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "plan", RequestID: "fixture", Args: raw})
 			envelope, err := r.server.Handle(context.Background(), bytes.NewReader(request))
 			if err == nil || envelope.OK {
 				t.Fatal("missing dependency accepted")
@@ -376,7 +376,7 @@ func TestApplyAuthorizationFailsClosed(t *testing.T) {
 			}
 			r.server = r.server.WithJobs(jobs.Service{Store: service.Store, Launcher: r.launcher, Requester: service.Requester}, service.Authorize)
 			raw, _ := json.Marshal(dispatch.ApplyArgs{PlanID: p.PlanID, IdempotencyKey: "fixture-key"})
-			request, _ := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: 1, Op: "apply", RequestID: "fixture", Args: raw})
+			request, _ := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "apply", RequestID: "fixture", Args: raw})
 			response, err := r.server.Handle(context.Background(), bytes.NewReader(request))
 			if err == nil || response.OK || len(r.launcher.ids) != 0 {
 				t.Fatal("unauthorized apply launched")

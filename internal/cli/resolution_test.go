@@ -26,7 +26,7 @@ func TestResolveCLIUsesClosedAcceptanceProtocol(t *testing.T) {
 		if request.Op != "resolve" || json.Unmarshal(request.Args, &args) != nil || args.OperationID != "source-operation" || args.IdempotencyKey != "stable-key" {
 			t.Fatalf("request %+v", request)
 		}
-		if _, err := dispatch.EncodeRequest(request); err != nil {
+		if _, err := dispatch.EncodeRequest(boundRequest(request)); err != nil {
 			t.Fatal(err)
 		}
 		return result.Success("brine resolve", jobs.Accepted{Status: "accepted", OperationID: "resolution-job"}), nil

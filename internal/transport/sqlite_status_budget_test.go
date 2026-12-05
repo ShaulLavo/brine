@@ -67,7 +67,7 @@ func sqliteStatusTransportCase(t *testing.T, cancelParent bool) {
 		ctx, cancel = context.WithDeadline(ctx, deadline)
 	}
 	started := time.Now()
-	response, err := client.Call(ctx, validTarget(), dispatch.Request{SchemaVersion: 1, Op: "sqlite_backup_status", RequestID: "budget", Args: json.RawMessage(`{"app":"example","database":"main"}`)})
+	response, err := client.Call(ctx, validTarget(), dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "sqlite_backup_status", RequestID: "budget", Args: json.RawMessage(`{"app":"example","database":"main"}`)})
 	cancel()
 	if runner.calls != 1 {
 		t.Fatal("status retried")

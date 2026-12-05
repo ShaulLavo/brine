@@ -30,7 +30,7 @@ func TestReconcileDispatcherAuthorizationAndRoundTrip(t *testing.T) {
 	server.Reconciler = f
 	request := func(dry bool) []byte {
 		args, _ := json.Marshal(ReconcileArgs{DryRun: dry})
-		raw, err := EncodeRequest(Request{SchemaVersion: 1, Op: "reconcile", RequestID: "request", Args: args})
+		raw, err := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: 1, Op: "reconcile", RequestID: "request", Args: args})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestReconcileDispatcherAuthorizationAndRoundTrip(t *testing.T) {
 }
 func TestReconcileRejectsUntrustedControls(t *testing.T) {
 	for _, args := range []string{`{}`, `{"dry_run":null}`, `{"dry_run":"true"}`, `{"dry_run":true,"operation_id":"other"}`, `{"dry_run":false,"command":"start"}`, `{"dry_run":true,"dry_run":false}`} {
-		raw, _ := json.Marshal(Request{SchemaVersion: 1, Op: "reconcile", RequestID: "request", Args: json.RawMessage(args)})
+		raw, _ := json.Marshal(Request{Source: "fixture+test", SchemaVersion: 1, Op: "reconcile", RequestID: "request", Args: json.RawMessage(args)})
 		if _, err := DecodeRequest(raw); err == nil {
 			t.Fatalf("accepted %s", args)
 		}

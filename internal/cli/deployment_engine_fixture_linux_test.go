@@ -395,7 +395,7 @@ func (f *deploymentEngineFixture) Call(ctx context.Context, selected transport.T
 	f.mu.Lock()
 	f.requests = append(f.requests, saved)
 	f.mu.Unlock()
-	raw, err := dispatch.EncodeRequest(request)
+	raw, err := dispatch.EncodeRequest(boundRequest(request))
 	if err != nil {
 		return result.Envelope{}, err
 	}
