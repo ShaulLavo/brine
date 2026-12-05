@@ -2,9 +2,9 @@ import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { compare, command, unchanged, withCleanSource, verifyDirectory, releaseVersion, releaseFiles } from "./build-release.ts";
 
-// The release switch. Publication stays off until the owner approves the first public tag.
-// Turning it on is a reviewed one-line change, made in the same PR that bumps cli.Version to that tag.
-export const publishReleases = false;
+// The release switch. The owner approved v0.1.77 as the first public tag on 2026-12-05.
+// Setting it false stops publication without touching the rest of CI.
+export const publishReleases = true;
 
 const repository = "ShaulLavo/brine";
 const apiRoot = `https://api.github.com/repos/${repository}`;

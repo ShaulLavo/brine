@@ -5,8 +5,13 @@ The version bump is the release. `cli.Version` in `internal/cli/root.go` is a pl
 whose version has no GitHub release yet, the same `ci.yml` run publishes it as
 `v<version>`.
 
-Publication is switched off. Brine has no release yet, and the owner has not
-approved the first public tag. See [Turn publication on](#turn-publication-on).
+The owner approved `v0.1.77` as Brine's first tagged release on 2026-12-05.
+It is published by main CI on the merge commit of the PR that introduced this
+flow. Every later "Prepare 0.1.x" version bump publishes the same way.
+
+Releases stay rare: cut one about weekly, or when a consumer needs a fix. Before
+1.0 every release is a patch bump (`0.1.77`, `0.1.78`, ...). Feature PRs never
+change the version.
 
 ## Artifacts
 
@@ -41,7 +46,7 @@ release assets instead.
 
 ## How a release is published
 
-1. A PR bumps `cli.Version`, for example to `0.1.77`. Feature PRs never change it.
+1. A "Prepare 0.1.x" PR bumps `cli.Version` by one patch, for example to `0.1.78`.
 2. The PR merges and main CI runs on the merge commit.
 3. After every required job passes, the `release` job runs `release.ts decide`.
    If the version already has a release, it stops. If a `v<version>` tag exists
@@ -67,14 +72,12 @@ check is dropped on purpose, because Brine has no users yet and the attestation
 binds each file to this workflow and commit. Reproducibility is still checked,
 locally, whenever a PR changes the build script (below).
 
-### Turn publication on
+### Stop publication
 
-Publication is the `publishReleases` constant in `scripts/release.ts`. It ships
-`false`. While off, the `release` job only reports that publication is switched
-off and builds nothing. Turn it on in the same reviewed PR that bumps
-`cli.Version` to the approved first tag, `0.1.77`, by setting
-`publishReleases = true` and updating the helper test that asserts it is off.
-That PR's merge commit is the first release.
+Publication is the `publishReleases` constant in `scripts/release.ts`, now
+`true`. Setting it `false` in a reviewed PR (and updating the helper test that
+asserts its value) stops publication. The `release` job then only reports that
+publication is off, builds nothing and makes no GitHub API read.
 
 ## Check reproducibility locally
 

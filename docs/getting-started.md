@@ -16,7 +16,7 @@ go build -o brine ./cmd/brine
 You see the version and the source it was built from, the version plus the Git commit. A build with uncommitted changes claims no source:
 
 ```text
-brine 0.1.76
+brine 0.1.77
 source unknown (built from a modified tree)
 ```
 

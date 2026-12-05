@@ -10,8 +10,8 @@ const sha = "a".repeat(40);
 const context = { GITHUB_REPOSITORY: "ShaulLavo/brine", GITHUB_SHA: sha, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
 const notFound = { status: 404, value: { message: "Not Found" } };
 
-test("publication ships switched off until the owner approves the first tag", () => {
-  expect(publishReleases).toBe(false);
+test("publication is switched on after the owner approved v0.1.77 as the first tag", () => {
+  expect(publishReleases).toBe(true);
 });
 
 test("the checked-out version is a plain release version and names its tag", () => {
@@ -69,7 +69,12 @@ test("the release job runs after the complete gate on main pushes only, with sco
   expect(steps[decide]?.run).toBe("bun scripts/release.ts decide");
   for (const step of steps.slice(decide + 1)) expect(step.if).toBe("steps.decide.outputs.publish == 'true'");
   expect(steps.filter(step => typeof step.run === "string" && step.run.includes("build-release.sh"))).toHaveLength(1);
-  const attest = steps.find(step => typeof step.uses === "string" && step.uses.startsWith("actions/attest-build-provenance@"));
+  const build = steps.findIndex(step => step.run === 'bash scripts/build-release.sh "$RUNNER_TEMP/release"');
+  const attestIndex = steps.findIndex(step => typeof step.uses === "string" && step.uses.startsWith("actions/attest-build-provenance@"));
+  expect(decide).toBeLessThan(build);
+  expect(build).toBeLessThan(attestIndex);
+  expect(attestIndex).toBe(steps.length - 2);
+  const attest = steps[attestIndex];
   const subjects = object(object(attest).with)["subject-path"];
   if (typeof subjects !== "string") throw new Error("missing attestation subjects");
   expect(subjects.trim().split("\n").map(line => line.split("/").at(-1))).toEqual([

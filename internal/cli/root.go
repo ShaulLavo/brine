@@ -17,7 +17,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const Version = "0.1.76"
+const Version = "0.1.77"
 
 // Dependencies supplies the process resources and services used by commands.
 // Callers provide every field. Execute owns presentation; callers own exit status.

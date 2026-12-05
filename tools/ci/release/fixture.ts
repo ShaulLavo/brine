@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { digest, goPin, source, targets } from "../../../scripts/build-release.ts";
 
 const roots: string[] = [];
-export const switchedOff = "export const publishReleases = false;";
+const switchedOn = "export const publishReleases = true;";
 export function cleanupFixtures() {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 }
@@ -24,8 +24,8 @@ export function releaseFixture(options: { publish?: boolean } = {}) {
   mkdirSync(join(checkout, "internal/cli"), { recursive: true });
   cpSync(join(repo, "scripts/build-release.ts"), join(checkout, "scripts/build-release.ts"));
   const release = readFileSync(join(repo, "scripts/release.ts"), "utf8");
-  if (!release.includes(switchedOff)) throw new Error("release switch moved");
-  writeFileSync(join(checkout, "scripts/release.ts"), options.publish === false ? release : release.replace(switchedOff, "export const publishReleases = true;"));
+  if (!release.includes(switchedOn)) throw new Error("release switch moved");
+  writeFileSync(join(checkout, "scripts/release.ts"), options.publish === false ? release.replace(switchedOn, "export const publishReleases = false;") : release);
   cpSync(join(repo, "tools/ci/release/api.fixture.ts"), join(checkout, "scripts/api-fixture.ts"));
   writeFileSync(join(checkout, "internal/cli/root.go"), 'const Version = "0.1.74"\n');
   writeFileSync(join(checkout, "mise.toml"), '[tools]\ngo = "1.27.4"\n');

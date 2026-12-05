@@ -101,8 +101,25 @@ test("decide reports publish for an unreleased version and skips a released one"
     expect(result.exitCode).toBe(0);
     expect(readFileSync(output, "utf8")).toBe(want);
   }
-  expect(releaseCommand(fixture, "decide", [], "tag-elsewhere").exitCode).toBe(1);
+  for (const mode of ["tag-elsewhere", "tag-annotated"]) {
+    const output = join(fixture.root, `output-${mode}`);
+    const refused = releaseCommand(fixture, "decide", [], mode, { GITHUB_OUTPUT: output });
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr.toString()).toContain("tag exists at another commit; refusing to publish");
+    expect(existsSync(output)).toBe(false);
+  }
 });
+
+for (const mode of ["tag-elsewhere", "tag-annotated", "existing"]) {
+  test(`publication names its refusal for ${mode}`, async () => {
+    const fixture = releaseFixture();
+    const directory = await artifacts(fixture);
+    const result = releaseCommand(fixture, "publish", [directory], mode);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(mode === "existing" ? `${fixture.tag} is already released` : "tag exists at another commit");
+    expect(calls(fixture.root)).not.toContain("publish");
+  });
+}
 
 for (const mode of ["existing", "unknown", "tag-elsewhere", "tag-annotated", "malformed", "stream-error"]) {
   test(`publication refuses ${mode} without publisher or response-body disclosure`, async () => {
