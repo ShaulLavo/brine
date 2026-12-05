@@ -93,7 +93,7 @@ func ExecuteWithRuntime(deps Dependencies, args []string, lifecycle RuntimeLifec
 		failureData = deployment.machineFailureData()
 	}
 	var task *acceptedTaskFailure
-	if errors.As(err, &task) {
+	if deployment == nil && errors.As(err, &task) {
 		failureData = task.accepted
 		_, _ = fmt.Fprintf(deps.Stderr, "operation_id=%s\n", task.accepted.OperationID)
 	}
