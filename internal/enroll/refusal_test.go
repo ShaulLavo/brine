@@ -105,20 +105,19 @@ func refusedFactsOf(t *testing.T, err error) []result.RefusedFact {
 	return details.Facts
 }
 
-func TestRefusalsOutsideTheVocabularyPanic(t *testing.T) {
+func TestRefusalsOutsideTheVocabularyAreInternalErrors(t *testing.T) {
 	for _, tt := range [][2]string{{"packages.docker", "missing"}, {"versions.podman", "timed out"}} {
-		if !panicsOnAdd(tt[0], tt[1]) {
-			t.Errorf("add(%q, %q) accepted a refusal outside the vocabulary", tt[0], tt[1])
+		r := refusals{}
+		r.add("versions.caddy", "unknown")
+		r.add(tt[0], tt[1])
+		err := result.Classify(r.err())
+		if err.Code() != result.InternalError || err.Details() != nil {
+			t.Errorf("%s %s: code %s details %#v, want internal_error without facts", tt[0], tt[1], err.Code(), err.Details())
 		}
 	}
-	if panicsOnAdd("versions.podman", "unknown") {
-		t.Fatal("add rejected a listed refusal")
+	var listed refusals
+	listed.add("versions.podman", "unknown")
+	if result.Classify(listed.err()).Code() != result.EnrollmentRefused {
+		t.Fatal("a listed refusal was not published")
 	}
-}
-
-func panicsOnAdd(fact, reason string) (panicked bool) {
-	defer func() { panicked = recover() != nil }()
-	var r refusals
-	r.add(fact, reason)
-	return false
 }
