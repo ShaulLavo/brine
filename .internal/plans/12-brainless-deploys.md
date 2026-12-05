@@ -1,6 +1,6 @@
 # 12. Brainless deploys and upgrades
 
-Status: **Draft for review (round 3).** Written 2026-12-05 on the owner's ask: "Why is brine so hard to deploy to
+Status: **Approved for slices A, B, C, E and F** after three Sol review rounds (2026-12-05). Section 1's upgrade recovery, version identity and fenced probe were revised after round 3 and need one narrow check before slice D starts. Written on the owner's ask: "Why is brine so hard to deploy to
 we need to make it brainless."
 
 Goal: deploying an app and upgrading Brine on a host are each one command an agent runs without a
@@ -98,11 +98,15 @@ Non-goals (reviewers should not ask for machinery here):
    host checks the staged bytes against it, then runs `STAGED host upgrade` as root. The **new**
    binary drives the upgrade, so no old version needs to know how.
 
-**Build identity.** Every binary reports its own executable SHA-256 (hashed from
-`/proc/self/exe` at startup) as `build`. The v1 `ping` request is frozen across future protocol
-changes and its response gains an optional `build` field, decoded tolerantly. An older host that
-answers with a version only is a diagnostic fallback: enough for the mismatch message, and accepted
-when verifying a rollback to the old binary, whose hash the record already holds.
+**Compatibility identity.** Client and host match when their `source` is equal: the version string
+plus the VCS revision from `debug.ReadBuildInfo`, the same on every platform. Release builds and
+`--host-binary` builds must come from a clean tree (no `vcs.modified`); a dirty build refuses to be
+used as a host binary. The executable SHA-256 is separate and only verifies that the installed host
+file is the artifact that was staged. The v1 `ping` request is frozen across future protocol
+changes and its response gains optional `source` and `build` (executable hash) fields, decoded
+tolerantly. `brine deploy` and every connected command compare `source`; an older host that
+answers with a version only is a diagnostic fallback for the mismatch message, whose remedy is the
+full `brine upgrade --target NAME --admin DEST` command.
 
 `brine host upgrade` on the host is a small state machine with a durable record
 (`/var/lib/brine/upgrade.json`, root-owned, fsynced, written before anything else changes). Running
@@ -119,21 +123,29 @@ rolls back. Steps:
    `VACUUM INTO` a staged copy, migrate it as the runner, checkpoint and close it, and run the
    store's open-time checks on it. Make both rollback sources durable before anything moves:
    `brine.prev` (with its hash) and `control.db.prev`, fsynced with their directory. Record
-   `publishing` durably.
+   `publishing` durably. A failure or kill before this point only discards staging and reopens.
 3. **Publish.** Rename the staged binary and the migrated store into place (same directory, runner
-   ownership and modes, stale `-wal`/`-shm` removed, directory fsynced), recording each rename.
-   Lock files keep their inodes; they are never copied or replaced.
-4. **Verify, still fenced.** `host init-store --check` as the runner, and a fresh restricted login
-   with the pinned deploy key whose `ping` reports the new build. Then record `committed` durably.
+   ownership and modes, stale `-wal`/`-shm` removed, directory fsynced). Recovery from `publishing`
+   restores both files, so individual renames are not journalled. Lock files keep their inodes;
+   they are never copied or replaced.
+4. **Verify, still fenced.** `host init-store --check` as the runner, and the installed binary run
+   as the runner through the same dispatch entry point the forced command uses, answering a `ping`
+   with the expected `source` and `build`. The forced command's path is fixed and unchanged, so this
+   proves what a restricted login will run without the host needing the deploy key. Then record
+   `committed` durably.
    Only after that is admission reopened. From `committed` on there is no rollback: a later
    failure (reopen, or the follow-up store-backed restricted read, since `ping` bypasses the runtime
    factory) is reported as a committed upgrade that needs diagnosis, because deploys may already
-   have written to the new store.
-5. **Rollback** (any failure before `committed`, or a retry that finds the record before it)
-   restores `brine.prev` and `control.db.prev` the same way, verifies them as in step 4 against the
-   recorded old hash, reopens admission and exits non-zero naming the failed step. A retry that
-   finds `committed` only reopens admission and runs the follow-up read. The record is deleted at
-   the end of either path.
+   have written to the new store. The client then does a real restricted login with the deploy key
+   and reports it the same way; the host never waits on the client while fenced, so a client
+   disconnect cannot hold the fence.
+5. **Rollback** (any failure in `publishing`, or a retry that finds `publishing`) restores
+   `brine.prev` and `control.db.prev` the same way, verifies them as in step 4 against the recorded
+   old hash, records `rolled_back` durably, and only then reopens admission and exits non-zero
+   naming the failed step. A retry that finds `rolled_back` or `committed` never touches the files
+   again: it only reopens admission (and, for `committed`, runs the follow-up read). The record and
+   backups are deleted after that. Tests kill the updater during restore and after a rollback has
+   reopened admission.
 
 Apps keep running: no Podman unit or Caddy generation is touched. The promise is **no planned app
 restarts**. A restart that happens anyway during the pause (a crash, a reboot) of an app or replica
@@ -189,8 +201,9 @@ skill lead with `brine deploy` instead of plan → key → apply → poll.
    `brine upgrade --target NAME` or `install brine vX` command. Deploy never upgrades.
 2. Builds with one builder, `podman build --platform <host platform>`, tags by git SHA, pushes with
    the local Podman login and reads the pushed manifest digest.
-3. Records the pushed digest in a small client build record keyed by target, app and git SHA, an
-   identity known before building, so a retry with the same commit skips the build and push.
+3. Requires a clean build context (no uncommitted changes under `context`), then records the
+   pushed digest in a small client build record keyed by target, app and git SHA, an identity known
+   before building, so a retry with the same commit skips the build and push.
 4. Produces the wire spec: the original TOML with `[build]` removed and
    `image = "repo@sha256:…"`, with files and schema references resolved against the original
    spec path. That goes through the existing deploy engine and its existing resume journal, since
@@ -206,7 +219,8 @@ strict current-protocol decoder, so an older or newer host still yields a usable
 **Private pulls.** One root-managed, runner-readable registry auth file is the single credential
 source for both halves: the host's registry resolver (manifest and config fetch during planning
 and deployment review, `internal/host/registry.go`) and the runner's Podman pull (`--authfile`,
-`internal/podman/podman.go`). Digest verification is unchanged. `brine host registry-login
+`internal/podman/podman.go`, including the post-pull `manifest inspect`). Digest verification is
+unchanged. `brine host registry-login
 REGISTRY` over the admin transport writes it from bounded private stdin, using Podman's auth file
 format. Agents rotate it, like other Brine-managed secrets. It is an admin command, not a
 `permissions` action, because D8 keeps secret values out of the permissions path; D8 gets a
@@ -225,9 +239,9 @@ binary artifact. The job enables `/dev/kvm` and fails loudly if it is absent.
 
 Legs on one VM: enroll with the baseline release → deploy the fixture → `brine upgrade` to the PR
 build (with a persistent app restarted mid-pause, then started explicitly) → `brine deploy` a
-changed image → config change → rollback. A second, untouched enrollment on a fresh VM runs
-`enroll --undo` (deploys change the store proof undo requires). The fixture registry denies
-anonymous reads once slice E lands.
+changed image → config change → rollback. A second, untouched enrollment with the PR binary on a
+fresh VM runs `enroll --undo` (deploys change the store proof undo requires). Once slice E lands,
+the baseline deploy pulls anonymously and every deploy after the upgrade requires credentials.
 
 It runs on hosted `ubuntu-24.04` for PRs that touch Go code, the harness or workflow inputs, and is
 part of the aggregate required gate. Positive control: reverting #256 locally must fail the
@@ -268,11 +282,11 @@ D and F change host behaviour and merge only after Relay reports its vps window 
 - **A. Teach the existing deploy.** Guide, `docs/status.md` and the deploy skill reference lead with
   `brine deploy --yes`. Docs only.
 - **B. Release binaries.** Version scheme, publish in main CI (off until the owner approves
-  `v0.1.77`), delete `release.yml`, executable hash as build identity, README install.
+  `v0.1.77`), delete `release.yml`, `source` identity in `brine version`, README install.
 - **C. Smoke VM.** Harness in repo, CI job in the aggregate gate, fixture app and registry, against
   current behaviour (no upgrade leg yet).
 - **D. Store migrations + `brine upgrade`.** Migration runner, v38 fixture, test-only step, durable
-  upgrade record, kill-point tests, client command, frozen v1 ping with `build`, mismatch error row;
+  upgrade record, kill-point tests, client command, frozen v1 ping with `source` and `build`, mismatch error row;
   delete the runbook. Smoke adds the upgrade leg.
 - **E. Private pulls.** Shared auth file for resolver and pull, `host registry-login`, D8
   amendment; smoke registry denies anonymous reads.
@@ -281,8 +295,8 @@ D and F change host behaviour and merge only after Relay reports its vps window 
 ## Verification gates
 
 - Slice D: populated-fixture migrate and rollback with CLI reads; kill the updater at each recorded
-  step, including between a rename and its record update and between `committed` and reopen, and
-  prove a rerun ends with a coherent pair; a migration error rolls back; a launch accepted just
+  step, during restore, after a rollback reopened admission and between `committed` and reopen, and
+  prove a rerun ends with a coherent pair and never re-restores; a migration error rolls back; a launch accepted just
   before the fence is refused with its reconcile command; a persistent app restart during the pause
   fails closed and an explicit start succeeds after reopen.
 - Slice E: a deploy against a registry that denies anonymous reads plans, pulls and runs.
