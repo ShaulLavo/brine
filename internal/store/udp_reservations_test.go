@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -75,12 +76,8 @@ func TestUDPRealSQLiteReservationInvariants(t *testing.T) {
 			t.Fatalf("accepted illegal reservation mutation: %s", query)
 		}
 	}
-	if err := insertUDPFixture(t, s, "udp-other", "other", op, 4433); err == nil {
-		t.Fatal("duplicate endpoint accepted")
-	}
-	if err := insertUDPFixture(t, s, "udp-extra", "hello", op, 4434); err == nil {
-		t.Fatal("second staged claim accepted")
-	}
+	requireUniqueRefusal(t, insertUDPFixture(t, s, "udp-other", "other", op, 4433), udpEndpointColumns)
+	requireUniqueRefusal(t, insertUDPFixture(t, s, "udp-extra", "hello", op, 4434), udpClaimColumns)
 	for _, query := range []string{
 		"UPDATE udp_reservations SET state='active',owner=NULL WHERE id='udp-first'",
 		"UPDATE udp_reservations SET state='releasing',owner='" + op + "' WHERE id='udp-first'",
@@ -128,16 +125,30 @@ func TestUDPRealSQLiteEndpointRace(t *testing.T) {
 	close(results)
 	wins := 0
 	for err := range results {
-		var refused *sqlite.Error
-		switch {
-		case err == nil:
+		if err == nil {
 			wins++
-		case !errors.As(err, &refused) || refused.Code() != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
-			t.Fatal("endpoint race loser must be refused by the live endpoint index", err)
+			continue
 		}
+		requireUniqueRefusal(t, err, udpEndpointColumns)
 	}
 	if wins != 1 {
 		t.Fatal("endpoint race winners", wins)
+	}
+}
+
+// Columns SQLite names when a partial unique index refuses a reservation.
+const (
+	udpEndpointColumns = "udp_reservations.bind_address, udp_reservations.host_port"
+	udpClaimColumns    = "udp_reservations.app"
+)
+
+// requireUniqueRefusal accepts only the reservation insert being refused by the
+// unique index over columns, so a setup failure cannot pass as a refusal.
+func requireUniqueRefusal(t *testing.T, err error, columns string) {
+	t.Helper()
+	var refused *sqlite.Error
+	if !errors.As(err, &refused) || refused.Code() != sqlite3.SQLITE_CONSTRAINT_UNIQUE || !strings.Contains(err.Error(), "UNIQUE constraint failed: "+columns+" (") {
+		t.Fatalf("want a unique-index refusal on %s, got %v", columns, err)
 	}
 }
 func TestUDPIncarnationFoundedKeptAndReadBack(t *testing.T) {
