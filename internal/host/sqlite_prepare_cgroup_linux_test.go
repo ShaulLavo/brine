@@ -33,16 +33,7 @@ func TestWriterOwnershipFollowsTheUnitCgroup(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			proc := t.TempDir()
-			if tt.cgroup != "" {
-				if err := os.MkdirAll(filepath.Join(proc, "7508"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(proc, "7508", "cgroup"), []byte(tt.cgroup), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			g := &sqliteHostGuard{host: sqlitePreparationHost{procRoot: proc}}
+			g := &sqliteHostGuard{host: sqlitePreparationHost{procRoot: procWithCgroup(t, tt.cgroup)}}
 			unit := unitState{Load: "loaded", Active: "active", Sub: "running", MainPID: 7508, ControlGroup: notesUnitCgroup}
 			if got := g.processInUnit(unit, "notes.service"); got != tt.owned {
 				t.Fatalf("processInUnit = %v, want %v", got, tt.owned)
@@ -51,17 +42,27 @@ func TestWriterOwnershipFollowsTheUnitCgroup(t *testing.T) {
 	}
 }
 
-// The unit's own reported cgroup must name the unit, so a process cannot
-// borrow another unit's state.
-func TestWriterOwnershipNeedsTheNamedUnit(t *testing.T) {
+// procWithCgroup is a /proc where PID 7508 reports cgroup, or has no entry
+// when cgroup is empty.
+func procWithCgroup(t *testing.T, cgroup string) string {
+	t.Helper()
 	proc := t.TempDir()
+	if cgroup == "" {
+		return proc
+	}
 	if err := os.MkdirAll(filepath.Join(proc, "7508"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(proc, "7508", "cgroup"), []byte("0::"+notesUnitCgroup+"/runtime\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(proc, "7508", "cgroup"), []byte(cgroup), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	g := &sqliteHostGuard{host: sqlitePreparationHost{procRoot: proc}}
+	return proc
+}
+
+// The unit's own reported cgroup must name the unit, so a process cannot
+// borrow another unit's state.
+func TestWriterOwnershipNeedsTheNamedUnit(t *testing.T) {
+	g := &sqliteHostGuard{host: sqlitePreparationHost{procRoot: procWithCgroup(t, "0::"+notesUnitCgroup+"/runtime\n")}}
 	for _, group := range []string{"", notesUnitCgroup + "-evil", "/user.slice/../" + notesUnitCgroup[1:], "user.slice/notes.service"} {
 		unit := unitState{Load: "loaded", Active: "active", Sub: "running", MainPID: 7508, ControlGroup: group}
 		if g.processInUnit(unit, "notes.service") {
