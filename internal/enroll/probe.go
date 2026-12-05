@@ -69,7 +69,7 @@ func (p Prober) Collect(ctx context.Context) (Facts, error) {
 	if err := p.sshConfig(ctx, "/etc/ssh/sshd_config", nil, 0); err != nil {
 		return f, err
 	}
-	for _, connection := range sshConnections {
+	for _, connection := range inventory.SSHConnections {
 		out, err := p.Runner.RunStdout(ctx, "/usr/sbin/sshd", "-T", "-C", connection)
 		if err != nil {
 			return f, err

@@ -231,7 +231,9 @@ host_race_run() {
   (cd internal/host && "$binary" -test.paniconexit0 -test.timeout 40m -test.count=1 -test.run "$regex" "$@")
 }
 
-# Helper tests assert outcomes; the timeout only caps a hang on a loaded host.
+# Helper tests assert outcomes. Bun's per-test timeout SIGTERMs a hung child,
+# which caps the usual hang; a child that ignores SIGTERM is capped only by the
+# CI job's timeout-minutes.
 helper_tests() {
   bun test --timeout=300000 tools/ci/udp-fixture tools/ci/release
 }

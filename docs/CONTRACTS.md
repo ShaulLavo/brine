@@ -1698,7 +1698,8 @@ a successful deployment, or physical acceptance.
 The fixed findings are `os_unsupported`, `runtime_version_mismatch`,
 `cgroup_unsupported`, `rootless_helper_missing`, `user_session_missing`,
 `disk_below_reserve`, `policy_invalid`, `policy_denies_deploy`, `caddy_inactive`,
-`caddy_admin_exposed`, `proxy_conflict`, `catch_all_site`, `control_store_missing`,
+`caddy_admin_exposed`, `proxy_conflict`, `catch_all_site`, `ssh_password_login`,
+`control_store_missing`,
 `control_store_unhealthy`, `control_store_schema_unsupported`,
 `registry_unreachable`, `domain_unresolved`, `domain_elsewhere`, `tls_untrusted`,
 and `backup_stale`. Each includes severity, a fixed message and next operations.
@@ -1706,7 +1707,14 @@ and `backup_stale`. Each includes severity, a fixed message and next operations.
 Inventory supplies OS, architecture, D2 runtime versions, cgroup v2, disk,
 linger, listener ownership and committed route observations. Fixed read-only
 runtime probes add uidmap executable modes, installed session packages, the
-user bus, Caddy activity, loopback administration and hostless sites. A hostless
+user bus, Caddy activity, loopback administration, hostless sites and whether
+whether the runner-visible sshd configuration makes the brine login key-only.
+That probe runs `sshd -G -T -C user=brine,...` as the runner for the same
+loopback and remote connections enrollment checks; `-G` evaluates `Match`
+without loading the root-only host keys. It does not observe the running
+listener, and sshd can skip an include the runner cannot read. Any connection whose effective settings are not
+`AuthenticationMethods publickey` with `PubkeyAuthentication yes` yields
+`ssh_password_login`. A hostless
 site observed in either loaded or adapted configuration is retained. Absence
 requires both observations; a failed observation does not establish absence.
 Free disk is compared with the protected policy reserve. Invalid policy and valid policy
