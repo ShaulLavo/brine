@@ -71,3 +71,21 @@ func resolutionFamilyAvailable(ctx context.Context, tx *sql.Tx, source Operation
 	}
 	return rows.Err()
 }
+
+// NewestResolution returns the newest resolve descended from source through
+// recovery_of, so a client journal holding the source can follow its settlement.
+func (s *Store) NewestResolution(ctx context.Context, source string) (*ops.Resolution, error) {
+	var r ops.Resolution
+	err := s.db.QueryRowContext(ctx, `WITH RECURSIVE family(id,depth) AS (
+  SELECT id,0 FROM operations WHERE id=?
+  UNION ALL
+  SELECT o.id,f.depth+1 FROM operations o JOIN family f ON o.recovery_of=f.id WHERE f.depth<64 AND o.kind='resolve'
+ ) SELECT o.id,o.state FROM operations o JOIN family f ON o.id=f.id WHERE f.depth>0 ORDER BY julianday(o.created_at) DESC,o.created_at DESC,o.id DESC LIMIT 1`, source).Scan(&r.ID, &r.State)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}

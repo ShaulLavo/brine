@@ -53,3 +53,47 @@ func advanceAncestryStates(t *testing.T, s *Store, ctx context.Context, id strin
 		}
 	}
 }
+
+func TestNewestResolutionFollowsTheSourceFamily(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	root, _, err := s.CreateOperation(ctx, ops.Intent{Kind: ops.SecretSet, App: "hello", SecretRef: "token"}, "fixture", "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	advanceAncestryStates(t, s, ctx, root.ID, ops.Preparing, ops.RecoveryRequired)
+	newest := func(id string) *ops.Resolution {
+		t.Helper()
+		r, e := s.NewestResolution(ctx, id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r
+	}
+	if r := newest(root.ID); r != nil {
+		t.Fatal("unresolved source reported a resolution", r)
+	}
+	resolve := func(source, key string, states ...ops.State) Operation {
+		op, _, e := s.CreateOperation(ctx, ops.Intent{Kind: ops.Resolve, App: "hello", SecretRef: "token", RecoveryOf: source}, "fixture", key)
+		if e != nil {
+			t.Fatal(e)
+		}
+		advanceAncestryStates(t, s, ctx, op.ID, states...)
+		return op
+	}
+	failed := resolve(root.ID, "failed", ops.Preflight, ops.Failed)
+	if r := newest(root.ID); r == nil || *r != (ops.Resolution{ID: failed.ID, State: ops.Failed}) {
+		t.Fatal(r)
+	}
+	middle := resolve(root.ID, "middle", ops.Preflight, ops.RecoveryRequired)
+	settled := resolve(middle.ID, "settled", ops.Preflight, ops.Succeeded)
+	want := ops.Resolution{ID: settled.ID, State: ops.Succeeded}
+	for _, id := range []string{root.ID, middle.ID} {
+		if r := newest(id); r == nil || *r != want {
+			t.Fatal(id, r)
+		}
+	}
+	if r := newest(settled.ID); r != nil {
+		t.Fatal("resolution reported itself", r)
+	}
+}

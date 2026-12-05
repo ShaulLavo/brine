@@ -28,7 +28,9 @@ Brine stopped because it could not prove what state the server is in. It never s
 2. Run `brine reconcile --target NAME` to settle interrupted operations, or `brine resolve OPERATION_ID --target NAME` for a terminal operation that needs resolution.
 3. Plan again before you change anything else.
 
-`recovery_required` is terminal for that operation. A successful resolve creates a successor and keeps the original record.
+`recovery_required` is terminal for that operation. A successful resolve creates a successor and keeps the original record. `brine status --operation OPERATION_ID --json` names the newest successor in `data.resolved_by`. Once that successor has `succeeded`, running the same `brine deploy` again continues the deploy from live server state.
+
+A `brine deploy` step that ended `failed` or `rolled_back` returns `deploy_step_failed` (exit 1) instead. Nothing needs recovery: fix the cause and run the same command again.
 
 ## An apply or resolve failed with `host_recovery_pending`
 

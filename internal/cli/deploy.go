@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/backupcredentials"
@@ -96,15 +97,18 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 		defer resume.close()
 		report := deploymentReport{Review: deploymentReview{App: string(app.Name), Image: string(app.Image), Initializers: []data.SchemaInitializer{}}, Steps: resume.journal.Steps}
 		defer func() {
-			if retErr != nil {
-				for _, step := range report.Steps {
-					if step.OperationID != "" && !step.Complete {
-						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Inspect unfinished %s with: %s\n", step.Name, flags.command("status", "--operation", step.OperationID))
-						break
-					}
-				}
-				retErr = &deploymentFailure{error: retErr, report: report}
+			if retErr == nil {
+				return
 			}
+			report.Steps = slices.Clone(report.Steps)
+			for i, step := range report.Steps {
+				if step.OperationID != "" && !step.Complete {
+					report.Steps[i].Failed = true
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Inspect unfinished %s with: %s\n", step.Name, flags.command("status", "--operation", step.OperationID))
+					break
+				}
+			}
+			retErr = &deploymentFailure{error: retErr, report: report}
 		}()
 		for i := range resume.journal.Steps {
 			step := &resume.journal.Steps[i]
@@ -671,8 +675,11 @@ func (f operationFlags) waitDeployment(ctx context.Context, deps Dependencies, s
 		if s.Operation.State == ops.Succeeded {
 			return nil
 		}
-		if s.Operation.State.IsTerminal() {
+		if s.Operation.State == ops.RecoveryRequired {
 			return result.New(result.RecoveryRequired, nil)
+		}
+		if s.Operation.State.IsTerminal() {
+			return result.New(result.DeployStepFailed, nil)
 		}
 		timer := time.NewTimer(time.Second)
 		select {
@@ -773,8 +780,9 @@ func printDeploymentReview(ctx context.Context, w io.Writer, review deploymentRe
 	return err
 }
 
-// Only explicitly settled failures can admit a fresh attempt on a rerun. Live
-// affirmative facts and the existing engines still own mutation admission.
+// Only explicitly settled failures, or a recovery settled by a succeeded resolve,
+// can admit a fresh attempt on a rerun. Live affirmative facts and the existing
+// engines still own mutation admission.
 func (f operationFlags) settledDeploymentFailure(ctx context.Context, deps Dependencies, step deploymentStep, app string) (bool, error) {
 	response, err := f.call(ctx, deps, "operation", dispatch.OperationArgs{OperationID: step.OperationID})
 	if err != nil {
@@ -795,6 +803,11 @@ func (f operationFlags) settledDeploymentFailure(ctx context.Context, deps Depen
 		return false, result.New(result.TransportInvalidResponse, nil)
 	}
 	if s.Operation.State == ops.RecoveryRequired {
+		// A succeeded resolve settled the journaled operation. Live facts decide
+		// whether its release committed or a fresh attempt is needed.
+		if s.ResolvedBy != nil && s.ResolvedBy.State == ops.Succeeded {
+			return true, nil
+		}
 		return false, result.New(result.RecoveryRequired, nil)
 	}
 	return s.Operation.State == ops.Failed || s.Operation.State == ops.RolledBack, nil

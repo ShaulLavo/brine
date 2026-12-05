@@ -280,3 +280,7 @@ func TestDispatcherJobSurvivesSSHParentExitAndCollection(t *testing.T) {
 		t.Fatalf("not completed after collection: %+v", response)
 	}
 }
+
+func (s disconnectStore) NewestResolution(context.Context, string) (*ops.Resolution, error) {
+	return nil, nil
+}
