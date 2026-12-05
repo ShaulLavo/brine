@@ -1,6 +1,6 @@
 # 12. Brainless deploys and upgrades
 
-Status: **Draft for review (round 2).** Written 2026-12-05 on the owner's ask: "Why is brine so hard to deploy to
+Status: **Draft for review (round 3).** Written 2026-12-05 on the owner's ask: "Why is brine so hard to deploy to
 we need to make it brainless."
 
 Goal: deploying an app and upgrading Brine on a host are each one command an agent runs without a
@@ -84,47 +84,61 @@ Non-goals (reviewers should not ask for machinery here):
 
 ### 1. In-place host upgrade
 
-`brine upgrade --target NAME [--admin DEST]` on the client:
+`brine upgrade --target NAME --admin DEST` on the client:
 
-1. Uses the same pinned admin transport and admin selection as `brine permissions`
-   (`internal/enroll/permissions_client.go`). Nothing new is stored in the target file.
+1. Uses the same pinned admin transport as `brine permissions`
+   (`internal/enroll/permissions_client.go`). `--admin` is required, as it is there; nothing new is
+   stored in the target file.
 2. Gets the host binary: by default the release asset for the client's own version and the host's
    architecture. Before upload the client checks it against the release's `SHA256SUMS` and verifies
    the GitHub build attestation and receipt (`docs/releases.md` already describes both). The host
-   rechecks the SHA-256 the client sends. `--host-binary PATH` takes a local build; its identity is
-   the VCS revision and dirty flag from `debug.ReadBuildInfo`, which `brine version` reports beside
-   the version string, so two builds of the same `-dev` version are told apart.
-3. Uploads it to a staging path over admin SSH and runs `STAGED host upgrade` as root. The **new**
+   checks the release provenance in section 2. `--host-binary PATH` takes a local build for test
+   hosts; it is identified by its SHA-256, not by version.
+3. Uploads it into a root-owned staging directory over admin SSH, passing the expected SHA-256. The
+   host checks the staged bytes against it, then runs `STAGED host upgrade` as root. The **new**
    binary drives the upgrade, so no old version needs to know how.
+
+**Build identity.** Every binary reports its own executable SHA-256 (hashed from
+`/proc/self/exe` at startup) as `build`. The v1 `ping` request is frozen across future protocol
+changes and its response gains an optional `build` field, decoded tolerantly. An older host that
+answers with a version only is a diagnostic fallback: enough for the mismatch message, and accepted
+when verifying a rollback to the old binary, whose hash the record already holds.
 
 `brine host upgrade` on the host is a small state machine with a durable record
 (`/var/lib/brine/upgrade.json`, root-owned, fsynced, written before anything else changes). Running
 the same command again, after an error, a kill or a reboot, reads the record and either finishes or
 rolls back. Steps:
 
-1. **Fence.** Take the enrollment lock, then close the admission marker. Wait, bounded (default
-   10 minutes), for an exclusive store lock, then list unfinished operation rows under that lock.
-   A row whose worker died at the closed gate (journalled just before it closed) is not waited on.
-   If any rows remain unfinished at the deadline, reopen admission and refuse with their IDs and the
-   exact `brine status --operation` / reconcile command for each.
-2. **Stage.** Checkpoint the WAL (`wal_checkpoint(TRUNCATE)`) under the exclusive lock, `VACUUM INTO`
-   a staged copy, migrate the copy as the runner user, and run the store's own open-time checks on
-   it. Copy the current binary to `brine.prev` and keep the original store file as `control.db.prev`.
+1. **Fence.** Take the enrollment lock and close the admission marker. Then take the existing
+   exclusive admission flock (`internal/admission`) with a deadline (default 10 minutes); it waits
+   out every shared lease held by running workers, readers and launches. Holding it, inspect
+   unfinished operation rows once. If the flock deadline passes or rows remain unfinished, reopen
+   and refuse with their IDs and the existing reconcile command for each. A launch accepted just
+   before the marker closed is covered by this rule and has a test.
+2. **Stage.** Under the exclusive flock: checkpoint the live WAL (`wal_checkpoint(TRUNCATE)`),
+   `VACUUM INTO` a staged copy, migrate it as the runner, checkpoint and close it, and run the
+   store's open-time checks on it. Make both rollback sources durable before anything moves:
+   `brine.prev` (with its hash) and `control.db.prev`, fsynced with their directory. Record
+   `publishing` durably.
 3. **Publish.** Rename the staged binary and the migrated store into place (same directory, runner
-   ownership and modes preserved, stale `-wal`/`-shm` removed, directory fsynced). Lock files keep
-   their inodes; they are never copied or replaced. The record names each step as it completes.
-4. **Verify, still fenced.** `host init-store --check` as the runner, then a fresh restricted login
-   with the pinned deploy key must report the new build identity. Only then reopen admission, and
-   then run one store-backed restricted read (`brine status`), since `ping` bypasses the runtime
-   factory. A failure there closes admission again and rolls back.
-5. **Rollback** (any failure in 2–4, or a retry that finds the record mid-publish) restores
-   `brine.prev` and `control.db.prev` the same way, checks them as in step 4, reopens admission and
-   exits non-zero naming the failed step. The record is deleted only after a verified coherent pair.
+   ownership and modes, stale `-wal`/`-shm` removed, directory fsynced), recording each rename.
+   Lock files keep their inodes; they are never copied or replaced.
+4. **Verify, still fenced.** `host init-store --check` as the runner, and a fresh restricted login
+   with the pinned deploy key whose `ping` reports the new build. Then record `committed` durably.
+   Only after that is admission reopened. From `committed` on there is no rollback: a later
+   failure (reopen, or the follow-up store-backed restricted read, since `ping` bypasses the runtime
+   factory) is reported as a committed upgrade that needs diagnosis, because deploys may already
+   have written to the new store.
+5. **Rollback** (any failure before `committed`, or a retry that finds the record before it)
+   restores `brine.prev` and `control.db.prev` the same way, verifies them as in step 4 against the
+   recorded old hash, reopens admission and exits non-zero naming the failed step. A retry that
+   finds `committed` only reopens admission and runs the follow-up read. The record is deleted at
+   the end of either path.
 
 Apps keep running: no Podman unit or Caddy generation is touched. The promise is **no planned app
 restarts**. A restart that happens anyway during the pause (a crash, a reboot) of an app or replica
 whose start goes through a gated Brine permit fails until admission reopens; the smoke test covers
-exactly that case.
+exactly that case, and that an explicit start succeeds once the fence reopens.
 
 **Store migrations** live in `internal/store/migrate.go`: an ordered list of Go steps, each in one
 transaction that also sets `PRAGMA user_version` (no second version table, so no goose). Migrations
@@ -132,7 +146,8 @@ preserve every row; nothing is expired or dropped by a migration, so release his
 evidence and client resume journals that point at a plan keep resolving. Every PR that raises
 `SchemaVersion` adds its step. Tests: a committed populated v38 fixture (releases with a previous
 release, a `recovery_required` record, a retained plan, data still in the WAL) is migrated and
-rolled back, and the real CLI then reads current and previous releases and the recovery record. A
+rolled back, and the store's real retained-plan and release readers (`internal/store/releases.go`)
+and the CLI then read current and previous releases and the recovery record. A
 test-only step 38 → 39 runs through the same path in CI so the machinery is exercised before the
 first real schema change ships.
 
@@ -146,13 +161,19 @@ Deleted: `docs/runbooks/operator-update.md`, the "enroll a fresh target to chang
   workflow: `gh release create v0.1.x --target <green SHA>` with the four binaries, `SHA256SUMS`,
   receipt and attestation. No separate tag-push workflow (a tag pushed with `GITHUB_TOKEN` would not
   trigger one anyway). `release.yml` is folded into `ci.yml` and deleted.
-- Keep `scripts/build-release.sh` (pinned Go, `-trimpath`, receipt, checksums, attestation).
+- Keep `scripts/build-release.sh` (pinned Go, `-trimpath`, receipt, checksums, attestation). The
+  publish step refuses if the tag already exists at a different SHA.
+- **Provenance check before root execution** (`brine upgrade`): the attestation must name this
+  repository, the `ci.yml` workflow, a push to `main`, and the same SHA the tag points to; the
+  receipt, `SHA256SUMS` and the binary must all agree. The host then rechecks the staged bytes.
 - **Release gate change:** drop the second fresh-runner rebuild and compare, and the build-only
   manual dispatch. Reproducibility is checked locally when the build script changes. This is a
   deliberate loosening of the gate in `docs/releases.md`, justified by zero users and attestation.
-- **First tag:** `docs/releases.md` holds publication behind an owner-approved first tag. The
-  owner's ask, relayed by the managing chat on 2026-12-05, asks for tagged release binaries; the
-  approval report for this design names the first tag explicitly so the owner sees it.
+- **First tag:** `docs/releases.md` holds publication behind an owner-approved first tag. Slice B
+  lands with publication switched off; it is switched on only after the owner explicitly approves
+  `v0.1.77` as the first tag (asked through the managing chat). `v0.1.77` is the smoke baseline. The
+  first upgrade-capable release is the one that ships slice D (expected `v0.1.78`); the vps gate
+  upgrades to that.
 - Install: `gh release download` or `go install github.com/ShaulLavo/brine/cmd/brine@v0.1.x`.
 
 ### 3. One-command app deploy
@@ -168,26 +189,28 @@ skill lead with `brine deploy` instead of plan → key → apply → poll.
    `brine upgrade --target NAME` or `install brine vX` command. Deploy never upgrades.
 2. Builds with one builder, `podman build --platform <host platform>`, tags by git SHA, pushes with
    the local Podman login and reads the pushed manifest digest.
-3. Writes a resolved spec (the same TOML with `image = "repo@sha256:…"`) and feeds that file to the
-   existing deploy engine, since the host reparses the TOML it receives. The digest is persisted in
-   the client resume journal, so a retry reuses it instead of rebuilding. The file on disk is not
-   rewritten.
-4. A rerun with an unchanged resolved spec and digest is the engine's existing no-op.
-5. Prints the committed outcome (operation ID, digest, routed health from the host). An optional
-   client-side HTTPS request to each domain is reported separately and never changes the outcome.
+3. Records the pushed digest in a small client build record keyed by target, app and git SHA, an
+   identity known before building, so a retry with the same commit skips the build and push.
+4. Produces the wire spec: the original TOML with `[build]` removed and
+   `image = "repo@sha256:…"`, with files and schema references resolved against the original
+   spec path. That goes through the existing deploy engine and its existing resume journal, since
+   the host reparses the TOML it receives. The file on disk is not rewritten.
+5. A rerun on the same commit reuses the recorded digest, so the engine sees identical input and
+   returns its existing no-op. A rebuild of an unchanged tree on a new commit is a normal deploy.
+6. Prints the committed outcome: operation ID, digest, and the routed HTTPS health the host already
+   checks before commit.
 
 **Version probe.** A fixed probe that reads the version from the v1 `ping` response without the
 strict current-protocol decoder, so an older or newer host still yields a usable mismatch message.
 
-**Private pulls.** The runner's Podman pull gets `--authfile` pointing at a root-managed,
-runner-readable auth file (`internal/podman/podman.go` pull adapter). `brine host registry-login
-REGISTRY` over the admin transport writes it with Podman's `--password-stdin` login flow. Agents
-rotate it, like other Brine-managed secrets. This is a new admin command, not a `permissions`
-action, because D8 keeps secret values out of the permissions path; D8 gets a one-line amendment.
-
-**Allowlists once.** `brine permissions` accepts a domain suffix entry (`*.shaulavo.dev`), added
-once per host, so a new app under the owner's domains needs no further admin call. Wildcards are
-refused today; this adds exactly one suffix form, one path for enrolled and new hosts alike.
+**Private pulls.** One root-managed, runner-readable registry auth file is the single credential
+source for both halves: the host's registry resolver (manifest and config fetch during planning
+and deployment review, `internal/host/registry.go`) and the runner's Podman pull (`--authfile`,
+`internal/podman/podman.go`). Digest verification is unchanged. `brine host registry-login
+REGISTRY` over the admin transport writes it from bounded private stdin, using Podman's auth file
+format. Agents rotate it, like other Brine-managed secrets. It is an admin command, not a
+`permissions` action, because D8 keeps secret values out of the permissions path; D8 gets a
+one-line amendment. Domains stay exact hostnames added with the existing `permissions` command.
 
 **First persistent deploy.** The existing backup-credentials input on `deploy` is part of the Maple
 gate, so a fresh persistent app goes from repo to live in the one command.
@@ -200,9 +223,11 @@ digest), a cloud-init seed, a synthetic fixture app built in the job, a throwawa
 runner, the baseline Brine from the latest release (pinned) and the PR build from the existing CI
 binary artifact. The job enables `/dev/kvm` and fails loudly if it is absent.
 
-Legs: enroll with the release → deploy the fixture → `brine upgrade` to the PR build (with a
-persistent app restarted mid-pause) → `brine deploy` a changed image → config change → rollback →
-`enroll --undo`.
+Legs on one VM: enroll with the baseline release → deploy the fixture → `brine upgrade` to the PR
+build (with a persistent app restarted mid-pause, then started explicitly) → `brine deploy` a
+changed image → config change → rollback. A second, untouched enrollment on a fresh VM runs
+`enroll --undo` (deploys change the store proof undo requires). The fixture registry denies
+anonymous reads once slice E lands.
 
 It runs on hosted `ubuntu-24.04` for PRs that touch Go code, the harness or workflow inputs, and is
 part of the aggregate required gate. Positive control: reverting #256 locally must fail the
@@ -221,7 +246,6 @@ driven by the same script with an SSH target.
 | Image built, pushed and pinned by hand | `[build]` in `brine.toml` |
 | Physical drill as the only end-to-end evidence | Smoke VM on every Go PR; Pi before host-code releases |
 | Hand-built loopback registry with private CA | Registry auth file |
-| `permissions` call per new domain | One suffix entry per host |
 
 Kept: plan-before-apply inside the engine, the restricted deploy key, recorded operations,
 `recovery_required`, and the admission fence. They are what make a one-command deploy safe to hand
@@ -231,8 +255,7 @@ to an agent.
 
 - New D17 "Brine upgrades in place": binary and store move forward together through
   `brine upgrade`; re-enrollment is never an upgrade path.
-- D8 amendment: `host registry-login` is an admin command carrying a secret value; `permissions`
-  accepts one domain suffix form.
+- D8 amendment: `host registry-login` is an admin command carrying a secret value.
 - `docs/releases.md` rewritten around publish-on-bump; `docs/CONTRACTS.md` gains the
   version-mismatch error row (checked by `TestDocumentedErrorCodes`).
 - `docs/status.md` updated as each slice lands.
@@ -244,23 +267,29 @@ D and F change host behaviour and merge only after Relay reports its vps window 
 
 - **A. Teach the existing deploy.** Guide, `docs/status.md` and the deploy skill reference lead with
   `brine deploy --yes`. Docs only.
-- **B. Release binaries.** Version scheme, publish in main CI, delete `release.yml`, build identity
-  in `brine version`, README install.
+- **B. Release binaries.** Version scheme, publish in main CI (off until the owner approves
+  `v0.1.77`), delete `release.yml`, executable hash as build identity, README install.
 - **C. Smoke VM.** Harness in repo, CI job in the aggregate gate, fixture app and registry, against
   current behaviour (no upgrade leg yet).
 - **D. Store migrations + `brine upgrade`.** Migration runner, v38 fixture, test-only step, durable
-  upgrade record, kill-point tests, client command, version probe, mismatch error row; delete the
-  runbook. Smoke adds the upgrade leg.
-- **E. Private pulls and suffix allowlist.** Auth file, `host registry-login`, D8 amendment.
+  upgrade record, kill-point tests, client command, frozen v1 ping with `build`, mismatch error row;
+  delete the runbook. Smoke adds the upgrade leg.
+- **E. Private pulls.** Shared auth file for resolver and pull, `host registry-login`, D8
+  amendment; smoke registry denies anonymous reads.
 - **F. `[build]` mode for `brine deploy`.** Then move Maple off the loopback registry (the Maple gate).
 
 ## Verification gates
 
 - Slice D: populated-fixture migrate and rollback with CLI reads; kill the updater at each recorded
-  step and prove a rerun finishes or rolls back to a coherent pair; a migration error rolls back; a
-  persistent app restart during the pause fails closed and succeeds after reopen.
-- First real upgrade: vps from 0.1.76-dev to the first tagged release with `brine upgrade`, a
+  step, including between a rename and its record update and between `committed` and reopen, and
+  prove a rerun ends with a coherent pair; a migration error rolls back; a launch accepted just
+  before the fence is refused with its reconcile command; a persistent app restart during the pause
+  fails closed and an explicit start succeeds after reopen.
+- Slice E: a deploy against a registry that denies anonymous reads plans, pulls and runs.
+- First real upgrade: vps from 0.1.76-dev to the first upgrade-capable release with `brine upgrade`
+  (0.1.76-dev has no upgrader, so this one hop uses the new binary's `host upgrade` uploaded by
+  hand over admin SSH, the same command `brine upgrade` runs), a
   one-second HTTPS probe on Maple and the relay hostnames running throughout (expect zero failed
   probes), done in under five minutes.
 - Slice F: from the Maple repo, one `brine deploy --target vps --yes` builds, pushes, deploys and
-  reports the live URL; a second run with no source change is a no-op.
+  reports the live URL; a second run on the same commit is a no-op without a rebuild.
