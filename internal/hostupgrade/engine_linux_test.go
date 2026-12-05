@@ -38,6 +38,8 @@ const (
 
 var newBinary = "brine test binary\nsource=" + newSource + "\n"
 
+var errStageUnfenced = errors.New("staging needs closed admission and the exclusive lease")
+
 // testHost plays root and the runner with the current user. Ping answers as
 // the installed file's content says, so a test can install a binary that
 // predates the source and build fields, or one that cannot answer.
@@ -114,9 +116,23 @@ func (h *testHost) lease() (*os.File, error) {
 	return f, nil
 }
 
+// StageStore holds the exclusive flock itself and refuses while admission
+// is open, as host upgrade-store does.
 func (h *testHost) StageStore(ctx context.Context, _ string) error {
 	if h.stageErr != nil {
 		return h.stageErr
+	}
+	f, err := os.OpenFile(h.path("admission.lock"), os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.Join(errStageUnfenced, err)
+	}
+	raw, err := os.ReadFile(h.path("admission.json"))
+	if err != nil || !bytes.Contains(raw, []byte(`"open":false`)) {
+		return errors.Join(errStageUnfenced, err)
 	}
 	if err := store.StageUpgrade(ctx, h.path("state")); err != nil {
 		return err
@@ -395,6 +411,41 @@ func TestUpgradeDrainDeadlineReopens(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPair(t, f, false)
+}
+
+// A stage still running for a killed updater holds the exclusive lease. The
+// retry waits for it at the fence and never replaces its staging files.
+func TestUpgradeRetryWaitsForAnOrphanedStage(t *testing.T) {
+	f := setup(t, t.TempDir(), newBinary)
+	orphan, err := os.OpenFile(f.host.path("admission.lock"), os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = orphan.Close() }()
+	if err := syscall.Flock(int(orphan.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	stage := f.host.path("state/" + store.UpgradeStageName)
+	if err := os.WriteFile(stage, []byte("orphaned stage"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.engine.DrainTimeout = 100 * time.Millisecond
+	_, err = f.engine.Run(t.Context(), f.req)
+	if code, details := upgradeCode(t, err); code != result.UpgradeRefused || details == nil || details.Step != StepFence {
+		t.Fatal("retry ran beside an orphaned stage", err)
+	}
+	raw, err := os.ReadFile(stage) // #nosec G304 -- File in this test's temp host.
+	if err != nil || string(raw) != "orphaned stage" {
+		t.Fatal("retry touched the orphaned stage", string(raw), err)
+	}
+	if err := orphan.Close(); err != nil {
+		t.Fatal(err)
+	}
+	retry := reloadStaged(t, f, newBinary)
+	if _, err := retry.engine.Run(t.Context(), retry.req); err != nil {
+		t.Fatal("retry after the orphan finished", err)
+	}
+	assertPair(t, retry, true)
 }
 
 const (

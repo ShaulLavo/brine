@@ -514,6 +514,7 @@ func equalDumps(a, b map[string][]string) bool {
 }
 
 func TestStageUpgradeRefusesUnfinishedOperations(t *testing.T) {
+	useMigrations(t)
 	dir, _ := loadV38Fixture(t)
 	s, err := OpenReadWrite(t.Context(), dir)
 	if err != nil {
