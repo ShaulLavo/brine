@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/ShaulLavo/brine/internal/result"
 	_ "modernc.org/sqlite"
 )
 
@@ -64,8 +65,11 @@ func verify(ctx context.Context, path string, observer SQLiteSchemaObserver, r S
 		return SQLiteSchemaObservation{}, nil, refuse("foreign_key_check")
 	}
 	schema, err := observer.Observe(ctx, tx)
-	if err != nil || !validSchema(schema) || !(schema == r.ExpectedSchema || slices.Contains(r.AcceptedSchemas, schema)) {
-		return SQLiteSchemaObservation{}, nil, refuse("schema_state_unknown_or_mismatch")
+	if err != nil || !validSchema(schema) {
+		return SQLiteSchemaObservation{}, nil, refuse("schema_unobservable")
+	}
+	if schema != r.ExpectedSchema && !slices.Contains(r.AcceptedSchemas, schema) {
+		return SQLiteSchemaObservation{}, nil, schemaMismatch(r.ExpectedSchema, schema)
 	}
 	for _, check := range r.Invariants {
 		if err := checkInvariant(ctx, tx, check); err != nil {
@@ -124,11 +128,24 @@ func checkInvariant(ctx context.Context, tx *sql.Tx, c Invariant) error {
 	default:
 		return refuse("invalid_invariant")
 	}
-	var result int64
-	if err := tx.QueryRowContext(ctx, query).Scan(&result); err != nil || result != expected {
-		return refuse("invariant_failed")
+	var actual int64
+	if err := tx.QueryRowContext(ctx, query).Scan(&actual); err != nil {
+		return refuse("invariant_query_failed")
+	}
+	if actual != expected {
+		return &Error{Code: "invariant_failed", Invariant: &result.InvariantMismatch{Kind: string(c.Kind), Table: c.Table, Column: c.Column, Expected: expected, Actual: actual}}
 	}
 	return nil
+}
+
+// schemaMismatch names both markers. A catalog that differs under the same
+// marker has nothing more specific to report than the reason.
+func schemaMismatch(expected, observed SQLiteSchemaObservation) error {
+	refusal := &Error{Code: "schema_mismatch"}
+	if expected.Marker != observed.Marker {
+		refusal.Schema = &result.SchemaMismatch{Expected: expected.Marker, Observed: observed.Marker}
+	}
+	return refusal
 }
 
 func requireColumns(ctx context.Context, tx *sql.Tx, table string, columns []string) (resultErr error) {

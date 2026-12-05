@@ -79,7 +79,7 @@ func terminalTaskResult(status jobs.Status) (any, error) {
 		return nil, result.New(result.TransportInvalidResponse, nil)
 	}
 	if status.Outcome.Error != "" {
-		return nil, result.New(status.Outcome.Error, nil)
+		return nil, status.Outcome.Err()
 	}
 	return ops.DecodeTaskReceipt(status.Operation, status.Outcome.Receipt)
 }

@@ -19,10 +19,30 @@ var initializationReceiptID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 const MaxTaskOutcomeBytes = 65536
 
 // TaskOutcome carries either a closed, typed receipt or a fixed safe error code.
-// Subprocess output and credential packets have no representation here.
+// A failed restore test adds its bounded diagnostics. Subprocess output and
+// credential packets have no representation here.
 type TaskOutcome struct {
-	Receipt json.RawMessage `json:"receipt,omitempty"`
-	Error   result.Code     `json:"error,omitempty"`
+	Receipt json.RawMessage                `json:"receipt,omitempty"`
+	Error   result.Code                    `json:"error,omitempty"`
+	Details *result.RestoreTestDiagnostics `json:"details,omitempty"`
+}
+
+// FailedTaskOutcome records err's code, and a restore test's diagnostics.
+func FailedTaskOutcome(kind Kind, err error) TaskOutcome {
+	domain := result.Classify(err)
+	outcome := TaskOutcome{Error: domain.Code()}
+	if details, ok := domain.Details().(*result.RestoreTestDiagnostics); ok && kind == RestoreTest {
+		outcome.Details = details
+	}
+	return outcome
+}
+
+// Err rebuilds the failure a terminal outcome records.
+func (o TaskOutcome) Err() error {
+	if o.Details != nil {
+		return result.RestoreTestError(nil, *o.Details)
+	}
+	return result.New(o.Error, nil)
 }
 
 func DecodeTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
@@ -70,6 +90,9 @@ func (o TaskOutcome) Valid(op Operation) bool {
 	if !op.Kind.IsTask() || !op.State.IsTerminal() {
 		return false
 	}
+	if o.Details != nil && (op.Kind != RestoreTest || o.Error != result.RestoreTestFailed || !o.Details.Valid()) {
+		return false
+	}
 	if o.Error != "" {
 		return len(o.Receipt) == 0 && op.State != Succeeded && result.KnownCode(o.Error)
 	}
@@ -88,11 +111,14 @@ func DecodeTaskOutcome(op Operation, raw []byte) (TaskOutcome, error) {
 	if json.Unmarshal(raw, &o) != nil {
 		return TaskOutcome{}, strictjson.ErrObject
 	}
-	field := "receipt"
+	fields := []string{"receipt"}
 	if o.Error != "" {
-		field = "error"
+		fields = []string{"error"}
 	}
-	if _, err := strictjson.Object(raw, field); err != nil || !o.Valid(op) {
+	if o.Details != nil {
+		fields = append(fields, "details")
+	}
+	if _, err := strictjson.Object(raw, fields...); err != nil || !o.Valid(op) {
 		return TaskOutcome{}, strictjson.ErrObject
 	}
 	return o, nil

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/localexec"
+	"github.com/ShaulLavo/brine/internal/result"
 )
 
 const (
@@ -207,7 +208,13 @@ type SQLiteReceipt struct {
 	DatabasePath string `json:"-"`
 }
 
-type Error struct{ Code string }
+// Error is a restore refusal. Code is a fixed engine reason; a failed
+// invariant or schema check also records what it compared.
+type Error struct {
+	Code      string
+	Invariant *result.InvariantMismatch
+	Schema    *result.SchemaMismatch
+}
 
 func (e *Error) Error() string { return "restore test: " + e.Code }
 func refuse(code string) error { return &Error{Code: code} }

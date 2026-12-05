@@ -117,6 +117,7 @@ var descriptions = map[Code]description{
 	SpecInvalid:                    {Validation, "The app spec is invalid; error.details names the field and the problem.", false},
 	DependencyMissing:              {Dependency, "A required dependency is missing or incompatible.", false},
 	PolicyRefused:                  {Policy, "The operation was refused by policy.", false},
+	RestoreTestFailed:              {Operational, "The isolated restore test failed; error.details names the check and its reason.", false},
 	PolicyRegistryDenied:           {Policy, "The image registry or repository is not allowed by operator policy.", false},
 	Conflict:                       {StateConflict, "The plan is stale or another operation holds the lock.", true},
 	RecoveryRequired:               {Recovery, "Manual recovery is required before continuing.", false},
@@ -134,6 +135,7 @@ type Error struct {
 	cause     error
 	transport *TransportDiagnostics
 	spec      *SpecDiagnostics
+	restore   *RestoreTestDiagnostics
 }
 
 func New(code Code, cause error) *Error {
@@ -171,6 +173,9 @@ func SpecError(cause error, diagnostics SpecDiagnostics) *Error {
 }
 
 func (e *Error) Error() string {
+	if e.restore != nil {
+		return e.restore.message()
+	}
 	if e.spec == nil {
 		return descriptions[e.Code()].message
 	}
@@ -178,8 +183,11 @@ func (e *Error) Error() string {
 }
 
 // Details returns the typed error details: *TransportDiagnostics,
-// *SpecDiagnostics, or nil.
+// *SpecDiagnostics, *RestoreTestDiagnostics, or nil.
 func (e *Error) Details() any {
+	if e.restore != nil {
+		return e.restore
+	}
 	if e.transport != nil {
 		return e.transport
 	}
