@@ -101,6 +101,35 @@ For a `recovery_required` SQLite removal, use `brine archive sqlite inspect ARCH
 
 `archive_multi_epoch_unsupported` refuses multiple SQLite replica epochs. `removal_bounds_required` needs explicit operator policy bounds, not a caller-supplied override. Unsupported or mixed engines refuse with `persistent_archive_required`.
 
+## `doctor` reports `ssh_password_login`
+
+**Symptom:** `brine doctor --target NAME` lists `ssh_password_login`, or re-running `brine enroll` says the enrolled Brine SSH policy predates this release.
+
+The finding comes from the on-disk sshd configuration as `sshd -G -T -C user=brine,...` evaluates it. It does not observe the running listener. The brine login is key-only when its effective `AuthenticationMethods` is `publickey` and `PubkeyAuthentication` is `yes`. Hosts enrolled before Brine's policy set these keep their original `/etc/ssh/sshd_config.d/00-brine-brine.conf`, and enrollment never rewrites it in place. Leave that file and the control store alone, and add an operator-owned drop-in that sorts after it:
+
+```sshd_config
+# /etc/ssh/sshd_config.d/10-brine-key-only.conf
+Match User brine
+    AuthenticationMethods publickey
+    PubkeyAuthentication yes
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+Match all
+```
+
+Install it as root with mode `0644`, then check it before reloading. Replace `CLIENT_IP` and `SERVER_IP` with the addresses of your deploy connection:
+
+```sh
+sudo sshd -t
+sudo sshd -T -C user=brine,host=localhost,addr=CLIENT_IP,laddr=SERVER_IP,lport=22 \
+  | grep -Ei '^(authenticationmethods|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication) '
+sudo systemctl reload ssh.service
+brine status --target NAME
+brine doctor --target NAME
+```
+
+`sshd -T` must print `authenticationmethods publickey` and `pubkeyauthentication yes`. sshd keeps the first value it reads for each setting, so if it prints anything else, a rule that matches the brine user earlier wins. That rule is a `Match` block in `/etc/ssh/sshd_config` or a drop-in sorting before `10-brine-key-only.conf`. Fix that rule rather than adding another file. `brine status` opens a fresh login with the deploy key, which shows that key login still works after the reload.
+
 ## A command asks for input or a terminal
 
 - `input_required` (exit 2): the command needs a prompt, but `--no-input`, `--json` or `--jsonl` forbids it. Supply the arguments, or run it in a terminal.

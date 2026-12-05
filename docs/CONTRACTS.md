@@ -1611,11 +1611,12 @@ Inventory supplies OS, architecture, D2 runtime versions, cgroup v2, disk,
 linger, listener ownership and committed route observations. Fixed read-only
 runtime probes add uidmap executable modes, installed session packages, the
 user bus, Caddy activity, loopback administration, hostless sites and whether
-the brine SSH login is key-only. That probe runs `sshd -T -C user=brine,...` for
-the same loopback and remote connections enrollment checks, with a throwaway
-host key on stdin because the runner cannot read the real ones. Any connection
-whose effective settings are not `AuthenticationMethods publickey`,
-`PasswordAuthentication no` and `KbdInteractiveAuthentication no` yields
+whether the sampled on-disk sshd configuration makes the brine login key-only.
+That probe runs `sshd -G -T -C user=brine,...` as the runner for the same
+loopback and remote connections enrollment checks; `-G` evaluates `Match`
+without loading the root-only host keys. It does not observe the running
+listener. Any connection whose effective settings are not
+`AuthenticationMethods publickey` with `PubkeyAuthentication yes` yields
 `ssh_password_login`. A hostless
 site observed in either loaded or adapted configuration is retained. Absence
 requires both observations; a failed observation does not establish absence.

@@ -2,13 +2,8 @@ package inventory
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/x509"
-	"encoding/pem"
 	"strings"
-	"time"
 
-	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -23,18 +18,24 @@ var SSHConnections = []string{
 	"user=brine,host=remote.example,addr=2001:db8::1,laddr=2001:db8::2,lport=2222",
 }
 
-// sshKeyOnly is the effective `sshd -T` result of Brine's Match User brine
-// block: public keys are the only way in.
-var sshKeyOnly = []struct{ setting, value string }{
-	{"authenticationmethods", "publickey"},
-	{"passwordauthentication", "no"},
-	{"kbdinteractiveauthentication", "no"},
+// SSHSetting is one lowercase `sshd -T` keyword and its exact effective value.
+type SSHSetting struct{ Name, Value string }
+
+// SSHKeyOnly is what makes a login key-only: public keys are the sole
+// authentication method and are enabled. PasswordAuthentication and
+// KbdInteractiveAuthentication cannot widen AuthenticationMethods publickey.
+var SSHKeyOnly = []SSHSetting{{"authenticationmethods", "publickey"}, {"pubkeyauthentication", "yes"}}
+
+// SSHKeyOnlyViolation returns the first SSHKeyOnly setting that the effective
+// `sshd -T` output does not hold, with the value it holds instead.
+func SSHKeyOnlyViolation(out string) (setting, value string) {
+	return SSHViolation(out, SSHKeyOnly)
 }
 
-// SSHKeyOnlyViolation returns the first key-only setting that the effective
-// `sshd -T` output does not hold, with the value it holds instead ("unset"
-// when absent). It returns an empty setting when the login is key-only.
-func SSHKeyOnlyViolation(out string) (setting, value string) {
+// SSHViolation returns the first wanted setting that the effective `sshd -T`
+// output does not hold, with the value it holds instead ("unset" when
+// absent). It returns an empty setting when every wanted value holds.
+func SSHViolation(out string, want []SSHSetting) (setting, value string) {
 	effective := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
@@ -43,36 +44,24 @@ func SSHKeyOnlyViolation(out string) (setting, value string) {
 		}
 		effective[strings.ToLower(fields[0])] = strings.Join(fields[1:], " ")
 	}
-	for _, want := range sshKeyOnly {
-		got, ok := effective[want.setting]
+	for _, w := range want {
+		got, ok := effective[w.Name]
 		if !ok {
-			return want.setting, "unset"
+			return w.Name, "unset"
 		}
-		if got != want.value {
-			return want.setting, got
+		if got != w.Value {
+			return w.Name, got
 		}
 	}
 	return "", ""
 }
 
-// sshKeyOnlyLogin evaluates the effective brine login settings as the runner.
-// sshd -T refuses to run without a loadable host key and the real ones are
-// root-only, so a throwaway key arrives on stdin; nothing is written to disk.
+// sshKeyOnlyLogin samples the on-disk sshd configuration for the brine login.
+// -G makes -T evaluate Match without loading the root-only host keys. It does
+// not observe the running listener, which may predate the files.
 func (c Collector) sshKeyOnlyLogin(ctx context.Context) target.Observation[bool] {
-	if c.SSH == nil {
-		return unknown[bool]()
-	}
-	_, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		return unknown[bool]()
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return unknown[bool]()
-	}
-	hostKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 	for _, connection := range SSHConnections {
-		out, err := c.effectiveSSH(ctx, hostKey, connection)
+		out, err := c.probe(ctx, sshdOutputLimit, "/usr/sbin/sshd", "-G", "-T", "-C", connection)
 		if err != nil {
 			return unknown[bool]()
 		}
@@ -81,11 +70,4 @@ func (c Collector) sshKeyOnlyLogin(ctx context.Context) target.Observation[bool]
 		}
 	}
 	return target.Known(true)
-}
-
-func (c Collector) effectiveSSH(ctx context.Context, hostKey []byte, connection string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	out, err := c.SSH.RunInput(ctx, localexec.Command{Path: "/usr/sbin/sshd", Args: []string{"-T", "-h", "/dev/stdin", "-C", connection}, Stdin: hostKey, OutputLimit: sshdOutputLimit})
-	return string(out.Stdout), err
 }

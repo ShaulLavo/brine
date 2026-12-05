@@ -18,7 +18,7 @@ import (
 )
 
 func readinessReader(dir string, load func(context.Context) (dispatch.Inventory, error)) readiness.Reader {
-	return readiness.Reader{Inventory: readinessInventory{dir: dir, load: load}, Runtime: inventory.Collector{FS: inventory.HostFS{}, Runner: localexec.ExecRunner{}, SSH: localexec.ExecRunner{}}, Policy: readinessPolicy(), Store: readinessControl{dir: dir}, Network: readiness.NetworkProbes{}}
+	return readiness.Reader{Inventory: readinessInventory{dir: dir, load: load}, Runtime: inventory.Collector{FS: inventory.HostFS{}, Runner: localexec.ExecRunner{}}, Policy: readinessPolicy(), Store: readinessControl{dir: dir}, Network: readiness.NetworkProbes{}}
 }
 
 type readinessInventory struct {

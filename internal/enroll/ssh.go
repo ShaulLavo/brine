@@ -3,6 +3,7 @@ package enroll
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/ShaulLavo/brine/internal/inventory"
@@ -28,6 +29,7 @@ const sshPolicyPath = "/etc/ssh/sshd_config.d/00-brine-brine.conf"
 
 const sshPolicy = `Match User brine
     AuthenticationMethods publickey
+    PubkeyAuthentication yes
     PasswordAuthentication no
     KbdInteractiveAuthentication no
     ForceCommand /usr/bin/env BRINE_AUTHENTICATED=deploy /usr/local/bin/brine host serve
@@ -85,17 +87,21 @@ func checkForcedSSH(out string) error {
 	return checkKeyOnlySSH(out)
 }
 
-// checkKeyOnlySSH refuses a brine login that sshd would let in without a key.
-// Brine's policy sets all three; a mismatch means another sshd source wins.
+// sshPolicyLogin is the authentication part of Brine's Match User brine
+// block. Enrollment requires every value it writes, not only key-only.
+var sshPolicyLogin = slices.Concat(inventory.SSHKeyOnly, []inventory.SSHSetting{{Name: "passwordauthentication", Value: "no"}, {Name: "kbdinteractiveauthentication", Value: "no"}})
+
+// checkKeyOnlySSH refuses a brine login whose effective authentication differs
+// from Brine's policy, naming the setting another sshd source made win.
 func checkKeyOnlySSH(out string) error {
-	setting, value := inventory.SSHKeyOnlyViolation(out)
+	setting, value := inventory.SSHViolation(out, sshPolicyLogin)
 	if setting == "" {
 		return nil
 	}
 	if len(value) > 64 {
 		value = value[:64]
 	}
-	return fmt.Errorf("SSH login for the brine user is not key-only: effective %s is %q, not the Brine policy value; another sshd setting overrides Match User brine in %s. Remove that setting and retry", setting, value, sshPolicyPath)
+	return fmt.Errorf("SSH login for the brine user does not match Brine's key-only policy: effective %s is %q; an sshd setting that matches before Match User brine in %s wins. Fix that setting and retry", setting, value, sshPolicyPath)
 }
 
 // Client environment permits locale patterns and exact display-only names.
@@ -144,7 +150,11 @@ func safeLocaleVariable(name string) bool {
 	return true
 }
 
-var errStaleSSHPolicy = errors.New("the enrolled Brine SSH policy in " + sshPolicyPath + " predates this release and does not make the brine login key-only. Enrollment never rewrites it in place: run brine enroll DESTINATION --undo, then brine enroll DESTINATION")
+var errStaleSSHPolicy = errors.New("the enrolled Brine SSH policy in " + sshPolicyPath + " predates this release and does not make the brine login key-only. Enrollment never rewrites it in place. Leave it and the control store untouched; add the operator drop-in " + keyOnlyDropIn + " from docs/troubleshooting.md (ssh_password_login), validate with sshd -t and sshd -T -C, reload ssh.service and check a fresh deploy-key login")
+
+// keyOnlyDropIn is the operator-owned file that makes an earlier enrollment's
+// brine login key-only. It sorts after Brine's policy, which leaves these unset.
+const keyOnlyDropIn = "/etc/ssh/sshd_config.d/10-brine-key-only.conf"
 
 // checkSSHPolicyIntent refuses an enrollment record whose Brine SSH policy is
 // not the one this release writes, instead of reporting it as file drift.

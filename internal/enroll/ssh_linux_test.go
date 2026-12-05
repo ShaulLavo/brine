@@ -233,7 +233,7 @@ func TestCheckSSHNamesPolicyFromEarlierRelease(t *testing.T) {
 	if ok || !errors.Is(err, errStaleSSHPolicy) {
 		t.Fatalf("earlier policy not named: ok=%v err=%v", ok, err)
 	}
-	for _, want := range []string{"key-only", "--undo", "brine enroll DESTINATION"} {
+	for _, want := range []string{"key-only", keyOnlyDropIn, "docs/troubleshooting.md", "sshd -t", "reload ssh.service"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("remedy lacks %q: %v", want, err)
 		}
@@ -281,5 +281,50 @@ func TestSSHPolicyIsKeyOnlyAgainstRealOpenSSH(t *testing.T) {
 	}
 	if setting, _ := inventory.SSHKeyOnlyViolation(string(other)); setting == "" {
 		t.Fatal("brine policy changed another user's authentication")
+	}
+}
+
+// An earlier enrollment's policy left authentication unset; the documented
+// operator drop-in must make every checked brine login key-only on its own.
+func TestDocumentedKeyOnlyDropInFixesEarlierPolicyAgainstRealOpenSSH(t *testing.T) {
+	sshd, err := exec.LookPath("sshd")
+	if err != nil {
+		t.Skip("OpenSSH server unavailable")
+	}
+	doc, err := os.ReadFile("../../docs/troubleshooting.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := "```sshd_config\n# " + keyOnlyDropIn + "\n"
+	start := strings.Index(string(doc), header)
+	if start < 0 {
+		t.Fatal("troubleshooting guide lacks the key-only drop-in")
+	}
+	dropIn, _, ok := strings.Cut(string(doc[start+len(header):]), "```")
+	if !ok {
+		t.Fatal("unterminated drop-in snippet")
+	}
+	earlier := strings.NewReplacer("    AuthenticationMethods publickey\n", "", "    PubkeyAuthentication yes\n", "", "    PasswordAuthentication no\n", "", "    KbdInteractiveAuthentication no\n", "").Replace(sshPolicy)
+	d := t.TempDir()
+	conf := filepath.Join(d, "sshd_config.d")
+	if err := os.Mkdir(conf, 0700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{filepath.Join(conf, "00-brine-brine.conf"): earlier, filepath.Join(conf, filepath.Base(keyOnlyDropIn)): dropIn}
+	main := filepath.Join(d, "sshd_config")
+	files[main] = "Include " + conf + "/*.conf\nHostKey " + filepath.Join(d, "unreadable") + "\nPermitUserEnvironment no\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\n"
+	for path, data := range files {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, connection := range inventory.SSHConnections {
+		out, err := exec.Command(sshd, "-G", "-T", "-f", main, "-C", connection).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkForcedSSH(string(out)); err != nil {
+			t.Fatalf("%s: %v", connection, err)
+		}
 	}
 }
