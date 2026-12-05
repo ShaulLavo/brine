@@ -135,7 +135,7 @@ test("anonymous pulls refuse reused layers and unremoved local images", () => {
   expect(leftover.pulls).toEqual(["amd64:downloaded"]);
 });
 
-test("the Docker pull store refuses the containerd image store, where config absence proves nothing", async () => {
+test.serial("the Docker pull store refuses the containerd image store, where config absence proves nothing", async () => {
   const script = `[ "$*" = 'info --format {{json .DriverStatus}}' ] && printf '%s\\n' "$DRIVER_STATUS" && exit 0
 exit 1`;
   await withFakeDocker(script, { DRIVER_STATUS: '[["Backing Filesystem","extfs"],["Supports d_type","true"]]' }, () => {
@@ -147,6 +147,7 @@ exit 1`;
 });
 
 // Runs body with a fake docker first on PATH, then restores the environment it changed.
+// It mutates process-wide env, so its callers are test.serial.
 async function withFakeDocker(script: string, env: Record<string, string>, body: () => unknown): Promise<void> {
   const directory = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "udp-pull-docker-"));
   const saved = Object.fromEntries(Object.keys(env).concat("PATH").map(name => [name, process.env[name]]));
@@ -208,7 +209,7 @@ exit "$INFO_EXIT"`;
   }
 }
 
-test("unsupported stores and docker info failures retain evidence and remove empty auth config", async () => {
+test.serial("unsupported stores and docker info failures retain evidence and remove empty auth config", async () => {
   await guardFailureCase('[["driver-type","io.containerd.snapshotter.v1"]]', "unsupported");
   await guardFailureCase("", "info failed");
 });
