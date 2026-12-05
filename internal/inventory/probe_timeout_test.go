@@ -32,22 +32,29 @@ func (r slowRunner) CaptureStdout(ctx context.Context, limit int, p string, args
 }
 
 func TestProbeTimeoutBoundsEachProbe(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		timeout time.Duration
-		want    target.Status
-	}{
+	for _, tt := range []probeTimeoutCase{
 		{"default budget", 0, target.Unknown},
 		{"raised budget", 30 * time.Second, target.KnownStatus},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				podman := collectPodmanVersion(t, tt.timeout, 4*time.Second)
-				if podman.Status != tt.want {
-					t.Fatalf("podman version = %+v, want %s", podman, tt.want)
-				}
-			})
-		})
+		t.Run(tt.name, tt.run)
+	}
+}
+
+type probeTimeoutCase struct {
+	name    string
+	timeout time.Duration
+	want    target.Status
+}
+
+// run collects on a fake clock inside its own synctest bubble.
+func (tt probeTimeoutCase) run(t *testing.T) {
+	synctest.Test(t, tt.verify)
+}
+
+func (tt probeTimeoutCase) verify(t *testing.T) {
+	podman := collectPodmanVersion(t, tt.timeout, 4*time.Second)
+	if podman.Status != tt.want {
+		t.Fatalf("podman version = %+v, want %s", podman, tt.want)
 	}
 }
 

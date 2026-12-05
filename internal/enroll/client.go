@@ -1,6 +1,7 @@
 package enroll
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"debug/elf"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/localexec"
@@ -51,9 +53,20 @@ func (c Client) execRaw(ctx context.Context, path string, args []string, input [
 
 func (c Client) failExec(stderr []byte) error {
 	if c.Output != nil {
-		_, _ = fmt.Fprint(c.Output, string(stderr))
+		_, _ = fmt.Fprint(c.Output, terminalSafe(stderr))
 	}
 	return errors.New("operator SSH command failed; inspect and reconcile the host before retrying")
+}
+
+// terminalSafe keeps remote diagnostics readable while replacing control and
+// formatting characters, such as terminal escape sequences, with spaces.
+func terminalSafe(stderr []byte) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(string(stderr), "?"))
 }
 
 func (c Client) exec(ctx context.Context, path string, args []string, input []byte, timeout time.Duration) ([]byte, error) {
@@ -65,48 +78,84 @@ func (c Client) exec(ctx context.Context, path string, args []string, input []by
 }
 
 func (c Client) execWithForkFallback(ctx context.Context, path string, buildArgs func(bool) []string, input []byte, timeout time.Duration, includeFork *bool) ([]byte, error) {
+	out, err := c.runWithForkFallback(ctx, path, buildArgs, input, timeout, includeFork)
+	if err != nil {
+		return nil, c.failExec(out.Stderr)
+	}
+	return out.Stdout, nil
+}
+
+func (c Client) runWithForkFallback(ctx context.Context, path string, buildArgs func(bool) []string, input []byte, timeout time.Duration, includeFork *bool) (localexec.Output, error) {
 	useFork := *includeFork
 	out, err := c.execRaw(ctx, path, buildArgs(useFork), input, timeout)
 	if err != nil && useFork && transport.ConfirmUnsupportedForkAfterAuth(ctx, c.Runner, "ssh", err, out.Stderr) {
 		*includeFork = false
 		out, err = c.execRaw(ctx, path, buildArgs(false), input, timeout)
 	}
-	if err != nil {
-		if refusal := hostRefusal(out.Stdout); refusal != nil {
-			return nil, refusal
-		}
-		return nil, c.failExec(out.Stderr)
-	}
-	return out.Stdout, nil
+	return out, err
 }
 
-var refusedFactName = regexp.MustCompile(`^[a-z0-9_]+(?:\.[a-z0-9_-]+)?$`)
-
-// hostRefusal restores the typed enrollment refusal from the host command's
-// machine failure envelope. Anything else, including a fact or reason outside
-// the fixed vocabulary, falls back to the generic SSH failure.
-func hostRefusal(stdout []byte) *result.Error {
-	var envelope struct {
-		Error *struct {
-			Code    result.Code                  `json:"code"`
-			Details result.EnrollmentDiagnostics `json:"details"`
-		} `json:"error"`
+// callHostEnrollment runs the uploaded host enrollment command. A reply that
+// exited with the policy status and carries a well-formed refusal envelope
+// becomes the typed refusal; every other failure stays the generic SSH failure.
+func (c Client) callHostEnrollment(ctx context.Context, dest, remoteCommand string, input []byte, includeFork *bool) ([]byte, error) {
+	out, err := c.runWithForkFallback(ctx, "ssh", func(withFork bool) []string {
+		return append(adminArgs(dest, withFork), remoteCommand)
+	}, input, 10*time.Minute, includeFork)
+	if err == nil {
+		return out.Stdout, nil
 	}
-	// A body that is not an envelope leaves Error nil and keeps the generic failure.
-	_ = json.Unmarshal(stdout, &envelope)
-	if envelope.Error == nil || envelope.Error.Code != result.EnrollmentRefused {
-		return nil
-	}
-	facts := envelope.Error.Details.Facts
-	if len(facts) == 0 {
-		return nil
-	}
-	for _, fact := range facts {
-		if !refusedFactName.MatchString(fact.Fact) || !refusalReasons[fact.Reason] {
-			return nil
+	var exit interface{ ExitCode() int }
+	if errors.As(err, &exit) && exit.ExitCode() == int(result.Policy) {
+		if refusal := decodeHostRefusal(out.Stdout); refusal != nil {
+			return nil, refusal
 		}
 	}
-	return result.EnrollmentRefusal(errors.New("host enrollment refused"), envelope.Error.Details)
+	return nil, c.failExec(out.Stderr)
+}
+
+// hostFailure is the exact failure envelope `brine host enrollment --json`
+// writes; decoding refuses any other field.
+type hostFailure struct {
+	SchemaVersion int             `json:"schema_version"`
+	Command       string          `json:"command"`
+	OK            bool            `json:"ok"`
+	Data          json.RawMessage `json:"data"`
+	Error         *struct {
+		Code      result.Code                   `json:"code"`
+		Message   string                        `json:"message"`
+		Retryable bool                          `json:"retryable"`
+		Details   *result.EnrollmentDiagnostics `json:"details"`
+	} `json:"error"`
+}
+
+var refusalMessage = result.Failure("", result.EnrollmentRefusal(nil, result.EnrollmentDiagnostics{})).Error.Message
+
+// decodeExactly decodes one JSON value with no unknown fields and nothing after it.
+func decodeExactly(data []byte, v any) bool {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(v) != nil {
+		return false
+	}
+	return errors.Is(decoder.Decode(&struct{}{}), io.EOF)
+}
+
+// decodeHostRefusal accepts only a complete enrollment_refused envelope whose
+// facts and reasons all belong to the planner's vocabulary.
+func decodeHostRefusal(stdout []byte) *result.Error {
+	var envelope hostFailure
+	if !decodeExactly(stdout, &envelope) {
+		return nil
+	}
+	e := envelope.Error
+	if envelope.SchemaVersion != result.SchemaVersion || envelope.Command != "brine host enrollment" || envelope.OK || string(envelope.Data) != "null" || e == nil {
+		return nil
+	}
+	if e.Code != result.EnrollmentRefused || e.Message != refusalMessage || e.Retryable || e.Details == nil || !knownRefusals(e.Details.Facts) {
+		return nil
+	}
+	return result.EnrollmentRefusal(errors.New("host enrollment refused"), *e.Details)
 }
 
 func (c Client) execAdminSSH(ctx context.Context, dest, remoteCommand string, input []byte, timeout time.Duration, includeFork *bool) ([]byte, error) {
@@ -262,7 +311,7 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 		if err != nil {
 			return nil, err
 		}
-		return c.execAdminSSH(ctx, o.Destination, remoteCmd, data, 10*time.Minute, &includeFork)
+		return c.callHostEnrollment(ctx, o.Destination, remoteCmd, data, &includeFork)
 	}
 	probeAction := "probe"
 	if o.Undo {

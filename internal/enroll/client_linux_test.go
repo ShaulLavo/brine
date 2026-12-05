@@ -42,6 +42,9 @@ type operatorFake struct {
 	failUpload        bool
 	refuseAction      string
 	refusalStdout     []byte
+	refusalStatus     int
+	refusalStderr     string
+	failBootstrap     bool
 }
 
 func (f *operatorFake) RunInput(ctx context.Context, c localexec.Command) (localexec.Output, error) {
@@ -63,6 +66,8 @@ func (f *operatorFake) RunInput(ctx context.Context, c localexec.Command) (local
 	}
 	remote := c.Args[len(c.Args)-1]
 	switch {
+	case remote == "uname -m; id -u" && f.failBootstrap:
+		return localexec.Output{Stdout: f.refusalStdout, Stderr: []byte(f.refusalStderr)}, exitStatus(f.refusalStatus)
 	case remote == "uname -m; id -u":
 		arch := "x86_64"
 		if runtime.GOARCH == "arm64" {
@@ -100,7 +105,7 @@ func (f *operatorFake) RunInput(ctx context.Context, c localexec.Command) (local
 			return localexec.Output{}, errors.New("unsafe SSH environment")
 		}
 		if request.Action == f.refuseAction {
-			return localexec.Output{Stdout: f.refusalStdout, Stderr: []byte("error: host refusal\n")}, errors.New("exit status 4")
+			return localexec.Output{Stdout: f.refusalStdout, Stderr: []byte(f.refusalStderr)}, exitStatus(f.refusalStatus)
 		}
 		if request.Action == "apply" {
 			var raw map[string]json.RawMessage

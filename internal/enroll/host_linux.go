@@ -300,7 +300,13 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, lock.Close()) }()
+	defer func() {
+		// Join only a real close failure, so a refusal stays a bare domain
+		// error that is printed once.
+		if closeErr := lock.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	lockInfo, err := lock.Stat()
 	if err != nil {
 		return nil, err

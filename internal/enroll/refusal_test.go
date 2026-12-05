@@ -99,8 +99,8 @@ func refusedFactsOf(t *testing.T, err error) []result.RefusedFact {
 		t.Fatalf("error = %v, want enrollment_refused", err)
 	}
 	details, ok := refusal.Details().(*result.EnrollmentDiagnostics)
-	if !ok {
-		t.Fatalf("details = %#v", refusal.Details())
+	if !ok || !knownRefusals(details.Facts) {
+		t.Fatalf("details = %#v, want facts from the refusal vocabulary", refusal.Details())
 	}
 	return details.Facts
 }

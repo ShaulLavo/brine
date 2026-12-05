@@ -20,6 +20,39 @@ const (
 
 var refusalReasons = map[string]bool{refusedMissing: true, refusedUnknown: true, refusedUnsupported: true, refusedConflict: true}
 
+// refusalFacts is every fact name enrollment can refuse. The planner, the
+// prober and the client's decoder all use this one list.
+var refusalFacts = func() map[string]bool {
+	names := []string{
+		"os", "arch", "cgroup_v2",
+		"versions.systemd", "versions.podman", "versions.caddy", "versions.passt",
+		"runner.user", "ssh_authorization", "permit_user_environment", "pam_user_environment",
+		"used_ports", "port_owners", "port_owners.80", "port_owners.443",
+	}
+	for _, name := range requiredPackages {
+		names = append(names, "packages."+name, "package_install."+name)
+	}
+	facts := make(map[string]bool, len(names))
+	for _, name := range names {
+		facts[name] = true
+	}
+	return facts
+}()
+
+// knownRefusals reports whether facts is a non-empty list drawn entirely from
+// the refusal vocabulary.
+func knownRefusals(facts []result.RefusedFact) bool {
+	if len(facts) == 0 {
+		return false
+	}
+	for _, fact := range facts {
+		if !refusalFacts[fact.Fact] || !refusalReasons[fact.Reason] {
+			return false
+		}
+	}
+	return true
+}
+
 // refusals collects every refused host fact under a fixed name, so an operator
 // sees all of them at once instead of a single generic refusal.
 type refusals []result.RefusedFact
