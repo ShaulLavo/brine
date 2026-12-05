@@ -406,6 +406,7 @@ Human output identifies the local scope and shows each tool's requirement and ve
 | `spec_invalid` | 2 | false | The app spec is invalid; error.details names the field and the problem. |
 | `dependency_missing` | 3 | false | A required dependency is missing or incompatible. |
 | `policy_refused` | 4 | false | The operation was refused by policy. |
+| `restore_test_failed` | 1 | false | The isolated restore test failed; error.details names the check and its reason. |
 | `policy_registry_denied` | 4 | false | The image registry or repository is not allowed by operator policy. |
 | `backup_admission_refresh_required` | 4 | false | Backup credential delivery refused: the operator policy changed. An explicit approved admission refresh is required before continuing. |
 | `conflict` | 5 | true | The plan is stale or another operation holds the lock. |
@@ -1059,6 +1060,23 @@ Preparation itself never renames data or retires ownership. An archive attempt h
 Completed matching dispositions return their retained receipts without repeating effects. Interrupted cleanup and rename still refuse ordinary execution replay with `recovery_required`. `brine host archive-reconcile ARCHIVE_ID --inspect` reads their retained journal, exact runtime artifact ownership and source/archive inode locations without changing runtime or data. Its `can_reconcile` field describes journal/artifact structure, not fresh quiescence or remote admission. `brine host archive-reconcile ARCHIVE_ID` settles only that recorded attempt under the host lock and replica lifetime locks. It independently verifies manager/process/mount quiescence at both recorded path locations, exact held fences and current incarnation/database/epoch ownership, current authorized roots/destinations and fresh retention admission. Initialized data is independently restored again from the original exact remote point; expired preparation evidence is not relabeled fresh. Current schema must still match that coverage. Never-written directories must still be affirmatively empty. Partial runtime cleanup is verified before remaining owned artifacts are removed; an uncertain route withdrawal is validated and reloaded through Caddy settlement. A rename intent admits source-only movement or archive-only adoption of the recorded inode after pinned-parent fsync, never a conflicting, missing, replaced or out-of-order tree. Final retirement repeats exact ownership checks inside its transaction. Recovery never starts or stops a service and never clears a fence. Terminal receipts are historical and do not inspect a recreated app. A cleanup intent may exit through abandonment only after fresh verification proves every recorded unit, replica artifact, route and source/allocation identity remains pristine. Any actual partial cleanup or movement is non-abandonable. Interrupted abandonment can resume only after repeating fresh ownership/schema/quiescence verification and acquiring lifetime locks. Use only an explicitly authorized disposable fixture until retention enforcement and physical evidence ship. The normal persistent removal command continues to refuse. ID-only expiry/purge remains unimplemented; these commands never delete remote objects. Local unit/fake-storage evidence is not physical archive or provider evidence.
 
 `restore test` resolves a stored remote binding/epoch and renders a private structured config. Invoke typed `litestream restore -config <restore-config> -o <fresh-output> <config-db-path>`; the final DB path is a config selector, not a read of live DB bytes. Never omit `-o`, use `-force`, mount live data in the fixture, or substitute local metadata. Require new output and no WAL/SHM/journal siblings. Run `PRAGMA integrity_check`, require `PRAGMA foreign_key_check` to return no rows, and check fixture marker/invariants through a read-only checker; no application-supplied SQL. `RestoreTestResult` holds operation/database/binding/epoch IDs, source identity, tool version, requested restore point, recovered TXID/marker/commit time when known, observed time, integrity/invariant outcomes and an explicit known/unknown recovery-point bound. Generic production databases without a supported invariant return that check as unknown, not passed. No public listener is created.
+
+A restore test that does not pass fails with `restore_test_failed` (exit 1). Its `error.details` and the operation's terminal `outcome.details` both name the failed check:
+
+| `check` | Meaning |
+| --- | --- |
+| `source` | Nothing to restore from: no control store, unknown app, database or point, uncommitted replica, or an invalid binding or destination. |
+| `credentials` | The scoped backup credentials are missing, expired or refused. |
+| `restore_point` | No usable restore point: the remote backups are missing or incomplete, or Litestream or the snapshot download failed. |
+| `workspace` | The private isolated output directory or the restored file could not be prepared or opened. |
+| `integrity` | `PRAGMA integrity_check` failed on the restored copy. |
+| `foreign_keys` | `PRAGMA foreign_key_check` returned rows. |
+| `schema` | The schema could not be observed or does not match the release; `schema` names the expected and found markers when they differ. |
+| `invariant` | A declared invariant failed; `invariant` gives its kind, table, column and expected and actual counts. |
+| `timeout` | The test's deadline passed; `reason` names the step that was running. |
+| `internal` | An unclassified failure. |
+
+`reason` is a fixed engine token such as `ltx_plan_failed` or `invariant_failed`. Diagnostics never carry row values, object keys or credentials; only spec-declared identifiers, markers and counts appear. Invalid diagnostics are dropped rather than rendered.
 
 Live restore separately journals its safety restore point, quiescence, verified isolated copy, original bundle preservation and swap. It creates a new epoch with empty local metadata before replication resumes; the pre-restore epoch remains recorded for recovery. Application rollback never rewinds data.
 ### Schema evidence and fenced backup preparation

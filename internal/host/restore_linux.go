@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -37,13 +38,13 @@ func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, ope
 	defer cancel()
 	state, err := openState(ctx, o.stateDir, stateReadOnly)
 	if err != nil {
-		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+		return restore.SQLiteReceipt{}, sourceFailure("control_store_unavailable", err)
 	}
 	defer func() { _ = state.Close() }()
 	if a.Point != "" {
 		selection, err := state.ReadSQLiteRestoreSelection(ctx, a.App, a.Database, a.Point)
 		if err != nil {
-			return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+			return restore.SQLiteReceipt{}, sourceFailure("point_not_found", err)
 		}
 		switch source := selection.(type) {
 		case store.SQLitePreparedSource:
@@ -51,20 +52,23 @@ func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, ope
 		case store.SQLiteRestoreSource:
 			return o.checkOrdinary(ctx, state.Store, source.Scope, source.Writer, a, operationID, &source.Point)
 		default:
-			return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+			return restore.SQLiteReceipt{}, sourceFailure("point_not_found", nil)
 		}
 	}
 	scopes, err := state.ReadCredentialScopes(ctx, a.App)
 	if err != nil {
-		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+		return restore.SQLiteReceipt{}, sourceFailure("app_not_found", err)
 	}
 	scope, err := selectCredentialScope(scopes, a.Database)
-	if err != nil || !scope.Replica.Committed {
-		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+	if err != nil {
+		return restore.SQLiteReceipt{}, sourceFailure("database_not_found", err)
+	}
+	if !scope.Replica.Committed {
+		return restore.SQLiteReceipt{}, sourceFailure("replica_not_committed", nil)
 	}
 	declarations, err := state.ReadWriterSchema(ctx, scope.Database.IncarnationID)
 	if err != nil {
-		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+		return restore.SQLiteReceipt{}, sourceFailure("writer_schema_unavailable", err)
 	}
 	return o.checkOrdinary(ctx, state.Store, scope, declarations, a, operationID, nil)
 }
@@ -72,7 +76,7 @@ func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, ope
 func (o restoreTests) checkOrdinary(ctx context.Context, state *store.Store, scope store.CredentialScope, declarations store.WriterSchema, a dispatch.RestoreTestArgs, operationID string, point *data.SQLiteRestorePoint) (restore.SQLiteReceipt, error) {
 	request, err := restoreRequest(scope, declarations, a)
 	if err != nil {
-		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+		return restore.SQLiteReceipt{}, sourceFailure("invalid_request", err)
 	}
 	if point != nil {
 		request = requestAtPoint(request, *point)
@@ -91,11 +95,11 @@ func (o restoreTests) checkOrdinary(ctx context.Context, state *store.Store, sco
 		return readRestoreCredentials(files, scope, ref)
 	})}
 	if err := ensurePrivateChild(o.stateDir, "restores"); err != nil {
-		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+		return restore.SQLiteReceipt{}, restoreFailure(ctx, err)
 	}
 	receipt, err := checkSQLiteRestore(ctx, &engine, request)
 	if err != nil {
-		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+		return restore.SQLiteReceipt{}, restoreFailure(ctx, err)
 	}
 	return receipt, nil
 }
@@ -107,7 +111,7 @@ func (o restoreTests) checkOrdinary(ctx context.Context, state *store.Store, sco
 func (o restoreTests) checkPrepared(ctx context.Context, p store.SQLitePreparedSource, operationID string) (restore.SQLiteReceipt, error) {
 	credentials, err := readDeliveredCredentials(o.stateDir, p.Credential)
 	if err != nil {
-		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+		return restore.SQLiteReceipt{}, credentialFailure(err)
 	}
 	defer func() { credentials = restore.Credentials{} }()
 	request := sqliteSourceRequest(operationID, p.Point, p.Cutoff, p.Scope.Checks)
@@ -115,11 +119,11 @@ func (o restoreTests) checkPrepared(ctx context.Context, p store.SQLitePreparedS
 	engine := pinnedRestoreEngine(filepath.Join(o.stateDir, "restores"), p.Scope.DatabaseName, p.Definitions, withTestEndpoint(restoreBinding(p.Replica), o.endpoint), credentials, data.ErrInvalid)
 	engine.CLI, engine.AllowHTTPForTests = o.cli, o.allowHTTP
 	if err = ensurePrivateChild(o.stateDir, "restores"); err != nil {
-		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+		return restore.SQLiteReceipt{}, restoreFailure(ctx, err)
 	}
 	receipt, err := checkSQLiteRestore(ctx, &engine, request)
 	if err != nil {
-		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+		return restore.SQLiteReceipt{}, restoreFailure(ctx, err)
 	}
 	return receipt, nil
 }
@@ -229,4 +233,23 @@ func readRestoreCredentials(files backupcredentials.Files, scope store.Credentia
 		}
 	}
 	return credentials, nil
+}
+
+// sourceFailure reports a restore test that found nothing to restore from.
+func sourceFailure(reason string, cause error) error {
+	return result.RestoreTestError(cause, result.RestoreTestDiagnostics{Check: result.RestoreCheckSource, Reason: reason})
+}
+
+func credentialFailure(cause error) error {
+	return result.RestoreTestError(cause, result.RestoreTestDiagnostics{Check: result.RestoreCheckCredentials, Reason: "credentials_unavailable"})
+}
+
+// restoreFailure names the engine check that failed. A step that failed
+// because the test's own deadline passed is reported as the timeout.
+func restoreFailure(ctx context.Context, err error) error {
+	d := restore.Diagnose(err)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		d = result.RestoreTestDiagnostics{Check: result.RestoreCheckTimeout, Reason: d.Reason}
+	}
+	return result.RestoreTestError(err, d)
 }

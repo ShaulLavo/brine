@@ -5,13 +5,16 @@ package host
 import (
 	"context"
 	"database/sql"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/restore"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/store"
 )
 
@@ -72,5 +75,27 @@ func TestFixedRestoreObserverUsesCallerIsolatedTransaction(t *testing.T) {
 	schema, err := observer.Observe(context.Background(), tx)
 	if err != nil || schema.State != restore.VerifiedEmpty || schema.CatalogSHA256 != data.EmptyCatalogSHA256 {
 		t.Fatal("fixed isolated observer failed", err)
+	}
+}
+
+func TestRestoreTestNamesItsMissingSource(t *testing.T) {
+	_, err := (restoreTests{stateDir: filepath.Join(t.TempDir(), "absent")}).Check(context.Background(), dispatch.RestoreTestArgs{App: "notes", Database: "main"}, "op1")
+	details, ok := result.Classify(err).Details().(*result.RestoreTestDiagnostics)
+	if !ok || *details != (result.RestoreTestDiagnostics{Check: result.RestoreCheckSource, Reason: "control_store_unavailable"}) {
+		t.Fatalf("missing control store: %v %+v", err, details)
+	}
+}
+
+func TestRestoreFailurePastItsDeadlineIsATimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel()
+	err := restoreFailure(ctx, &restore.Error{Code: "ltx_restore_failed"})
+	details, ok := result.Classify(err).Details().(*result.RestoreTestDiagnostics)
+	if !ok || *details != (result.RestoreTestDiagnostics{Check: result.RestoreCheckTimeout, Reason: "ltx_restore_failed"}) {
+		t.Fatalf("expired restore: %+v", details)
+	}
+	err = restoreFailure(context.Background(), &restore.Error{Code: "ltx_plan_failed"})
+	if details, _ := result.Classify(err).Details().(*result.RestoreTestDiagnostics); details == nil || details.Check != result.RestoreCheckRestorePoint {
+		t.Fatalf("missing restore point: %+v", details)
 	}
 }

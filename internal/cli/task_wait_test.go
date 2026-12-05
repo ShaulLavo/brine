@@ -104,3 +104,19 @@ func TestTaskWaitFailureEnvelopeKeepsAcceptedOperationID(t *testing.T) {
 		t.Fatal("failed wait lost locator or repeated work", err)
 	}
 }
+
+func TestWaitTaskReportsTheFailedRestoreCheck(t *testing.T) {
+	var out, stderr bytes.Buffer
+	deps := testDependencies(t, &out, &stderr)
+	deps.LoadOperationTarget = func(string, string) (transport.Target, error) { return transport.Target{Name: "fixture"}, nil }
+	diagnostics := result.RestoreTestDiagnostics{Check: result.RestoreCheckRestorePoint, Reason: "ltx_plan_failed"}
+	deps.OperationClient = callFunc(func(context.Context, transport.Target, dispatch.Request) (result.Envelope, error) {
+		op := ops.Operation{ID: "op1", Kind: ops.RestoreTest, App: "example", SecretRef: "input1", State: ops.Failed}
+		return result.Success("brine host operation", jobs.Status{Operation: op, Events: []ops.Event{}, Outcome: &ops.TaskOutcome{Error: result.RestoreTestFailed, Details: &diagnostics}}), nil
+	})
+	_, err := (operationFlags{target: "fixture"}).waitTask(context.Background(), deps, jobs.Accepted{Status: "accepted", OperationID: "op1"}, ops.RestoreTest, false)
+	raw, marshalErr := json.Marshal(result.Failure("brine restore test", err).Error)
+	if marshalErr != nil || result.ExitCode(err) != 1 || string(raw) != `{"code":"restore_test_failed","message":"The isolated restore test failed; error.details names the check and its reason.","retryable":false,"details":{"check":"restore_point","reason":"ltx_plan_failed"}}` {
+		t.Fatalf("machine error %s %v", raw, marshalErr)
+	}
+}
