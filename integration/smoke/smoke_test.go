@@ -58,22 +58,24 @@ func TestSmoke(t *testing.T) {
 	registryCA := newAuthority(t, "brine smoke registry CA", registryName, 0)
 	// Caddy signs its own intermediate under this root for the .localhost sites.
 	caddyCA := newAuthority(t, "brine smoke Caddy local CA", "localhost", 1)
-	reg := startRegistry(t, root, runID, registryCA)
-	v1 := reg.pushFixture(t, buildFixture(t, root, "v1"), "v1")
-	v2 := reg.pushFixture(t, buildFixture(t, root, "v2"), "v2")
+	publicReg := startRegistry(t, root, runID, "public", registryCA, false)
+	privateReg := startRegistry(t, root, runID, "private", registryCA, true)
+	v1 := publicReg.pushFixture(t, buildFixture(t, root, "v1"), "v1")
+	v2 := privateReg.pushFixture(t, buildFixture(t, root, "v2"), "v2")
 
 	deployVM, undoVM := newVM(t, root, "smoke-deploy"), newVM(t, root, "smoke-undo")
 	e := env{
-		binary:    binary,
-		baseline:  baseline,
-		fault:     fault,
-		sshConfig: writeSSHConfig(t, root, adminKey, deployVM, undoVM),
-		guest:     guestConfig{image: image, adminKey: strings.TrimSpace(string(adminPublic)), trusted: []authority{registryCA, caddyCA}},
-		deployKey: filepath.Join(root, "deploy.pub"),
-		caddyCA:   caddyCA,
-		registry:  reg,
-		v1:        v1,
-		v2:        v2,
+		binary:          binary,
+		baseline:        baseline,
+		fault:           fault,
+		sshConfig:       writeSSHConfig(t, root, adminKey, deployVM, undoVM),
+		guest:           guestConfig{image: image, adminKey: strings.TrimSpace(string(adminPublic)), trusted: []authority{registryCA, caddyCA}},
+		deployKey:       filepath.Join(root, "deploy.pub"),
+		caddyCA:         caddyCA,
+		publicRegistry:  publicReg,
+		privateRegistry: privateReg,
+		v1:              v1,
+		v2:              v2,
 	}
 	t.Run("vms", func(t *testing.T) {
 		t.Run("deploy", func(t *testing.T) { deployLegs(t, e, deployVM) })
@@ -86,13 +88,15 @@ type env struct {
 	binary, baseline, fault, sshConfig, deployKey string
 	guest                                         guestConfig
 	caddyCA                                       authority
-	registry                                      registry
+	publicRegistry                                registry
+	privateRegistry                               registry
 	v1, v2                                        string
 }
 
 // deployLegs enrolls one VM with the release baseline and deploys the
-// fixture, upgrades the host in place to the binary under test, then deploys,
-// changes and rolls back the fixture with it.
+// fixture anonymously, upgrades the host in place to the binary under test,
+// then verifies private registry login, deploys, changes and rolls back the
+// fixture with it.
 func deployLegs(t *testing.T, e env, guest *vm) {
 	t.Parallel()
 	source := buildSource(t, e.binary)
@@ -107,13 +111,16 @@ func deployLegs(t *testing.T, e env, guest *vm) {
 		{"boot", func(t *testing.T) { guest.boot(t, owner, e.guest) }},
 		{"enroll-baseline", func(t *testing.T) { enroll(t, baseline, e.deployKey) }},
 		{"trust-caddy-ca", func(t *testing.T) { seedCaddyCA(t, guest, e.caddyCA) }},
-		{"permissions", func(t *testing.T) { allow(t, baseline, e.registry) }},
+		{"permissions", func(t *testing.T) { allow(t, baseline, e.publicRegistry, domain) }},
 		deployLeg(baseline, specs, "deploy-v1", e.v1, fixtureReply{"v1", "first"}),
 		{"refuse-baseline-host", func(t *testing.T) { refuseOtherBuild(t, c) }},
 		{"reconcile-installed", func(t *testing.T) { reconcileInstalled(t, c) }},
 		{"rollback-to-baseline", func(t *testing.T) { rollBackToBaseline(t, c, e.fault, fixtureReply{"v1", "first"}) }},
 		{"upgrade", func(t *testing.T) { upgradeWhileFenced(t, c, source, fixtureReply{"v1", "first"}) }},
 		{"upgrade-again", func(t *testing.T) { upgradeAgain(t, c, source) }},
+		{"permissions-private", func(t *testing.T) { allowRegistry(t, c, e.privateRegistry) }},
+		{"plan-without-login", func(t *testing.T) { planWithoutLogin(t, c, specs, e.v2) }},
+		{"registry-login", func(t *testing.T) { registryLogin(t, c, e.privateRegistry) }},
 		deployLeg(c, specs, "deploy-v2-image", e.v2, fixtureReply{"v2", "first"}),
 		deployLeg(c, specs, "deploy-v2-config", e.v2, fixtureReply{"v2", "second"}),
 		{"rollback", func(t *testing.T) { rollback(t, c, fixtureReply{"v2", "first"}) }},
@@ -128,15 +135,54 @@ func undoLegs(t *testing.T, e env, guest *vm) {
 	runLegs(t, []leg{
 		{"boot", func(t *testing.T) { guest.boot(t, owner, e.guest) }},
 		{"enroll", func(t *testing.T) { enroll(t, c, e.deployKey) }},
+		// Undo must also remove a stored login, which lives in /etc/brine.
+		{"registry-login", func(t *testing.T) { registryLogin(t, c, e.privateRegistry) }},
 		{"undo", func(t *testing.T) { undo(t, c) }},
 	})
 }
 
-func allow(t *testing.T, c client, reg registry) {
-	plan := c.json(t, 5*time.Minute, "permissions", "plan", "--admin", c.admin, "--allow-domain", domain, "--allow-registry", reg.repository())
+func allow(t *testing.T, c client, reg registry, domains ...string) {
+	args := []string{"permissions", "plan", "--admin", c.admin, "--allow-registry", reg.repository()}
+	for _, d := range domains {
+		args = append(args, "--allow-domain", d)
+	}
+	plan := c.json(t, 5*time.Minute, args...)
 	applied := c.json(t, 5*time.Minute, "permissions", "apply", "--admin", c.admin, "--plan-id", field(t, plan, "plan", "id"), "--idempotency-key", idempotencyKey(t))
 	if state := field(t, applied, "operation", "state"); state != "succeeded" {
 		t.Fatalf("permissions operation %s", state)
+	}
+}
+
+func allowRegistry(t *testing.T, c client, reg registry) {
+	allow(t, c, reg)
+}
+
+// planWithoutLogin proves the registry refuses anonymous reads through Brine
+// itself: planning a private image with no stored login names the remedy.
+func planWithoutLogin(t *testing.T, c client, specs, image string) {
+	path := filepath.Join(specs, "no-login.toml")
+	writeFile(t, path, fixtureSpec(image, "first"), 0o600)
+	if code := c.refusal(t, 5*time.Minute, "plan", path); code != "registry_credentials_required" {
+		t.Fatalf("plan without a registry login failed with %q, want registry_credentials_required", code)
+	}
+}
+
+// registryLogin stores the smoke registry's login on the guest. The password
+// goes on stdin and must not come back in any output.
+func registryLogin(t *testing.T, c client, reg registry) {
+	data := c.jsonInput(t, 5*time.Minute, []byte(reg.password+"\n"), "registry-login", reg.host(), "--username", reg.username, "--admin", c.admin)
+	if field(t, data, "registry") != reg.host() || data["changed"] != true {
+		t.Fatalf("registry login result %v", data)
+	}
+	stored := c.guest.mustRoot(t, "stat -c '%U:%G %a %h' /etc/brine/registry-auth.json")
+	if strings.TrimSpace(stored) != "root:brine 640 1" {
+		t.Fatalf("registry auth file is %q, want root:brine 640 1", stored)
+	}
+	if out, err := c.guest.root(t, time.Minute, "runuser -u brine -- cat /etc/brine/registry-auth.json > /dev/null"); err != nil {
+		t.Fatalf("runner cannot read the registry auth file: %v\n%s", err, out)
+	}
+	if out, err := c.guest.root(t, time.Minute, "runuser -u brine -- sh -c ': >> /etc/brine/registry-auth.json'"); err == nil {
+		t.Fatalf("runner can write the registry auth file\n%s", out)
 	}
 }
 
@@ -163,6 +209,9 @@ func undo(t *testing.T, c client) {
 	out := c.enroll(t, "--undo")
 	if !strings.Contains(out, "Enrollment removed and runner absence verified.") {
 		t.Fatalf("undo did not verify removal:\n%s", out)
+	}
+	if out, err := c.guest.root(t, time.Minute, "test ! -e /etc/brine"); err != nil {
+		t.Fatalf("undo left /etc/brine behind: %v\n%s", err, out)
 	}
 	if out, err := c.guest.root(t, time.Minute, "getent passwd brine"); err == nil {
 		t.Fatalf("runner account still present: %s", out)

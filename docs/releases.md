@@ -21,8 +21,9 @@ change the version.
 | `brine-linux-arm64` | Linux arm64 client and enrolled host binary |
 | `brine-darwin-amd64` | macOS Intel client only |
 | `brine-darwin-arm64` | macOS Apple Silicon client only |
+| `THIRD_PARTY_NOTICES.txt` | Licence and notice texts of the Go standard library, every module the binaries link, and code ported into Brine (`third_party/`) |
 | `receipt.json` | Source commit and tree, version, tag, Go version, and each binary's SHA-256 and size |
-| `SHA256SUMS` | Checksums of the four binaries and the receipt |
+| `SHA256SUMS` | Checksums of the four binaries, the notices and the receipt |
 
 macOS binaries do not provide the Linux host runtime. They have no Apple
 signing or notarization. Cross-compilation is not runtime support evidence.
@@ -33,6 +34,12 @@ modules and required VCS stamping, from a clean checkout including ignored
 files. It checks each binary's format, architecture, toolchain, source commit,
 clean VCS flag and commit time. The native Linux binary must report the
 checked-out version and `source` `<version>+<commit>` from `brine version --json`.
+
+`THIRD_PARTY_NOTICES.txt` is the checked-in file at the repository root, copied
+byte for byte. `go test ./tools/ci` regenerates it from `go list -deps` for all
+four targets and fails when it is stale, so every release commit has passed
+that check. After a dependency change, regenerate it with
+`BRINE_UPDATE_NOTICES=1 go test ./tools/ci -run TestThirdPartyNotices`.
 
 ## Source identity
 
@@ -55,7 +62,7 @@ release assets instead.
    version already has a published release, it stops. If a draft release with
    that tag name exists, a `v<version>` tag exists at another commit, or a
    lookup fails, it refuses.
-4. Otherwise it builds once with `scripts/build-release.sh`, attests the six
+4. Otherwise it builds once with `scripts/build-release.sh`, attests the seven
    files with GitHub build provenance, and runs `release.ts publish`. That
    verifies the files against the clean checkout, rechecks the bump, the
    releases and the tag, and runs `gh release create v<version> --target <commit>`

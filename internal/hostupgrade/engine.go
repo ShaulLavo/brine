@@ -67,6 +67,7 @@ type Lease interface {
 type Host interface {
 	// LockEnrollment excludes enrollment, undo and other upgrades.
 	LockEnrollment(context.Context) (io.Closer, error)
+	AdmissionOpen(context.Context) (bool, error)
 	SetAdmission(ctx context.Context, open bool) error
 	// Drain takes the exclusive admission flock, waiting until ctx ends.
 	Drain(context.Context) (Lease, error)
@@ -190,13 +191,24 @@ func (e *Engine) resume(ctx context.Context, r Record) (Outcome, error) {
 	case RolledBack:
 		return Outcome{}, e.finishRollback(ctx, r)
 	default:
-		// Admission may still be closed since the commit. Prove the
-		// published pair again before anything is admitted to it.
-		if err := e.verify(ctx, r); err != nil {
-			return Outcome{}, result.UpgradeError(result.UpgradeUnverified, err, result.UpgradeDiagnostics{Step: StepVerify})
-		}
+		return e.resumeCommitted(ctx, r)
+	}
+}
+
+func (e *Engine) resumeCommitted(ctx context.Context, r Record) (Outcome, error) {
+	open, err := e.Host.AdmissionOpen(ctx)
+	if err != nil {
+		return Outcome{}, result.UpgradeError(result.UpgradeUnverified, err, result.UpgradeDiagnostics{Step: StepVerify})
+	}
+	if open {
 		return e.finish(ctx, r)
 	}
+	// Admission is still closed since the commit. Prove the published pair
+	// again before anything is admitted to it.
+	if err := e.verify(ctx, r); err != nil {
+		return Outcome{}, result.UpgradeError(result.UpgradeUnverified, err, result.UpgradeDiagnostics{Step: StepVerify})
+	}
+	return e.finish(ctx, r)
 }
 
 func (e *Engine) upgrade(ctx context.Context, req Request) (Outcome, error) {

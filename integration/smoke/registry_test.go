@@ -6,8 +6,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -19,12 +21,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // The CNCF distribution registry 3.1.3 on linux/amd64, pinned by digest.
@@ -45,28 +49,50 @@ type registry struct {
 	address   string
 	port      string
 	transport *http.Transport
+	// The registry refuses anonymous reads; Brine pulls with this login.
+	username, password string
 }
 
+func (r registry) host() string { return registryName + ":" + r.port }
+
 func (r registry) repository() string {
-	return registryName + ":" + r.port + "/smoke"
+	return r.host() + "/smoke"
 }
 
 // startRegistry runs a TLS registry on a Docker-chosen loopback port with a
-// certificate from ca. The container carries the run label so
-// scripts/smoke-vm.sh can remove it, and its volume, if this process is killed.
-func startRegistry(t *testing.T, dir, run string, ca authority) registry {
+// certificate from ca. When requireAuth is true it requires an htpasswd login
+// for every read and write, so post-upgrade deploy legs prove Brine plans and
+// pulls private images. When requireAuth is false it allows anonymous pulls
+// for the baseline v0.1.77 deploy, which predates registry-login. The
+// container carries the run label so scripts/smoke-vm.sh can remove it, and
+// its volume, if this process is killed.
+func startRegistry(t *testing.T, dir, run, label string, ca authority, requireAuth bool) registry {
 	t.Helper()
-	certs := filepath.Join(dir, "registry-certs")
+	certs := filepath.Join(dir, "registry-certs-"+label)
 	// #nosec G301 -- The registry container reads its bind-mounted certificates as another user.
 	if err := os.Mkdir(certs, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ca.issue(t, registryName).write(t, certs, "registry")
-	container := "brine-smoke-registry-" + run
-	docker(t, "run", "-d", "--name", container, "--label", "brine-smoke-run="+run,
-		"-p", "127.0.0.1::5000", "-v", certs+":/certs:ro",
+	container := "brine-smoke-registry-" + label + "-" + run
+	args := []string{"run", "-d", "--name", container, "--label", "brine-smoke-run=" + run,
+		"-p", "127.0.0.1::5000", "-v", certs + ":/certs:ro",
 		"-e", "REGISTRY_HTTP_TLS_CERTIFICATE=/certs/registry.crt", "-e", "REGISTRY_HTTP_TLS_KEY=/certs/registry.key",
-		"-e", "REGISTRY_HTTP_DEBUG_ADDR=", registryImage)
+		"-e", "REGISTRY_HTTP_DEBUG_ADDR="}
+	var username, password string
+	if requireAuth {
+		username, password = "smoke", randomSecret(t)
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// #nosec G306 -- The registry container reads the bcrypt hash as another user; it is not the password.
+		writeFile(t, filepath.Join(certs, "htpasswd"), fmt.Appendf(nil, "%s:%s\n", username, hash), 0o644)
+		args = append(args,
+			"-e", "REGISTRY_AUTH=htpasswd", "-e", "REGISTRY_AUTH_HTPASSWD_REALM=brine-smoke", "-e", "REGISTRY_AUTH_HTPASSWD_PATH=/certs/htpasswd")
+	}
+	args = append(args, registryImage)
+	docker(t, args...)
 	t.Cleanup(func() {
 		// A hang cap, so a stuck Docker CLI cannot block the rest of teardown.
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -90,8 +116,13 @@ func startRegistry(t *testing.T, dir, run string, ca authority) registry {
 			return dialer.DialContext(ctx, network, address)
 		},
 	}
-	r := registry{address: address, port: port, transport: transport}
+	r := registry{address: address, port: port, transport: transport, username: username, password: password}
 	r.waitReady(t)
+	if requireAuth {
+		if status, err := r.ping(context.Background(), &http.Client{Transport: transport}, false); err != nil || status != http.StatusUnauthorized {
+			t.Fatalf("registry answered an anonymous read with %d (%v), want 401", status, err)
+		}
+	}
 	return r
 }
 
@@ -103,7 +134,7 @@ func (r registry) waitReady(t *testing.T) {
 	client := &http.Client{Transport: r.transport}
 	last := "no answer"
 	for ctx.Err() == nil {
-		status, err := r.ping(ctx, client)
+		status, err := r.ping(ctx, client, r.username != "")
 		if status == http.StatusOK {
 			return
 		}
@@ -119,10 +150,13 @@ func (r registry) waitReady(t *testing.T) {
 	t.Fatalf("registry at %s not ready within %s: %s", r.address, registryReady, last)
 }
 
-func (r registry) ping(ctx context.Context, client *http.Client) (int, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+registryName+":"+r.port+"/v2/", nil)
+func (r registry) ping(ctx context.Context, client *http.Client, login bool) (int, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+r.host()+"/v2/", nil)
 	if err != nil {
 		return 0, err
+	}
+	if login {
+		request.SetBasicAuth(r.username, r.password)
 	}
 	response, err := client.Do(request)
 	if err != nil {
@@ -147,7 +181,11 @@ func (r registry) pushFixture(t *testing.T, binary, tag string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pushCap)
 	defer cancel()
-	if err = remote.Write(ref, image, remote.WithContext(ctx), remote.WithTransport(r.transport)); err != nil {
+	options := []remote.Option{remote.WithContext(ctx), remote.WithTransport(r.transport)}
+	if r.username != "" {
+		options = append(options, remote.WithAuth(&authn.Basic{Username: r.username, Password: r.password}))
+	}
+	if err = remote.Write(ref, image, options...); err != nil {
 		t.Fatalf("push %s: %v", ref, err)
 	}
 	digest, err := image.Digest()
@@ -155,6 +193,16 @@ func (r registry) pushFixture(t *testing.T, binary, tag string) string {
 		t.Fatal(err)
 	}
 	return ref.Context().Digest(digest.String()).String()
+}
+
+// randomSecret is a fresh registry password for one run.
+func randomSecret(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(b)
 }
 
 func fixtureImage(binary string) (v1.Image, error) {

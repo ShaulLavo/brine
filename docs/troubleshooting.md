@@ -83,6 +83,18 @@ The message is fixed on purpose and does not say which rule failed. Check the ap
 
 A fresh enrollment denies all of these. Use `brine permissions plan` for registries and domains. Edit the policy file as root for the rest. See the [configuration reference](reference/configuration.md#operator-policy).
 
+## The registry needs a login
+
+**Symptom:** `registry_credentials_required`, exit 3, from `plan` or `deploy`.
+
+The registry refused anonymous reads, or refused the login stored on the server. Store or rotate the login over the admin connection, with the token on stdin, then plan again:
+
+```sh
+printf '%s\n' "$TOKEN" | brine registry-login ghcr.io --username USER --target NAME --admin root@server
+```
+
+The token needs read access to the repository. For a Docker Hub image, use `docker.io` as the registry.
+
 ## A plan is stale or another operation holds the lock
 
 **Symptom:** `conflict`, exit 5, `retryable: true`.

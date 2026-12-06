@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, lstatSync, mkdirSync, openSync, readSync, closeSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readSync, closeSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -10,7 +10,10 @@ export const targets = [
   { os: "darwin", arch: "arm64", machine: 0x0100000c },
 ];
 export const artifactNames = targets.map(target => `brine-${target.os}-${target.arch}`);
-export const releaseFiles = artifactNames.concat(["receipt.json", "SHA256SUMS"]);
+// The checked-in licence notices for everything the binaries link. tools/ci's
+// TestThirdPartyNotices keeps the file current, and CI gates every release.
+export const noticesFile = "THIRD_PARTY_NOTICES.txt";
+export const releaseFiles = artifactNames.concat([noticesFile, "receipt.json", "SHA256SUMS"]);
 const maxReceipt = 16 * 1024;
 const root = resolve(import.meta.dir, "..");
 
@@ -138,8 +141,8 @@ async function buildArtifacts(options: { output: string; tag: string; version: s
   const receipt = JSON.stringify({ schema_version: 1, source_head: snapshot.head, source_tree: snapshot.tree, version, tag, go_version: pin, vcs_modified: false, artifacts }, null, 2) + "\n";
   if (Buffer.byteLength(receipt) > maxReceipt) throw new Error("receipt exceeds 16 KiB");
   writeFileSync(join(output, "receipt.json"), receipt, { flag: "wx" });
-  const receiptHash = await digest(join(output, "receipt.json"));
-  writeFileSync(join(output, "SHA256SUMS"), artifacts.concat([{ name: "receipt.json", os: "", architecture: "", ...receiptHash }]).map(item => `${item.sha256}  ${item.name}\n`).join(""), { flag: "wx" });
+  copyFileSync(join(root, noticesFile), join(output, noticesFile), constants.COPYFILE_EXCL);
+  writeFileSync(join(output, "SHA256SUMS"), await checksums(output, artifacts), { flag: "wx" });
 }
 
 // The binary must claim exactly this version and clean revision, the identity hosts compare.
@@ -175,9 +178,17 @@ export async function verifyArtifacts(directory: string, snapshot: ReturnType<ty
   const { version, tag } = releaseVersion();
   const expected = { schema_version: 1, source_head: snapshot.head, source_tree: snapshot.tree, version, tag, go_version: goPin(), vcs_modified: false, artifacts };
   if (JSON.stringify(receipt) !== JSON.stringify(expected)) throw new Error("receipt does not match source or artifact bytes");
-  const sums = artifacts.map(item => `${item.sha256}  ${item.name}\n`).join("") + `${(await digest(receiptFile)).sha256}  receipt.json\n`;
+  if (!readFileSync(join(directory, noticesFile)).equals(readFileSync(join(root, noticesFile)))) throw new Error(`${noticesFile} does not match the source`);
+  const sums = await checksums(directory, artifacts);
   if (readFileSync(join(directory, "SHA256SUMS"), "utf8") !== sums) throw new Error("SHA256SUMS does not match release files");
   return sums;
+}
+
+// SHA256SUMS lists the binaries, the licence notices, then the receipt.
+async function checksums(directory: string, artifacts: readonly { name: string; sha256: string }[]) {
+  const extras = [];
+  for (const name of [noticesFile, "receipt.json"]) extras.push({ name, ...await digest(join(directory, name)) });
+  return artifacts.concat(extras).map(item => `${item.sha256}  ${item.name}\n`).join("");
 }
 
 // Local reproducibility check for build script changes: two builds of one commit must match.

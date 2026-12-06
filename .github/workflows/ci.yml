@@ -354,6 +354,7 @@ jobs:
             ${{ runner.temp }}/release/brine-linux-arm64
             ${{ runner.temp }}/release/brine-darwin-amd64
             ${{ runner.temp }}/release/brine-darwin-arm64
+            ${{ runner.temp }}/release/THIRD_PARTY_NOTICES.txt
             ${{ runner.temp }}/release/receipt.json
             ${{ runner.temp }}/release/SHA256SUMS
       - name: Recheck the tag and create the release once, never over an existing one

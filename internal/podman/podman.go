@@ -91,13 +91,41 @@ type Adapter interface {
 
 const PullTimeout = 15 * time.Minute
 
-type Client struct{ session, pullSession localexec.Session }
+type Client struct {
+	session, pullSession localexec.Session
+	// authFile names the registry credential file for commands that reach a
+	// registry, given the image reference. Those commands refuse to run
+	// without one.
+	authFile func(context.Context, string) (string, error)
+}
 
 func New(session localexec.Session) *Client { return NewWithPullSession(session, session) }
 
 func NewWithPullSession(session, pullSession localexec.Session) *Client {
 	return &Client{session: session, pullSession: pullSession}
 }
+
+// WithRegistryAuth makes pulls and manifest inspection use the credential
+// file authFile returns. Commands that stay local never read it.
+func (c *Client) WithRegistryAuth(authFile func(context.Context, string) (string, error)) *Client {
+	c.authFile = authFile
+	return c
+}
+
+// registryArgs inserts --authfile after the subcommand words. Podman always
+// gets an explicit file, so it never falls back to its own default auth
+// files. A missing or untrusted file fails the command before Podman runs.
+func (c *Client) registryArgs(ctx context.Context, subcommand []string, image Image) ([]string, error) {
+	if c.authFile == nil {
+		return nil, invalid()
+	}
+	path, err := c.authFile(ctx, image.value)
+	if err != nil || path == "" {
+		return nil, &localexec.Error{Kind: localexec.Failed}
+	}
+	return append(append([]string{}, subcommand...), "--authfile", path, image.value), nil
+}
+
 func (c *Client) run(ctx context.Context, args []string, stdin []byte, mutation bool) (localexec.Result, error) {
 	return c.session.Execute(ctx, "podman", args, stdin, mutation)
 }
@@ -125,7 +153,11 @@ func (c *Client) Pull(ctx context.Context, image Image) error {
 	if image.value == "" {
 		return invalid()
 	}
-	_, e := c.pullSession.Execute(ctx, "podman", []string{"pull", image.value}, nil, true)
+	args, e := c.registryArgs(ctx, []string{"pull"}, image)
+	if e != nil {
+		return e
+	}
+	_, e = c.pullSession.Execute(ctx, "podman", args, nil, true)
 	return e
 }
 func (c *Client) ImageExists(ctx context.Context, image Image) (bool, error) {
@@ -359,7 +391,11 @@ func (c *Client) Inspect(ctx context.Context, image Image) (ImageInfo, error) {
 // stopped observations. A primary lookup digest is not an alias identity.
 func (c *Client) inspectManifest(ctx context.Context, image Image, row localImage) (ImageInfo, error) {
 	info := ImageInfo{ImageID: row.ID, IndexDigest: image.digest(), Platform: Platform{OS: row.Os, Architecture: row.Architecture}}
-	r, e := c.run(ctx, []string{"manifest", "inspect", image.value}, nil, false)
+	args, e := c.registryArgs(ctx, []string{"manifest", "inspect"}, image)
+	if e != nil {
+		return ImageInfo{}, e
+	}
+	r, e := c.run(ctx, args, nil, false)
 	if e != nil {
 		// Podman 5.4's list-only parser rejects OCI single manifests. Only its
 		// captured capability refusal permits using the already-verified local pin.
