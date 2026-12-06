@@ -14,9 +14,18 @@ import (
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/target"
 	"github.com/ShaulLavo/brine/internal/transport"
+	"github.com/spf13/cobra"
 )
 
-func (f operationFlags) resolveBuildSpec(ctx context.Context, deps Dependencies, targetInfo transport.Target, specPath string, raw []byte, clientSpec spec.ClientApp, diagnostics io.Writer) ([]byte, spec.App, *deploymentBuild, error) {
+func (f operationFlags) prepareDeploySpec(cmd *cobra.Command, deps Dependencies, modes machineModes, noInput, yes bool, targetInfo transport.Target, specPath string, raw []byte, clientSpec spec.ClientApp) ([]byte, spec.App, *deploymentBuild, error) {
+	if clientSpec.Build == nil {
+		return raw, clientSpec.App, nil, nil
+	}
+	return f.resolveBuildSpec(cmd, deps, modes, noInput, yes, targetInfo, specPath, raw, clientSpec)
+}
+
+func (f operationFlags) resolveBuildSpec(cmd *cobra.Command, deps Dependencies, modes machineModes, noInput, yes bool, targetInfo transport.Target, specPath string, raw []byte, clientSpec spec.ClientApp) ([]byte, spec.App, *deploymentBuild, error) {
+	ctx := cmd.Context()
 	// Probe host version and read target platform before touching git or Podman.
 	// sourceCheckedClient checks ping first and refuses mismatched hosts immediately.
 	platform, err := f.hostBuildPlatform(ctx, deps)
@@ -31,13 +40,20 @@ func (f operationFlags) resolveBuildSpec(ctx context.Context, deps Dependencies,
 	if builder == nil {
 		builder = buildimage.Builder{LookPath: deps.LookPath}
 	}
+	var approveBuild func(buildimage.BuildPlan) error
+	if !yes {
+		approveBuild = func(buildPlan buildimage.BuildPlan) error {
+			return approveImagePublish(cmd, modes, noInput, buildPlan)
+		}
+	}
 	built, err := builder.Resolve(ctx, buildimage.Request{
-		Target:   targetInfo.Name,
-		App:      string(clientSpec.App.Name),
-		SpecPath: specPath,
-		Build:    *clientSpec.Build,
-		Platform: platform,
-		CacheDir: filepath.Join(dir, "builds"),
+		Target:       targetInfo.Name,
+		App:          string(clientSpec.App.Name),
+		SpecPath:     specPath,
+		Build:        *clientSpec.Build,
+		Platform:     platform,
+		CacheDir:     filepath.Join(dir, "builds"),
+		ApproveBuild: approveBuild,
 	})
 	if err != nil {
 		return nil, spec.App{}, nil, err
@@ -46,7 +62,7 @@ func (f operationFlags) resolveBuildSpec(ctx context.Context, deps Dependencies,
 	if err != nil {
 		return nil, spec.App{}, nil, specRefusal(err)
 	}
-	app, err := parseClientSpec(ctx, specPath, wireRaw, diagnostics)
+	app, err := parseClientSpec(ctx, specPath, wireRaw, cmd.ErrOrStderr())
 	if err != nil {
 		return nil, spec.App{}, nil, err
 	}
@@ -58,6 +74,18 @@ func (f operationFlags) resolveBuildSpec(ctx context.Context, deps Dependencies,
 		Cached:    built.Cached,
 	}
 	return wireRaw, app, info, nil
+}
+
+func approveImagePublish(cmd *cobra.Command, modes machineModes, noInput bool, buildPlan buildimage.BuildPlan) error {
+	if modes.enabled() || noInput {
+		return result.New(result.InputRequired, nil)
+	}
+	return RequestInput(cmd, func(ctx context.Context, input io.Reader, output io.Writer) error {
+		if _, err := fmt.Fprintf(output, "Build and push %s (%s, commit %s) before deployment review.\nType yes to approve building and pushing:\n", buildPlan.Repository, buildPlan.Platform, buildPlan.CommitSHA); err != nil {
+			return err
+		}
+		return readDeploymentApproval(ctx, input)
+	})
 }
 
 func (f operationFlags) hostBuildPlatform(ctx context.Context, deps Dependencies) (string, error) {

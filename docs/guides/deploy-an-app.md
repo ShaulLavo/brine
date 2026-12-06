@@ -183,7 +183,7 @@ With `[build]`, `./brine deploy brine.toml --target mybox --yes`:
 1. Checks that the host runs the same Brine build first. If not, it stops with `host_version_mismatch` and prints the exact `brine upgrade` command without running Git or Podman.
 2. Reads the host architecture (`amd64` or `arm64`) from `inventory`.
 3. Verifies that `context` and `dockerfile` sit inside a Git repository with no uncommitted, staged or untracked changes under those paths.
-4. Reuses a previously pushed digest from `<configDir>/builds/` when the target, app, commit SHA, platform and build inputs match, or runs `podman build --platform linux/<arch>` and `podman push` with your local Podman login and records the pushed digest.
+4. Reuses a previously pushed digest from `<configDir>/builds/` when the target, app, commit SHA, platform and Git-root-relative build inputs match. On a cache miss, requires `--yes` (or interactive approval; `--no-input` and `--json` without `--yes` refuse with `input_required`), exports the committed `HEAD` snapshot via `git archive` (excluding Git-ignored files), builds with `podman build --platform linux/<arch> --iidfile`, pushes that immutable image ID with `podman push` using your local Podman login, and records the pushed digest.
 5. Sends a rewritten wire spec with `[build]` removed and `image = "<repository>@sha256:..."` to the host without editing `brine.toml` on disk. `[[files]]` and database `schema` paths still resolve next to `brine.toml`.
 
 Rerunning `brine deploy` on the same commit skips `podman build` and `podman push` and hits the deploy engine's no-op path. `brine validate brine.toml --policy policy.toml` validates `[build]` and checks `build.repository` against `allowed_registries` offline without calling Git or Podman.

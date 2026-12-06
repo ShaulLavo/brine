@@ -1,8 +1,10 @@
 package buildimage
 
 import (
+	"archive/tar"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,14 +20,20 @@ import (
 )
 
 type hybridExecutor struct {
-	mu          sync.Mutex
-	real        localexec.Executor
-	podmanCalls []localexec.Command
-	digest      string
-	buildErr    error
-	pushErr     error
-	skipDigest  bool
-	digestPath  string
+	mu                  sync.Mutex
+	real                localexec.Executor
+	podmanCalls         []localexec.Command
+	imageID             string
+	digest              string
+	buildErr            error
+	pushErr             error
+	skipIID             bool
+	skipDigest          bool
+	iidPath             string
+	digestPath          string
+	buildContextDir     string
+	buildContextModes   map[string]fs.FileMode
+	buildContextSymlink map[string]string
 }
 
 func (e *hybridExecutor) Execute(ctx context.Context, c localexec.Command) (localexec.Result, error) {
@@ -34,36 +42,117 @@ func (e *hybridExecutor) Execute(ctx context.Context, c localexec.Command) (loca
 	}
 	e.mu.Lock()
 	e.podmanCalls = append(e.podmanCalls, c)
-	digest := e.digest
+	e.mu.Unlock()
+
+	if len(c.Args) > 0 && c.Args[0] == "build" {
+		return e.executeBuild(c)
+	}
+	if len(c.Args) > 0 && c.Args[0] == "push" {
+		return e.executePush(c)
+	}
+	return localexec.Result{}, errors.New("unexpected command")
+}
+
+func (e *hybridExecutor) executeBuild(c localexec.Command) (localexec.Result, error) {
+	e.mu.Lock()
+	imageID := e.imageID
+	if imageID == "" {
+		imageID = "sha256:" + strings.Repeat("9", 64)
+	}
 	buildErr := e.buildErr
+	skipIID := e.skipIID
+	e.mu.Unlock()
+
+	contextDir := c.Args[len(c.Args)-1]
+	modes, symlinks := snapshotBuildContext(contextDir)
+	e.mu.Lock()
+	e.buildContextDir = contextDir
+	e.buildContextModes = modes
+	e.buildContextSymlink = symlinks
+	e.mu.Unlock()
+
+	idx := slices.Index(c.Args, "--iidfile")
+	if idx < 0 || idx+1 >= len(c.Args) {
+		return localexec.Result{ExitCode: 1}, errors.New("missing --iidfile")
+	}
+	iidPath := c.Args[idx+1]
+	e.mu.Lock()
+	e.iidPath = iidPath
+	e.mu.Unlock()
+	if buildErr != nil {
+		return localexec.Result{ExitCode: 1}, buildErr
+	}
+	if skipIID {
+		return localexec.Result{}, nil
+	}
+	if err := os.WriteFile(iidPath, []byte(imageID+"\n"), 0600); err != nil {
+		return localexec.Result{}, err
+	}
+	return localexec.Result{}, nil
+}
+
+func (e *hybridExecutor) executePush(c localexec.Command) (localexec.Result, error) {
+	e.mu.Lock()
+	digest := e.digest
 	pushErr := e.pushErr
 	skipDigest := e.skipDigest
 	e.mu.Unlock()
 
-	if len(c.Args) > 0 && c.Args[0] == "build" {
-		if buildErr != nil {
-			return localexec.Result{ExitCode: 1}, buildErr
-		}
+	idx := slices.Index(c.Args, "--digestfile")
+	if idx < 0 || idx+1 >= len(c.Args) {
+		return localexec.Result{ExitCode: 1}, errors.New("missing --digestfile")
+	}
+	digestPath := c.Args[idx+1]
+	e.mu.Lock()
+	e.digestPath = digestPath
+	e.mu.Unlock()
+	if pushErr != nil {
+		return localexec.Result{ExitCode: 1}, pushErr
+	}
+	if skipDigest {
 		return localexec.Result{}, nil
 	}
-	if len(c.Args) > 0 && c.Args[0] == "push" {
-		idx := slices.Index(c.Args, "--digestfile")
-		if idx >= 0 && idx+1 < len(c.Args) {
-			e.mu.Lock()
-			e.digestPath = c.Args[idx+1]
-			e.mu.Unlock()
-			if pushErr != nil {
-				return localexec.Result{ExitCode: 1}, pushErr
-			}
-			if !skipDigest {
-				if err := os.WriteFile(c.Args[idx+1], []byte(digest+"\n"), 0600); err != nil {
-					return localexec.Result{}, err
-				}
-			}
-		}
-		return localexec.Result{}, pushErr
+	if err := os.WriteFile(digestPath, []byte(digest+"\n"), 0600); err != nil {
+		return localexec.Result{}, err
 	}
-	return localexec.Result{}, errors.New("unexpected command")
+	return localexec.Result{}, nil
+}
+
+func snapshotBuildContext(root string) (map[string]fs.FileMode, map[string]string) {
+	modes := map[string]fs.FileMode{}
+	symlinks := map[string]string{}
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		return recordContextEntry(root, p, d, err, modes, symlinks)
+	})
+	return modes, symlinks
+}
+
+func recordContextEntry(root, p string, _ fs.DirEntry, walkErr error, modes map[string]fs.FileMode, symlinks map[string]string) error {
+	if walkErr != nil {
+		return walkErr
+	}
+	if p == root {
+		return nil
+	}
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return err
+	}
+	slashRel := filepath.ToSlash(rel)
+	info, err := os.Lstat(p)
+	if err != nil {
+		return err
+	}
+	modes[slashRel] = info.Mode()
+	if info.Mode()&os.ModeSymlink == 0 {
+		return nil
+	}
+	target, err := os.Readlink(p)
+	if err != nil {
+		return err
+	}
+	symlinks[slashRel] = target
+	return nil
 }
 
 func (e *hybridExecutor) callCount() int {
@@ -143,7 +232,8 @@ func TestResolveCleanGitBuildCacheAndNewCommit(t *testing.T) {
 	})
 	cacheDir := filepath.Join(t.TempDir(), "builds")
 	digest1 := "sha256:" + strings.Repeat("1", 64)
-	fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: digest1}
+	imageID1 := "sha256:" + strings.Repeat("a", 64)
+	fake := &hybridExecutor{real: localexec.ExecRunner{}, imageID: imageID1, digest: digest1}
 	builder := testBuilder(fake)
 
 	req := Request{
@@ -166,17 +256,19 @@ func TestResolveCleanGitBuildCacheAndNewCommit(t *testing.T) {
 		t.Fatalf("expected 2 podman calls (build+push), got %d", fake.callCount())
 	}
 	buildArgs := fake.podmanCalls[0].Args
-	wantTag := "ghcr.io/example/maple:" + commit1
-	if buildArgs[0] != "build" || buildArgs[1] != "--platform" || buildArgs[2] != "linux/amd64" || buildArgs[3] != "-f" || buildArgs[5] != "-t" || buildArgs[6] != wantTag {
+	if len(buildArgs) != 8 || buildArgs[0] != "build" || buildArgs[1] != "--platform" || buildArgs[2] != "linux/amd64" || buildArgs[3] != "--iidfile" || buildArgs[5] != "-f" || slices.Contains(buildArgs, "-t") {
 		t.Fatalf("unexpected podman build args: %v", buildArgs)
 	}
 	pushArgs := fake.podmanCalls[1].Args
-	if pushArgs[0] != "push" || pushArgs[1] != "--digestfile" || pushArgs[3] != wantTag {
-		t.Fatalf("unexpected podman push args: %v", pushArgs)
+	wantDest := "docker://ghcr.io/example/maple:" + commit1
+	if len(pushArgs) != 5 || pushArgs[0] != "push" || pushArgs[1] != "--digestfile" || pushArgs[3] != imageID1 || pushArgs[4] != wantDest {
+		t.Fatalf("unexpected podman push args: %v (want imageID=%q dest=%q)", pushArgs, imageID1, wantDest)
 	}
-	// Temp digest file must be cleaned up.
-	if _, err := os.Stat(fake.digestPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("temp digest file not cleaned up: %v", err)
+	// Temp IID, digest, and exported archive context must all be cleaned up.
+	for _, tempPath := range []string{fake.iidPath, fake.digestPath, fake.buildContextDir} {
+		if _, err := os.Stat(tempPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("temp path %q not cleaned up: %v", tempPath, err)
+		}
 	}
 	// Cache dir must be 0700 and record file 0600.
 	dirInfo, err := os.Lstat(cacheDir)
@@ -390,7 +482,7 @@ func TestResolvePodmanFailuresAndInvalidDigest(t *testing.T) {
 		}
 	})
 
-	t.Run("push error cleans digest temp file", func(t *testing.T) {
+	t.Run("push error cleans temp files", func(t *testing.T) {
 		req := baseReq
 		req.CacheDir = filepath.Join(t.TempDir(), "builds")
 		fake := &hybridExecutor{real: localexec.ExecRunner{}, pushErr: &localexec.Error{Kind: localexec.Failed, ExitCode: 1}}
@@ -398,11 +490,20 @@ func TestResolvePodmanFailuresAndInvalidDigest(t *testing.T) {
 		if !result.HasCode(err, result.BuildFailed) {
 			t.Fatalf("err = %v, want build_failed", err)
 		}
-		if fake.digestPath != "" {
-			if _, statErr := os.Stat(fake.digestPath); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("temp digest path left behind: %v", statErr)
-			}
+		assertPathRemoved(t, fake.iidPath)
+		assertPathRemoved(t, fake.digestPath)
+		assertPathRemoved(t, fake.buildContextDir)
+	})
+
+	t.Run("invalid image ID refused", func(t *testing.T) {
+		req := baseReq
+		req.CacheDir = filepath.Join(t.TempDir(), "builds")
+		fake := &hybridExecutor{real: localexec.ExecRunner{}, imageID: "ghcr.io/example/app:mutable"}
+		_, err := testBuilder(fake).Resolve(context.Background(), req)
+		if !result.HasCode(err, result.BuildFailed) || fake.callCount() != 1 {
+			t.Fatalf("err=%v calls=%d, want build_failed after build only", err, fake.callCount())
 		}
+		assertPathRemoved(t, fake.iidPath)
 	})
 
 	t.Run("invalid digest refused", func(t *testing.T) {
@@ -419,18 +520,275 @@ func TestResolvePodmanFailuresAndInvalidDigest(t *testing.T) {
 		req := baseReq
 		req.CacheDir = filepath.Join(t.TempDir(), "builds")
 		fake := &hybridExecutor{real: localexec.ExecRunner{}}
-		builder := Builder{
-			Exec: fake,
-			LookPath: func(name string) (string, error) {
-				if name == "git" {
-					return execLookPath("git")
-				}
-				return "", errors.New("podman missing")
-			},
-		}
+		builder := Builder{Exec: fake, LookPath: lookPathWithoutPodman}
 		_, err := builder.Resolve(context.Background(), req)
 		if !result.HasCode(err, result.DependencyMissing) {
 			t.Fatalf("err = %v, want dependency_missing", err)
 		}
 	})
+}
+
+func assertPathRemoved(t *testing.T, p string) {
+	t.Helper()
+	if p == "" {
+		return
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("temp path %q left behind: %v", p, err)
+	}
+}
+
+func lookPathWithoutPodman(name string) (string, error) {
+	if name == "git" {
+		return execLookPath("git")
+	}
+	return "", errors.New("podman missing")
+}
+
+func TestResolveSubdirSpecsDistinctCacheKeys(t *testing.T) {
+	repoDir := t.TempDir()
+	initGitRepo(t, repoDir, map[string]string{
+		"apps/a/brine.toml": "schema_version = 1\n",
+		"apps/a/Dockerfile": "FROM scratch\nLABEL app=a\n",
+		"apps/a/main.go":    "package main // a\n",
+		"apps/b/brine.toml": "schema_version = 1\n",
+		"apps/b/Dockerfile": "FROM scratch\nLABEL app=b\n",
+		"apps/b/main.go":    "package main // b\n",
+	})
+	cacheDir := filepath.Join(t.TempDir(), "builds")
+	digestA := "sha256:" + strings.Repeat("a", 64)
+	digestB := "sha256:" + strings.Repeat("b", 64)
+	fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: digestA}
+	builder := testBuilder(fake)
+
+	reqA := Request{
+		Target:   "vps",
+		App:      "svc",
+		SpecPath: filepath.Join(repoDir, "apps", "a", "brine.toml"),
+		Build:    spec.BuildConfig{Context: ".", Dockerfile: "Dockerfile", Repository: "ghcr.io/example/svc"},
+		Platform: "linux/amd64",
+		CacheDir: cacheDir,
+	}
+	reqB := reqA
+	reqB.SpecPath = filepath.Join(repoDir, "apps", "b", "brine.toml")
+
+	resA1, err := builder.Resolve(context.Background(), reqA)
+	if err != nil || resA1.Cached || resA1.Digest != digestA {
+		t.Fatalf("apps/a cold resolve = %+v, %v", resA1, err)
+	}
+	if _, ok := fake.buildContextModes["main.go"]; !ok {
+		t.Fatalf("apps/a build context missing main.go: %+v", fake.buildContextModes)
+	}
+
+	fake.digest = digestB
+	resB1, err := builder.Resolve(context.Background(), reqB)
+	if err != nil || resB1.Cached || resB1.Digest != digestB {
+		t.Fatalf("apps/b must not reuse apps/a cache: %+v, %v", resB1, err)
+	}
+	if fake.callCount() != 4 {
+		t.Fatalf("expected 4 podman calls across distinct subdirs, got %d", fake.callCount())
+	}
+
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected 2 distinct cache records, got %d (%v)", len(entries), err)
+	}
+
+	resA2, err := builder.Resolve(context.Background(), reqA)
+	if err != nil || !resA2.Cached || resA2.Digest != digestA {
+		t.Fatalf("apps/a warm resolve = %+v, %v", resA2, err)
+	}
+	resB2, err := builder.Resolve(context.Background(), reqB)
+	if err != nil || !resB2.Cached || resB2.Digest != digestB {
+		t.Fatalf("apps/b warm resolve = %+v, %v", resB2, err)
+	}
+	if fake.callCount() != 4 {
+		t.Fatalf("warm subdir lookups invoked podman: calls=%d", fake.callCount())
+	}
+}
+
+func TestResolveBuildsFromGitArchiveIgnoringGitIgnoredFiles(t *testing.T) {
+	repoDir := t.TempDir()
+	initGitRepo(t, repoDir, map[string]string{
+		".gitignore": ".env\nlocal-out/\n",
+		"Dockerfile": "FROM scratch\n",
+		"brine.toml": "schema_version = 1\n",
+		"main.go":    "package main\n",
+	})
+	scriptPath := filepath.Join(repoDir, "entrypoint.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil { // #nosec G306 -- Test executable fixture.
+		t.Fatal(err)
+	}
+	if err := os.Symlink("main.go", filepath.Join(repoDir, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repoDir, "add", "entrypoint.sh", "link.go")
+	runGitCmd(t, repoDir, "commit", "-m", "add script and symlink")
+
+	// Add git-ignored secrets and build outputs under the build context before the cold build.
+	if err := os.WriteFile(filepath.Join(repoDir, ".env"), []byte("SECRET=topsecret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoDir, "local-out"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "local-out", "artifact.bin"), []byte("local"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cacheDir := filepath.Join(t.TempDir(), "builds")
+	digest1 := "sha256:" + strings.Repeat("5", 64)
+	fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: digest1}
+	builder := testBuilder(fake)
+	req := Request{
+		Target:   "vps",
+		App:      "maple",
+		SpecPath: filepath.Join(repoDir, "brine.toml"),
+		Build:    spec.BuildConfig{Context: ".", Dockerfile: "Dockerfile", Repository: "ghcr.io/example/maple"},
+		Platform: "linux/amd64",
+		CacheDir: cacheDir,
+	}
+
+	res1, err := builder.Resolve(context.Background(), req)
+	if err != nil || res1.Cached || res1.Digest != digest1 {
+		t.Fatalf("cold archive resolve failed: res=%+v err=%v", res1, err)
+	}
+	evalRepo, err := filepath.EvalSymlinks(repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fake.buildContextDir == "" || fake.buildContextDir == evalRepo || fake.buildContextDir == repoDir {
+		t.Fatalf("podman build received live worktree %q instead of git archive export", fake.buildContextDir)
+	}
+	assertPathRemoved(t, fake.buildContextDir)
+	if _, leaked := fake.buildContextModes[".env"]; leaked {
+		t.Fatalf("git-ignored .env leaked into podman build context: %+v", fake.buildContextModes)
+	}
+	if _, leaked := fake.buildContextModes["local-out/artifact.bin"]; leaked {
+		t.Fatalf("git-ignored local-out/artifact.bin leaked into podman build context: %+v", fake.buildContextModes)
+	}
+	if mode, ok := fake.buildContextModes["entrypoint.sh"]; !ok || mode.Perm()&0111 == 0 {
+		t.Fatalf("committed executable mode not preserved: ok=%v mode=%v", ok, mode)
+	}
+	if target, ok := fake.buildContextSymlink["link.go"]; !ok || target != "main.go" {
+		t.Fatalf("committed symlink not preserved: ok=%v target=%q", ok, target)
+	}
+
+	// Adding or editing git-ignored files under context must keep the cache hit valid.
+	if err := os.WriteFile(filepath.Join(repoDir, ".env"), []byte("SECRET=changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "local-out", "extra.bin"), []byte("more"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := builder.Resolve(context.Background(), req)
+	if err != nil || !res2.Cached || res2.Digest != digest1 || fake.callCount() != 2 {
+		t.Fatalf("git-ignored change invalidated cache hit: res=%+v err=%v calls=%d", res2, err, fake.callCount())
+	}
+}
+
+func TestResolveApproveBuildBoundary(t *testing.T) {
+	repoDir := t.TempDir()
+	commitSHA := initGitRepo(t, repoDir, map[string]string{
+		"Dockerfile": "FROM scratch\n",
+		"brine.toml": "schema_version = 1\n",
+	})
+	cacheDir := filepath.Join(t.TempDir(), "builds")
+	digest1 := "sha256:" + strings.Repeat("7", 64)
+	fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: digest1}
+	builder := testBuilder(fake)
+
+	var seenPlan BuildPlan
+	req := Request{
+		Target:   "vps",
+		App:      "maple",
+		SpecPath: filepath.Join(repoDir, "brine.toml"),
+		Build:    spec.BuildConfig{Context: ".", Dockerfile: "Dockerfile", Repository: "ghcr.io/example/maple"},
+		Platform: "linux/amd64",
+		CacheDir: cacheDir,
+		ApproveBuild: func(p BuildPlan) error {
+			seenPlan = p
+			return result.New(result.InputRequired, nil)
+		},
+	}
+
+	if _, err := builder.Resolve(context.Background(), req); !result.HasCode(err, result.InputRequired) || fake.callCount() != 0 {
+		t.Fatalf("cache miss denial: err=%v calls=%d", err, fake.callCount())
+	}
+	if seenPlan.CommitSHA != commitSHA || seenPlan.Repository != "ghcr.io/example/maple" || seenPlan.RelContext != "." || seenPlan.RelDockerfile != "Dockerfile" {
+		t.Fatalf("unexpected BuildPlan: %+v", seenPlan)
+	}
+
+	// Populate cache with approval, then confirm a cache hit skips ApproveBuild.
+	req.ApproveBuild = nil
+	if _, err := builder.Resolve(context.Background(), req); err != nil {
+		t.Fatalf("approved resolve failed: %v", err)
+	}
+	approveCalled := false
+	req.ApproveBuild = func(BuildPlan) error {
+		approveCalled = true
+		return result.New(result.InputRequired, nil)
+	}
+	res, err := builder.Resolve(context.Background(), req)
+	if err != nil || !res.Cached || approveCalled || fake.callCount() != 2 {
+		t.Fatalf("cache hit called ApproveBuild or Podman: res=%+v err=%v approveCalled=%v calls=%d", res, err, approveCalled, fake.callCount())
+	}
+}
+
+func TestExtractTarArchiveRejectsTraversalAndEscapingSymlinks(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []tar.Header
+	}{
+		{
+			name:    "parent traversal file",
+			entries: []tar.Header{{Name: "../escape.txt", Typeflag: tar.TypeReg, Mode: 0600, Size: 0}},
+		},
+		{
+			name:    "absolute path file",
+			entries: []tar.Header{{Name: "/etc/evil", Typeflag: tar.TypeReg, Mode: 0600, Size: 0}},
+		},
+		{
+			name:    "escaping relative symlink",
+			entries: []tar.Header{{Name: "a/bad", Typeflag: tar.TypeSymlink, Linkname: "../../outside"}},
+		},
+		{
+			name: "chained symlink escape",
+			entries: []tar.Header{
+				{Name: "a/b", Typeflag: tar.TypeSymlink, Linkname: ".."},
+				{Name: "c", Typeflag: tar.TypeSymlink, Linkname: "a/b/../outside"},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertTarRejected(t, tc.entries)
+		})
+	}
+}
+
+func assertTarRejected(t *testing.T, entries []tar.Header) {
+	t.Helper()
+	workDir := t.TempDir()
+	tarPath := filepath.Join(workDir, "archive.tar")
+	f, err := os.Create(tarPath) // #nosec G304 -- Test-owned temp archive.
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(f)
+	for _, hdr := range entries {
+		if err := tw.WriteHeader(&hdr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(tw.Close(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	destDir := filepath.Join(workDir, "tree")
+	if err := os.Mkdir(destDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractTarArchive(workDir, "archive.tar", destDir); err == nil {
+		t.Fatalf("expected extractTarArchive to reject archive")
+	}
 }

@@ -111,14 +111,9 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 			return err
 		}
 		defer closeSessionInto(closeSession, &retErr)
-		wireRaw := raw
-		app := clientSpec.App
-		var builtInfo *deploymentBuild
-		if clientSpec.Build != nil {
-			wireRaw, app, builtInfo, err = flags.resolveBuildSpec(cmd.Context(), deps, targetInfo, args[0], raw, clientSpec, cmd.ErrOrStderr())
-			if err != nil {
-				return err
-			}
+		wireRaw, app, builtInfo, err := flags.prepareDeploySpec(cmd, deps, *modes, *noInput, yes, targetInfo, args[0], raw, clientSpec)
+		if err != nil {
+			return err
 		}
 		request, err := dispatch.NewPlanArgs(string(wireRaw), app)
 		if err != nil {

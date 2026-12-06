@@ -190,20 +190,30 @@ func exactNestedFields(value any, nestedPrefix string, allowed map[string][]stri
 	case map[string]any:
 		return exactFieldsWith(nested, nestedPrefix, allowed)
 	case []map[string]any:
-		for _, entry := range nested {
-			if err := exactFieldsWith(entry, nestedPrefix, allowed); err != nil {
-				return err
-			}
-		}
+		return exactFieldMapList(nested, nestedPrefix, allowed)
 	case []any:
-		for _, entry := range nested {
-			entryMap, ok := entry.(map[string]any)
-			if !ok {
-				continue
-			}
-			if err := exactFieldsWith(entryMap, nestedPrefix, allowed); err != nil {
-				return err
-			}
+		return exactAnyFieldList(nested, nestedPrefix, allowed)
+	}
+	return nil
+}
+
+func exactFieldMapList(entries []map[string]any, nestedPrefix string, allowed map[string][]string) error {
+	for _, entry := range entries {
+		if err := exactFieldsWith(entry, nestedPrefix, allowed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func exactAnyFieldList(entries []any, nestedPrefix string, allowed map[string][]string) error {
+	for _, entry := range entries {
+		entryMap, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if err := exactFieldsWith(entryMap, nestedPrefix, allowed); err != nil {
+			return err
 		}
 	}
 	return nil

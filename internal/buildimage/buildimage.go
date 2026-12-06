@@ -3,11 +3,13 @@
 package buildimage
 
 import (
+	"archive/tar"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -22,23 +24,35 @@ const (
 	defaultGitTimeout   = 30 * time.Second
 	defaultBuildTimeout = 15 * time.Minute
 	defaultPushTimeout  = 10 * time.Minute
-	maxDigestFileBytes  = 256
+	maxTokenFileBytes   = 256
+	maxArchiveBytes     = 2 << 30
 )
 
 var (
 	commitSHAPattern = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
+	imageIDPattern   = regexp.MustCompile(`^(?:sha256:)?[a-f0-9]{64}$`)
 	digestPattern    = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	toolSearchDirs   = []string{"/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/bin"}
 )
 
+// BuildPlan describes the concrete image build and registry push about to run on a cache miss.
+type BuildPlan struct {
+	Repository    string
+	CommitSHA     string
+	Platform      string
+	RelContext    string
+	RelDockerfile string
+}
+
 // Request describes one client-side [build] resolution for a target host platform.
 type Request struct {
-	Target   string
-	App      string
-	SpecPath string
-	Build    spec.BuildConfig
-	Platform string
-	CacheDir string
+	Target       string
+	App          string
+	SpecPath     string
+	Build        spec.BuildConfig
+	Platform     string
+	CacheDir     string
+	ApproveBuild func(BuildPlan) error
 }
 
 // Result is the digest-pinned image obtained from cache or a fresh Podman build and push.
@@ -73,8 +87,17 @@ func PlatformForArch(arch string) (string, error) {
 	}
 }
 
+type gitInputs struct {
+	gitPath       string
+	repoRoot      string
+	commitSHA     string
+	relContext    string
+	relDockerfile string
+	pathspecs     []string
+}
+
 // Resolve checks git cleanliness, consults the client build record cache, and runs
-// podman build + podman push when no matching record exists.
+// podman build + podman push against a committed Git archive when no matching record exists.
 func (b Builder) Resolve(ctx context.Context, req Request) (Result, error) {
 	if err := validateRequest(req); err != nil {
 		return Result{}, err
@@ -83,18 +106,18 @@ func (b Builder) Resolve(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	commitSHA, err := b.checkCleanGit(ctx, specDir, contextPath, dockerfilePath)
+	gitState, err := b.checkCleanGit(ctx, specDir, contextPath, dockerfilePath)
 	if err != nil {
 		return Result{}, err
 	}
 	key := cacheKey{
 		Target:     req.Target,
 		App:        req.App,
-		CommitSHA:  commitSHA,
+		CommitSHA:  gitState.commitSHA,
 		Platform:   req.Platform,
 		Repository: req.Build.Repository,
-		Context:    req.Build.Context,
-		Dockerfile: req.Build.Dockerfile,
+		Context:    gitState.relContext,
+		Dockerfile: gitState.relDockerfile,
 	}
 	keyHash, err := key.hash()
 	if err != nil {
@@ -108,12 +131,15 @@ func (b Builder) Resolve(ctx context.Context, req Request) (Result, error) {
 		return Result{
 			Image:     cached.Image,
 			Digest:    cached.Digest,
-			CommitSHA: commitSHA,
+			CommitSHA: gitState.commitSHA,
 			Platform:  req.Platform,
 			Cached:    true,
 		}, nil
 	}
-	digest, err := b.buildAndPush(ctx, specDir, contextPath, dockerfilePath, req.Build.Repository, commitSHA, req.Platform)
+	if err := approveCacheMiss(req, gitState); err != nil {
+		return Result{}, err
+	}
+	digest, err := b.buildAndPush(ctx, gitState, req.Build.Repository, req.Platform)
 	if err != nil {
 		return Result{}, err
 	}
@@ -136,10 +162,23 @@ func (b Builder) Resolve(ctx context.Context, req Request) (Result, error) {
 	return Result{
 		Image:     pinnedImage,
 		Digest:    digest,
-		CommitSHA: commitSHA,
+		CommitSHA: gitState.commitSHA,
 		Platform:  req.Platform,
 		Cached:    false,
 	}, nil
+}
+
+func approveCacheMiss(req Request, gitState gitInputs) error {
+	if req.ApproveBuild == nil {
+		return nil
+	}
+	return req.ApproveBuild(BuildPlan{
+		Repository:    req.Build.Repository,
+		CommitSHA:     gitState.commitSHA,
+		Platform:      req.Platform,
+		RelContext:    gitState.relContext,
+		RelDockerfile: gitState.relDockerfile,
+	})
 }
 
 func validateRequest(req Request) error {
@@ -193,33 +232,30 @@ func withinDir(root, candidate string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-func (b Builder) checkCleanGit(ctx context.Context, specDir, contextPath, dockerfilePath string) (string, error) {
+func (b Builder) checkCleanGit(ctx context.Context, specDir, contextPath, dockerfilePath string) (gitInputs, error) {
 	gitPath, err := b.findTool("git")
 	if err != nil {
-		return "", err
+		return gitInputs{}, err
 	}
 	topOut, err := b.runGit(ctx, gitPath, specDir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", err
+		return gitInputs{}, err
 	}
 	repoRoot, err := filepath.EvalSymlinks(strings.TrimSpace(topOut))
 	if err != nil {
-		return "", result.New(result.BuildContextDirty, err)
+		return gitInputs{}, result.New(result.BuildContextDirty, err)
 	}
-	if !withinDir(repoRoot, contextPath) || !withinDir(repoRoot, dockerfilePath) {
-		return "", result.New(result.BuildContextDirty, errors.New("build inputs are outside the git repository"))
+	relContext, relDockerfile, pathspecs, err := gitRelativePaths(repoRoot, contextPath, dockerfilePath)
+	if err != nil {
+		return gitInputs{}, err
 	}
 	headOut, err := b.runGit(ctx, gitPath, repoRoot, "rev-parse", "--verify", "HEAD")
 	if err != nil {
-		return "", err
+		return gitInputs{}, err
 	}
 	commitSHA := strings.TrimSpace(headOut)
 	if !commitSHAPattern.MatchString(commitSHA) {
-		return "", result.New(result.BuildContextDirty, errors.New("git HEAD commit SHA is invalid"))
-	}
-	pathspecs, err := gitPathspecs(repoRoot, contextPath, dockerfilePath)
-	if err != nil {
-		return "", err
+		return gitInputs{}, result.New(result.BuildContextDirty, errors.New("git HEAD commit SHA is invalid"))
 	}
 	args := append([]string{"status", "--porcelain=v1", "--untracked-files=all", "--"}, pathspecs...)
 	res, err := b.executor().Execute(ctx, localexec.Command{
@@ -229,12 +265,19 @@ func (b Builder) checkCleanGit(ctx context.Context, specDir, contextPath, docker
 		Timeout: b.gitTimeout(),
 	})
 	if err != nil {
-		return "", classifyGitError(ctx, err)
+		return gitInputs{}, classifyGitError(ctx, err)
 	}
 	if res.Truncated || strings.TrimSpace(res.Stdout) != "" {
-		return "", result.New(result.BuildContextDirty, errors.New("uncommitted or untracked changes under build inputs"))
+		return gitInputs{}, result.New(result.BuildContextDirty, errors.New("uncommitted or untracked changes under build inputs"))
 	}
-	return commitSHA, nil
+	return gitInputs{
+		gitPath:       gitPath,
+		repoRoot:      repoRoot,
+		commitSHA:     commitSHA,
+		relContext:    relContext,
+		relDockerfile: relDockerfile,
+		pathspecs:     pathspecs,
+	}, nil
 }
 
 func (b Builder) runGit(ctx context.Context, gitPath, dir string, args ...string) (string, error) {
@@ -264,81 +307,330 @@ func classifyGitError(ctx context.Context, err error) error {
 	return result.New(result.BuildContextDirty, err)
 }
 
-func gitPathspecs(repoRoot, contextPath, dockerfilePath string) ([]string, error) {
+func gitRelativePaths(repoRoot, contextPath, dockerfilePath string) (string, string, []string, error) {
+	if !withinDir(repoRoot, contextPath) || !withinDir(repoRoot, dockerfilePath) {
+		return "", "", nil, result.New(result.BuildContextDirty, errors.New("build inputs are outside the git repository"))
+	}
 	relContext, err := filepath.Rel(repoRoot, contextPath)
 	if err != nil {
-		return nil, result.New(result.BuildContextDirty, err)
+		return "", "", nil, result.New(result.BuildContextDirty, err)
 	}
 	relDockerfile, err := filepath.Rel(repoRoot, dockerfilePath)
 	if err != nil {
-		return nil, result.New(result.BuildContextDirty, err)
+		return "", "", nil, result.New(result.BuildContextDirty, err)
 	}
 	ctxSpec := filepath.ToSlash(relContext)
 	dfSpec := filepath.ToSlash(relDockerfile)
-	if ctxSpec == "." || dfSpec == ctxSpec || strings.HasPrefix(dfSpec, ctxSpec+"/") {
-		return []string{ctxSpec}, nil
+	if ctxSpec == "" || dfSpec == "" || ctxSpec == ".." || strings.HasPrefix(ctxSpec, "../") || dfSpec == ".." || strings.HasPrefix(dfSpec, "../") {
+		return "", "", nil, result.New(result.BuildContextDirty, errors.New("build inputs escape the git repository"))
 	}
-	return []string{ctxSpec, dfSpec}, nil
+	if ctxSpec == "." || dfSpec == ctxSpec || strings.HasPrefix(dfSpec, ctxSpec+"/") {
+		return ctxSpec, dfSpec, []string{ctxSpec}, nil
+	}
+	return ctxSpec, dfSpec, []string{ctxSpec, dfSpec}, nil
 }
 
-func (b Builder) buildAndPush(ctx context.Context, specDir, contextPath, dockerfilePath, repository, commitSHA, platform string) (string, error) {
+func (b Builder) buildAndPush(ctx context.Context, gitState gitInputs, repository, platform string) (string, error) {
 	podmanPath, err := b.findTool("podman")
 	if err != nil {
 		return "", err
 	}
-	tagRef := repository + ":" + commitSHA
+	workDir, err := os.MkdirTemp("", "brine-build-")
+	if err != nil {
+		return "", result.New(result.BuildFailed, err)
+	}
+	defer func() { _ = os.RemoveAll(workDir) }()
+
+	exportContext, exportDockerfile, err := b.exportCommittedTree(ctx, gitState, workDir)
+	if err != nil {
+		return "", err
+	}
+	iidFile := filepath.Join(workDir, "iid")
 	_, err = b.executor().Execute(ctx, localexec.Command{
 		Path:    podmanPath,
-		Args:    []string{"build", "--platform", platform, "-f", dockerfilePath, "-t", tagRef, contextPath},
-		Dir:     specDir,
+		Args:    []string{"build", "--platform", platform, "--iidfile", iidFile, "-f", exportDockerfile, exportContext},
+		Dir:     exportContext,
 		Timeout: b.buildTimeout(),
 	})
 	if err != nil {
 		return "", classifyPodmanError(ctx, err)
 	}
-	tmpDir, err := os.MkdirTemp("", "brine-digest-")
+	imageID, err := readTokenFile(workDir, "iid", imageIDPattern, "podman build did not produce a valid image ID")
 	if err != nil {
-		return "", result.New(result.BuildFailed, err)
+		return "", err
 	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-	digestFile := filepath.Join(tmpDir, "digest")
+	digestFile := filepath.Join(workDir, "digest")
+	destRef := "docker://" + repository + ":" + gitState.commitSHA
 	_, err = b.executor().Execute(ctx, localexec.Command{
 		Path:     podmanPath,
-		Args:     []string{"push", "--digestfile", digestFile, tagRef},
-		Dir:      specDir,
+		Args:     []string{"push", "--digestfile", digestFile, imageID, destRef},
+		Dir:      exportContext,
 		Timeout:  b.pushTimeout(),
 		Mutation: true,
 	})
 	if err != nil {
 		return "", classifyPodmanError(ctx, err)
 	}
-	return readDigestFile(tmpDir, "digest")
+	return readTokenFile(workDir, "digest", digestPattern, "podman push did not produce a valid sha256 digest")
 }
 
-func readDigestFile(dir, name string) (string, error) {
+func (b Builder) exportCommittedTree(ctx context.Context, gitState gitInputs, workDir string) (string, string, error) {
+	tarPath := filepath.Join(workDir, "archive.tar")
+	args := append([]string{"archive", "--format=tar", "--output", tarPath, gitState.commitSHA, "--"}, gitState.pathspecs...)
+	if _, err := b.runGit(ctx, gitState.gitPath, gitState.repoRoot, args...); err != nil {
+		return "", "", err
+	}
+	treeDir := filepath.Join(workDir, "tree")
+	if err := os.Mkdir(treeDir, 0700); err != nil {
+		return "", "", result.New(result.BuildFailed, err)
+	}
+	if err := extractTarArchive(workDir, "archive.tar", treeDir); err != nil {
+		return "", "", result.New(result.BuildFailed, err)
+	}
+	_ = os.Remove(tarPath)
+
+	evalTree, err := filepath.EvalSymlinks(treeDir)
+	if err != nil {
+		return "", "", result.New(result.BuildFailed, err)
+	}
+	exportContext := filepath.Join(evalTree, filepath.FromSlash(gitState.relContext))
+	evalContext, err := filepath.EvalSymlinks(exportContext)
+	if err != nil || !withinDir(evalTree, evalContext) {
+		return "", "", result.New(result.BuildContextDirty, errors.New("committed build context is missing or escapes archive"))
+	}
+	ctxInfo, err := os.Stat(evalContext)
+	if err != nil || !ctxInfo.IsDir() {
+		return "", "", result.New(result.BuildContextDirty, errors.New("committed build context is not a directory"))
+	}
+	exportDockerfile := filepath.Join(evalTree, filepath.FromSlash(gitState.relDockerfile))
+	evalDockerfile, err := filepath.EvalSymlinks(exportDockerfile)
+	if err != nil || !withinDir(evalTree, evalDockerfile) {
+		return "", "", result.New(result.BuildContextDirty, errors.New("committed dockerfile is missing or escapes archive"))
+	}
+	dfInfo, err := os.Stat(evalDockerfile)
+	if err != nil || !dfInfo.Mode().IsRegular() {
+		return "", "", result.New(result.BuildContextDirty, errors.New("committed dockerfile is not a regular file"))
+	}
+	return evalContext, evalDockerfile, nil
+}
+
+func extractTarArchive(srcDir, archiveName, destDir string) error {
+	srcRoot, err := os.OpenRoot(srcDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = srcRoot.Close() }()
+	archiveFile, err := srcRoot.Open(archiveName)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = archiveFile.Close() }()
+
+	destRoot, err := os.OpenRoot(destDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = destRoot.Close() }()
+
+	tr := tar.NewReader(archiveFile)
+	remaining := int64(maxArchiveBytes)
+	var symlinks []string
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return verifyExtractedSymlinks(destDir, symlinks)
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
+			continue
+		}
+		cleanName, err := cleanArchivePath(hdr.Name)
+		if err != nil {
+			return err
+		}
+		if err := extractTarEntry(destRoot, cleanName, hdr, tr, &remaining, &symlinks); err != nil {
+			return err
+		}
+	}
+}
+
+func extractTarEntry(root *os.Root, cleanName string, hdr *tar.Header, tr io.Reader, remaining *int64, symlinks *[]string) error {
+	switch hdr.Typeflag {
+	case tar.TypeDir:
+		if cleanName == "." {
+			return nil
+		}
+		mode := hdr.FileInfo().Mode().Perm() | 0700
+		return root.MkdirAll(cleanName, mode)
+	case tar.TypeReg:
+		return extractTarFile(root, cleanName, hdr, tr, remaining)
+	case tar.TypeSymlink:
+		if err := extractTarSymlink(root, cleanName, hdr.Linkname); err != nil {
+			return err
+		}
+		*symlinks = append(*symlinks, cleanName)
+		return nil
+	default:
+		return fmt.Errorf("unsupported tar entry type %q for %q", hdr.Typeflag, cleanName)
+	}
+}
+
+func ensureArchiveParent(root *os.Root, cleanName string) error {
+	parent := filepath.Dir(cleanName)
+	if parent == "." {
+		return nil
+	}
+	return root.MkdirAll(parent, 0700)
+}
+
+func extractTarFile(root *os.Root, cleanName string, hdr *tar.Header, tr io.Reader, remaining *int64) error {
+	if cleanName == "." || hdr.Size < 0 || hdr.Size > *remaining {
+		return errors.New("tar file entry is invalid or exceeds size limit")
+	}
+	if err := ensureArchiveParent(root, cleanName); err != nil {
+		return err
+	}
+	mode := hdr.FileInfo().Mode().Perm()
+	if mode == 0 {
+		mode = 0600
+	}
+	file, err := root.OpenFile(cleanName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode|0600)
+	if err != nil {
+		return err
+	}
+	written, copyErr := io.CopyN(file, tr, hdr.Size)
+	chmodErr := file.Chmod(mode)
+	closeErr := file.Close()
+	if err := errors.Join(copyErr, chmodErr, closeErr); err != nil {
+		return err
+	}
+	*remaining -= written
+	return nil
+}
+
+func extractTarSymlink(root *os.Root, cleanName, linkTarget string) error {
+	if err := validateSymlinkTarget(cleanName, linkTarget); err != nil {
+		return err
+	}
+	if err := ensureArchiveParent(root, cleanName); err != nil {
+		return err
+	}
+	return root.Symlink(linkTarget, cleanName)
+}
+
+func verifyExtractedSymlinks(destDir string, symlinks []string) error {
+	if len(symlinks) == 0 {
+		return nil
+	}
+	evalRoot, err := filepath.EvalSymlinks(destDir)
+	if err != nil {
+		return err
+	}
+	for _, rel := range symlinks {
+		if err := verifyOneSymlink(evalRoot, rel); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyOneSymlink(evalRoot, rel string) error {
+	fullPath := filepath.Join(evalRoot, rel)
+	linkTarget, err := os.Readlink(fullPath)
+	if err != nil {
+		return err
+	}
+	cur, err := filepath.EvalSymlinks(filepath.Dir(fullPath))
+	if err != nil || !withinDir(evalRoot, cur) {
+		return errors.New("extracted symlink parent escapes archive root")
+	}
+	for _, seg := range strings.Split(linkTarget, "/") {
+		cur, err = stepSymlinkSegment(evalRoot, cur, seg)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func stepSymlinkSegment(evalRoot, cur, seg string) (string, error) {
+	if seg == "" || seg == "." {
+		return cur, nil
+	}
+	if seg == ".." {
+		parent := filepath.Dir(cur)
+		if !withinDir(evalRoot, parent) {
+			return "", errors.New("extracted symlink escapes archive root")
+		}
+		return parent, nil
+	}
+	next := filepath.Join(cur, seg)
+	evalNext, err := filepath.EvalSymlinks(next)
+	if errors.Is(err, os.ErrNotExist) {
+		return next, nil
+	}
+	if err != nil || !withinDir(evalRoot, evalNext) {
+		return "", errors.New("extracted symlink escapes archive root")
+	}
+	return evalNext, nil
+}
+
+func cleanArchivePath(name string) (string, error) {
+	if name == "" || strings.ContainsRune(name, '\x00') || strings.ContainsRune(name, '\\') || strings.HasPrefix(name, "/") {
+		return "", errors.New("tar entry path is invalid")
+	}
+	cleaned := path.Clean(name)
+	if cleaned == "." {
+		return ".", nil
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", errors.New("tar entry escapes archive root")
+	}
+	for _, segment := range strings.Split(cleaned, "/") {
+		if segment == "" || segment == ".." {
+			return "", errors.New("tar entry contains traversal segment")
+		}
+	}
+	return filepath.FromSlash(cleaned), nil
+}
+
+func validateSymlinkTarget(cleanName, linkTarget string) error {
+	if cleanName == "." || linkTarget == "" || strings.ContainsRune(linkTarget, '\x00') || strings.ContainsRune(linkTarget, '\\') || strings.HasPrefix(linkTarget, "/") || filepath.IsAbs(linkTarget) {
+		return errors.New("tar symlink target is invalid")
+	}
+	resolved := path.Clean(path.Join(path.Dir(filepath.ToSlash(cleanName)), linkTarget))
+	if resolved == ".." || strings.HasPrefix(resolved, "../") || strings.HasPrefix(resolved, "/") {
+		return errors.New("tar symlink escapes archive root")
+	}
+	return nil
+}
+
+func readTokenFile(dir, name string, pattern *regexp.Regexp, invalidMsg string) (string, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return "", result.New(result.BuildFailed, err)
 	}
 	defer func() { _ = root.Close() }()
 	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxDigestFileBytes {
-		return "", result.New(result.BuildFailed, errors.New("podman push did not produce a valid digest file"))
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxTokenFileBytes {
+		return "", result.New(result.BuildFailed, errors.New(invalidMsg))
 	}
 	file, err := root.Open(name)
 	if err != nil {
 		return "", result.New(result.BuildFailed, err)
 	}
 	defer func() { _ = file.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(file, maxDigestFileBytes+1))
-	if err != nil || len(raw) > maxDigestFileBytes {
-		return "", result.New(result.BuildFailed, errors.New("podman digest file unreadable or too large"))
+	raw, err := io.ReadAll(io.LimitReader(file, maxTokenFileBytes+1))
+	if err != nil || len(raw) > maxTokenFileBytes {
+		return "", result.New(result.BuildFailed, errors.New(invalidMsg))
 	}
-	digest := strings.TrimSpace(string(raw))
-	if !digestPattern.MatchString(digest) {
-		return "", result.New(result.BuildFailed, errors.New("podman push returned an invalid sha256 digest"))
+	token := strings.TrimSpace(string(raw))
+	if !pattern.MatchString(token) {
+		return "", result.New(result.BuildFailed, errors.New(invalidMsg))
 	}
-	return digest, nil
+	return token, nil
 }
 
 func classifyPodmanError(ctx context.Context, err error) error {

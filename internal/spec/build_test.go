@@ -332,18 +332,23 @@ build = "bad"
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ParseClient([]byte(tc.toml))
-			if err == nil {
-				t.Fatalf("expected error %s at %s, got nil", tc.wantCode, tc.wantField)
-			}
-			var se *Error
-			if !errors.As(err, &se) {
-				t.Fatalf("expected *spec.Error, got %T: %v", err, err)
-			}
-			if se.Code != tc.wantCode || se.Field != tc.wantField {
-				t.Fatalf("got (%s, %s), want (%s, %s): %s", se.Code, se.Field, tc.wantCode, tc.wantField, se.Message)
-			}
+			assertParseClientBuildError(t, tc.toml, tc.wantCode, tc.wantField)
 		})
+	}
+}
+
+func assertParseClientBuildError(t *testing.T, input, wantCode, wantField string) {
+	t.Helper()
+	_, err := ParseClient([]byte(input))
+	if err == nil {
+		t.Fatalf("expected error %s at %s, got nil", wantCode, wantField)
+	}
+	var se *Error
+	if !errors.As(err, &se) {
+		t.Fatalf("expected *spec.Error, got %T: %v", err, err)
+	}
+	if se.Code != wantCode || se.Field != wantField {
+		t.Fatalf("got (%s, %s), want (%s, %s): %s", se.Code, se.Field, wantCode, wantField, se.Message)
 	}
 }
 
