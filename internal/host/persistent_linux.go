@@ -37,6 +37,9 @@ type DataPreparation struct {
 	}
 	Services apply.ReplicaServices
 	Units    systemd.Adapter
+	// RegistryAuth names --authfile for the mapping image pull, the same
+	// registry auth file app pulls use.
+	RegistryAuth func(context.Context, string) (string, error)
 }
 
 // PreparePersistent runs under the journaled host lock. Cadence revisions restart

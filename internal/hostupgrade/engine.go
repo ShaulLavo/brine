@@ -194,19 +194,24 @@ func (e *Engine) resume(ctx context.Context, r Record) (Outcome, error) {
 		}
 		return Outcome{}, e.finishRollback(ctx, r, open)
 	default:
-		open, err := e.Host.AdmissionOpen(ctx)
-		if err != nil {
-			return Outcome{}, result.UpgradeError(result.UpgradeUnverified, err, result.UpgradeDiagnostics{Step: StepVerify})
-		}
-		if !open {
-			// Admission is still closed since the commit. Prove the
-			// published pair again before anything is admitted to it.
-			if err := e.verify(ctx, r); err != nil {
-				return Outcome{}, result.UpgradeError(result.UpgradeUnverified, err, result.UpgradeDiagnostics{Step: StepVerify})
-			}
-		}
-		return e.finish(ctx, r, open)
+		return e.resumeCommitted(ctx, r)
 	}
+}
+
+func (e *Engine) resumeCommitted(ctx context.Context, r Record) (Outcome, error) {
+	open, err := e.Host.AdmissionOpen(ctx)
+	if err != nil {
+		return Outcome{}, result.UpgradeError(result.UpgradeUnverified, err, result.UpgradeDiagnostics{Step: StepVerify})
+	}
+	if open {
+		return e.finish(ctx, r, true)
+	}
+	// Admission is still closed since the commit. Prove the published pair
+	// again before anything is admitted to it.
+	if err := e.verify(ctx, r); err != nil {
+		return Outcome{}, result.UpgradeError(result.UpgradeUnverified, err, result.UpgradeDiagnostics{Step: StepVerify})
+	}
+	return e.finish(ctx, r, false)
 }
 
 func (e *Engine) upgrade(ctx context.Context, req Request) (Outcome, error) {

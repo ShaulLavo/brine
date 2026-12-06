@@ -407,6 +407,7 @@ Human output identifies the local scope and shows each tool's requirement and ve
 | `dependency_missing` | 3 | false | A required dependency is missing or incompatible. |
 | `policy_refused` | 4 | false | The operation was refused by policy. |
 | `policy_registry_denied` | 4 | false | The image registry or repository is not allowed by operator policy. |
+| `registry_credentials_required` | 3 | false | The image registry refused anonymous access or the stored login. Store a login with brine registry-login, then plan again. |
 | `backup_admission_refresh_required` | 4 | false | Backup credential delivery refused: the operator policy changed. An explicit approved admission refresh is required before continuing. |
 | `conflict` | 5 | true | The plan is stale or another operation holds the lock. |
 | `recovery_required` | 6 | false | Manual recovery is required before continuing. |
@@ -636,6 +637,77 @@ If the admin connection disappears, inspect status using the same key. Resume th
 same reviewed apply only when its actual before-state is still known; never invent
 a second key to bypass an unresolved operation. These local journal tests are not
 evidence of a permissions change on a real enrolled server.
+
+### Registry logins
+
+`brine registry-login REGISTRY --username USER --target NAME --admin SSH_DESTINATION`
+stores one login for a private registry. It uses the same pinned operator-admin
+SSH channel and enrollment identity check as `permissions`, through the root-only
+fixed `host registry-login` helper. The restricted deployment key cannot select it.
+It is not a permissions action: the permissions path never carries secret values
+(D8), and a login grants no registry. Registries still need `permissions plan
+--allow-registry` before a deploy can use them.
+
+- `REGISTRY` is one exact registry host with an optional port, as it appears
+  before the first slash of an image reference: `ghcr.io`, `docker.io`,
+  `registry.example:5000`. Paths, schemes and uppercase are refused. Docker Hub
+  is always `docker.io`; its aliases `index.docker.io` and
+  `registry-1.docker.io` are refused, and images that name them use the
+  `docker.io` login, as Podman treats all three as one registry.
+- The password or token is read from piped stdin, bounded to 8 KiB, with one
+  trailing newline dropped. A terminal on stdin, an empty value, a control
+  character or a colon in the username is refused before connecting. The value
+  never appears in argv, environment, output or errors, and travels to the
+  helper inside its stdin request.
+- The helper merges the login into `/etc/brine/registry-auth.json`, Podman's auth
+  file format (`{"auths":{"REGISTRY":{"auth":"base64(user:password)"}}}`), and
+  keeps other registries' logins. It stages the new file root-only (mode 0600)
+  while writing it, hands it to the runner's group with mode 0640 only once it
+  is complete, then renames it into place. Each login first removes staging
+  copies an interrupted login left. The runner can read the file but not
+  change it or its directory.
+- The result is `{"registry","username","changed"}`. `changed` is false when the
+  same login was already stored. Running the command again with a new value
+  rotates the login; a lost response is settled by running it again.
+- Enrollment undo removes the file and any staging copies with `/etc/brine`.
+
+This file is the only registry credential source on the host. The planning
+resolver reads it for manifest and config fetches. Every runner Podman command
+that reaches a registry always receives an explicit `--authfile`: `podman pull`
+and `podman manifest inspect` at apply, inventory's running-image check, and
+the data preparation mapping image pull. The file is this one when it holds a
+login for the image's registry, or an empty `{"auths":{}}` file in the runner's
+runtime directory (`/run/user/UID`) when the file is missing or has no login for
+that registry. Generated Quadlets set `Pull=never`, so starting a unit never
+pulls; apply has already pulled and verified the image. Podman therefore never
+reads its own default auth files, which the resolver never sees. A missing file means anonymous
+access, as before. A file that is not a root-owned
+single-link mode-0640 regular file under root-owned, non-writable parents, or
+that holds anything but `auth` entries for exact registries, fails planning and
+pulls instead of falling back to anonymous access.
+
+The resolver authenticates as the runner's Podman does. It pings the
+registry's `/v2/`, reads its `WWW-Authenticate` headers with the same parser
+Podman uses (one challenge per header, scheme and parameter names in any case,
+parameters in any order, extra parameters ignored) and answers the first
+`basic` or `bearer` challenge for every later request. `basic` sends the login
+to the registry origin. `bearer` takes a token from the challenge's `realm`
+with the login, and the realm must be HTTPS on the registry origin, or Docker
+Hub's fixed `https://auth.docker.io/token` for Docker Hub. Any other realm
+fails planning before a request carries the login. The resolver follows no
+redirect except a blob redirect, and drops the login on one that leaves the
+registry origin.
+
+Podman pings and exchanges tokens itself, so right before it uses a stored
+login Brine pings the registry's `/v2/` again, with no redirects, and applies
+the same realm rule. A refusal fails the command before Podman runs. The
+registry origin is trusted with the login it issued, and two residuals are
+accepted (D8). The origin can change its realm between that check and Podman's
+own ping. And Podman's HTTP client forwards the login on a redirect to the same
+host or a subdomain, on any port and scheme. Store read-only scoped tokens, not
+account passwords.
+A registry that refuses anonymous access or the stored login returns
+`registry_credentials_required`. Digest verification is unchanged.
 
 ## App definition
 

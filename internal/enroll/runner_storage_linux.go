@@ -5,6 +5,7 @@ package enroll
 import (
 	"context"
 	"errors"
+	"github.com/ShaulLavo/brine/internal/registryauth"
 	"github.com/ShaulLavo/brine/internal/runnerstorage"
 	"os"
 	"strconv"
@@ -40,6 +41,14 @@ func (h *host) undoRunnerStorage(context.Context) error {
 	owned, ok := h.r.Dirs["/etc/brine"]
 	if !ok {
 		return nil
+	}
+	// Registry logins stored after enrollment, and any staging copy an
+	// interrupted login left, leave with the directory.
+	if err := sweepStaging("/etc/brine"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Remove(registryauth.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return h.removeRunnerStorageDirectory("/etc/brine", owned)
 }

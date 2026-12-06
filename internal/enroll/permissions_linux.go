@@ -39,7 +39,7 @@ func PermissionsHostOperation(ctx context.Context, request PermissionsRequest) (
 	if err := h.requireFreshAdmission(ctx); err != nil {
 		return PermissionsResponse{}, err
 	}
-	if err = permissionIdentity(request); err != nil {
+	if err = permissionIdentity(request.IdentityKey, request.HostKey); err != nil {
 		return PermissionsResponse{}, err
 	}
 	if err = protectedParents(permissionsDirectory); err != nil {
@@ -72,7 +72,7 @@ func PermissionsHostOperation(ctx context.Context, request PermissionsRequest) (
 	return service.run(ctx, request)
 }
 
-func permissionIdentity(request PermissionsRequest) error {
+func permissionIdentity(identityKey []byte, hostKey string) error {
 	if err := protectedParents(sshIdentityPath); err != nil {
 		return err
 	}
@@ -84,7 +84,7 @@ func permissionIdentity(request PermissionsRequest) error {
 		return err
 	}
 	identity, err := boundedRead(sshIdentityPath)
-	if err != nil || subtle.ConstantTimeCompare(identity, request.IdentityKey) != 1 {
+	if err != nil || subtle.ConstantTimeCompare(identity, identityKey) != 1 {
 		return errPermissionsRefused
 	}
 	raw, err := boundedRead("/etc/ssh/ssh_host_ed25519_key.pub")
@@ -96,7 +96,7 @@ func permissionIdentity(request PermissionsRequest) error {
 		return errPermissionsRefused
 	}
 	actual, err := PublicKey(strings.Join(fields[:2], " "))
-	if err != nil || actual != request.HostKey {
+	if err != nil || actual != hostKey {
 		return errPermissionsRefused
 	}
 	return nil
