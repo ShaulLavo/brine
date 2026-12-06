@@ -45,7 +45,8 @@ func sqlitePrepareCLICase(t *testing.T, kind sqliteprep.TaskKind) {
 	submitted := 0
 	deps.OperationClient = callFunc(func(_ context.Context, _ transport.Target, request dispatch.Request) (result.Envelope, error) {
 		if request.Op == "operation" {
-			op := ops.Operation{ID: "sqlite-operation", Kind: ops.Kind(kind), App: "hello", Requester: receipt.Task.Requester, SecretRef: receipt.Task.InputSHA256, State: ops.Succeeded}
+			// The dispatcher's JSON carries no requester, as the operation's wire form omits it.
+			op := ops.Operation{ID: "sqlite-operation", Kind: ops.Kind(kind), App: "hello", SecretRef: receipt.Task.InputSHA256, State: ops.Succeeded}
 			return result.Success("brine host operation", jobs.Status{Operation: op, Events: []ops.Event{}, Outcome: &ops.TaskOutcome{Receipt: raw}}), nil
 		}
 		submitted++
