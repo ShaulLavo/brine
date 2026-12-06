@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/user"
 
+	"github.com/ShaulLavo/brine/internal/buildsource"
 	"github.com/ShaulLavo/brine/internal/diagnose"
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/inventory"
@@ -22,7 +23,7 @@ func newHostCmd(deps Dependencies) *cobra.Command {
 	serve := &cobra.Command{Use: "serve", Hidden: true, DisableFlagParsing: true, RunE: func(_ *cobra.Command, _ []string) error { return executeHostServe(deps) }}
 	host.AddCommand(serve, newHostEnrollmentCmd(deps), newHostRunOpCmd(deps), newHostReconcileCmd(deps))
 	host.AddCommand(newHostPermitCommands(deps)...)
-	host.AddCommand(newHostInitStoreCmd(deps), newHostUpgradeStoreCmd(deps))
+	host.AddCommand(newHostInitStoreCmd(deps), newHostUpgradeCmd(deps), newHostUpgradeStoreCmd(deps))
 	host.AddCommand(newHostPermissionsCmd(deps), newHostRegistryLoginCmd(deps), newHostUDPGrantCheckCmd())
 	host.AddCommand(newArchiveStatusCmd(deps), newArchiveCredentialsCmd(deps))
 	return host
@@ -52,6 +53,7 @@ func executeHostServeFinalized(deps Dependencies, finalize func(error) error) er
 
 		server := dispatch.NewServer(deps.Version, collector).WithJobs(deps.HostJobs, deps.HostAuthorization)
 		server.Factory = deps.HostServerFactory
+		server.Identity = hostPingIdentity(deps)
 		server.Reconciler = deps.HostReconciler
 		server.Planner = deps.HostPlanner
 		server.Apps = deps.HostApps
@@ -123,4 +125,16 @@ func fallbackHostInventory(uid int) dispatch.Inventory {
 		return nil
 	}
 	return inventory.Collector{FS: inventory.HostFS{}, Runner: localexec.ExecRunner{}, IdentityKey: key}
+}
+
+// hostPingIdentity reports this binary's source and executable hash in ping.
+func hostPingIdentity(deps Dependencies) dispatch.PingIdentity {
+	return func() (*string, *string) {
+		source := buildsource.FromSettings(deps.Version, deps.BuildSettings).Source
+		build, err := buildsource.ExecutableSHA256()
+		if err != nil {
+			return source, nil
+		}
+		return source, &build
+	}
 }

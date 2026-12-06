@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ShaulLavo/brine/internal/dispatch"
+	"github.com/ShaulLavo/brine/internal/hostupgrade"
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/replication"
@@ -55,7 +56,9 @@ type Dependencies struct {
 	HostInitializeStore    func(context.Context, bool) error
 	HostInspectStore       func(context.Context) (*store.BootstrapProof, error)
 	HostUndoStore          func(context.Context, store.BootstrapProof) error
+	HostUpgrade            func(ctx context.Context, build, source string) (hostupgrade.Outcome, error)
 	HostStageUpgradeStore  func(context.Context) error
+	UpgradeClient          UpgradeClient
 	HostWriterAttempt      func(context.Context, string) error
 	HostBackupCredentials  dispatch.BackupCredentialOperations
 	HostArchiveMaintenance ArchiveMaintenanceOperations
@@ -104,7 +107,7 @@ func NewRootCommand(deps Dependencies) *cobra.Command {
 	root.AddCommand(newLogsCmd(deps, &modes))
 	root.AddCommand(newDiagnoseCmd(deps, &modes))
 	root.AddCommand(newEnrollCmd(deps, &noInput, &modes))
-	root.AddCommand(newPermissionsCmd(deps, &modes), newRegistryLoginCmd(deps, &modes))
+	root.AddCommand(newPermissionsCmd(deps, &modes), newRegistryLoginCmd(deps, &modes), newUpgradeCmd(deps, &modes))
 	root.AddCommand(newDoctorCmd(deps, &modes))
 	root.AddCommand(newVersionCmd(&jsonOutput, deps.Version, deps))
 	root.AddCommand(newApplyCmd(&jsonOutput, deps), newOperationStatusCmd(&jsonOutput, &modes, deps), newRollbackCmd(deps, &modes))

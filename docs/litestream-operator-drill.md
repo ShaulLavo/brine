@@ -2,7 +2,7 @@
 
 Use this drill only on a disposable test host ([D3](DECISIONS.md#d3-test-host-the-owners-raspberry-pi)).
 
-Enrollment installs Litestream for new hosts. Upgrading an already enrolled host is not implemented. Do not replay enrollment or alter its journal to add the tool. This drill is an operator installation, not proof of enrollment or enrollment undo. It changes no app, database, credential, service, SSH setting or firewall. Leave the executable installed for later SQLite backup drills.
+Enrollment installs Litestream for new hosts. `brine upgrade` replaces only the Brine binary and control store; it never installs Litestream on an already enrolled host. Do not replay enrollment or alter its journal to add the tool. This drill is an operator installation, not proof of enrollment or enrollment undo. It changes no app, database, credential, service, SSH setting or firewall. Leave the executable installed for later SQLite backup drills.
 
 ## Credential packet format
 

@@ -4,7 +4,10 @@ package result
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const SchemaVersion = 1
@@ -70,6 +73,10 @@ const (
 	TransportInvalidTarget       Code = "transport_invalid_target"
 	TransportFailure             Code = "transport_failure"
 	TransportInvalidResponse     Code = "transport_invalid_response"
+	HostVersionMismatch          Code = "host_version_mismatch"
+	UpgradeRefused               Code = "upgrade_refused"
+	UpgradeRolledBack            Code = "upgrade_rolled_back"
+	UpgradeUnverified            Code = "upgrade_unverified"
 	EnrollmentRefused            Code = "enrollment_refused"
 )
 
@@ -114,6 +121,10 @@ var descriptions = map[Code]description{
 	TransportInvalidTarget:         {Validation, "The SSH target configuration is invalid.", false},
 	TransportFailure:               {Operational, "The SSH transport failed; reconcile before retrying any mutation.", false},
 	TransportInvalidResponse:       {Operational, "The SSH dispatcher response is invalid.", false},
+	HostVersionMismatch:            {Dependency, "This client and the host run different Brine builds, so nothing was sent. error.details names both builds and the brine upgrade command that installs this client's build on the host; or install the host's build here.", false},
+	UpgradeRefused:                 {StateConflict, "The host upgrade changed nothing and reopened admission. error.details names the step and any unsettled operations with their reconcile commands; settle them, then run brine upgrade again.", false},
+	UpgradeRolledBack:              {Recovery, "The host upgrade failed at the step in error.details and restored the previous binary and control store. Admission is open again; fix the cause, then run brine upgrade again.", false},
+	UpgradeUnverified:              {Recovery, "The host upgrade committed, but the step in error.details failed afterwards. Do not roll back: deploys may already use the new store. Run brine upgrade again to finish, then brine diagnose.", false},
 	OfflineRequired:                {Validation, "Choose --target NAME for connected planning, or use --offline with --snapshot and --policy.", false},
 	InternalError:                  {Operational, "The operation failed.", false},
 	InvalidUsage:                   {Validation, "Invalid command or arguments. Use --help for usage.", false},
@@ -140,6 +151,8 @@ type Error struct {
 	transport  *TransportDiagnostics
 	spec       *SpecDiagnostics
 	enrollment *EnrollmentDiagnostics
+	upgrade    *UpgradeDiagnostics
+	version    *VersionDiagnostics
 }
 
 func New(code Code, cause error) *Error {
@@ -214,19 +227,114 @@ func (d EnrollmentDiagnostics) String() string {
 	return strings.Join(facts, ", ")
 }
 
+// UpgradeDiagnostics names where a host upgrade stopped. Step is a fixed
+// upgrade step name and Operations are host operation IDs; Commands are
+// built by the client from its own target name.
+type UpgradeDiagnostics struct {
+	Step       string   `json:"step"`
+	Operations []string `json:"operations,omitempty"`
+	Commands   []string `json:"commands,omitempty"`
+}
+
+// UpgradeError reports a host upgrade outcome other than success.
+func UpgradeError(code Code, cause error, diagnostics UpgradeDiagnostics) *Error {
+	e := New(code, cause)
+	e.upgrade = &diagnostics
+	return e
+}
+
+// VersionDiagnostics names the client's and host's builds. Sources are nil
+// when a binary claims no source; HostVersion is the host's version string.
+// Command installs this client's build on the host.
+type VersionDiagnostics struct {
+	ClientSource *string `json:"client_source"`
+	HostSource   *string `json:"host_source"`
+	HostVersion  string  `json:"host_version"`
+	Command      string  `json:"command"`
+}
+
+func VersionMismatch(diagnostics VersionDiagnostics) *Error {
+	e := New(HostVersionMismatch, nil)
+	e.version = &diagnostics
+	return e
+}
+
 // Details returns the typed error details: *TransportDiagnostics,
-// *SpecDiagnostics, *EnrollmentDiagnostics, or nil.
+// *SpecDiagnostics, *EnrollmentDiagnostics, *UpgradeDiagnostics,
+// *VersionDiagnostics, or nil.
 func (e *Error) Details() any {
-	if e.transport != nil {
+	switch {
+	case e.transport != nil:
 		return e.transport
-	}
-	if e.spec != nil {
+	case e.spec != nil:
 		return e.spec
-	}
-	if e.enrollment != nil {
+	case e.enrollment != nil:
 		return e.enrollment
+	case e.upgrade != nil:
+		return e.upgrade
+	case e.version != nil:
+		return e.version
 	}
 	return nil
+}
+
+// DetailLines renders the details a human needs to act on the error: where
+// an upgrade stopped, the builds that differ, and the commands to run. JSON
+// output carries the same facts as error.details.
+func (e *Error) DetailLines() []string {
+	switch {
+	case e.upgrade != nil:
+		return upgradeLines(*e.upgrade)
+	case e.version != nil:
+		return versionLines(*e.version)
+	}
+	return nil
+}
+
+func upgradeLines(d UpgradeDiagnostics) []string {
+	lines := []string{"step: " + d.Step}
+	if len(d.Operations) != 0 {
+		lines = append(lines, "unsettled operations: "+strings.Join(d.Operations, ", "))
+	}
+	for _, command := range d.Commands {
+		lines = append(lines, "run: "+command)
+	}
+	return lines
+}
+
+func versionLines(d VersionDiagnostics) []string {
+	source := func(s *string) string {
+		if s == nil {
+			return "none"
+		}
+		return escapeDisplay(*s)
+	}
+	lines := []string{"client source: " + source(d.ClientSource), "host source: " + source(d.HostSource)}
+	if d.Command != "" {
+		lines = append(lines, "run: "+d.Command)
+	}
+	return lines
+}
+
+// escapeDisplay keeps clean printable build sources readable while escaping
+// control, bidi-format, line-separator or invalid UTF-8 sequences before
+// terminal output.
+func escapeDisplay(s string) string {
+	if isSafeDisplay(s) {
+		return s
+	}
+	return strconv.QuoteToASCII(s)
+}
+
+func isSafeDisplay(s string) bool {
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && size == 1) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			return false
+		}
+		i += size
+	}
+	return true
 }
 
 func (e *Error) Unwrap() error      { return e.cause }

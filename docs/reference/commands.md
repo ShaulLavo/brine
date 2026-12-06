@@ -804,6 +804,23 @@ Flags:
       --target string       Pinned target name
 ```
 
+### `brine upgrade`
+
+```text
+Upload a host binary over the operator's admin SSH and let it upgrade the host as root: drain admission, migrate a copy of the control store, swap the binary and store together, verify them through the restricted dispatcher, and roll both back on failure. Apps keep running. Rerun the same command after an error, a lost connection or a reboot; it finishes or rolls back the recorded upgrade.
+
+Usage:
+  brine upgrade --target NAME --admin DEST --host-binary PATH [flags]
+
+Flags:
+      --admin string         Operator admin SSH destination; never the restricted deploy credential
+      --config-dir string    Private client target directory
+  -h, --help                 help for upgrade
+      --host-binary string   Linux host binary built from a clean checkout for the host's architecture
+      --reconcile            Run the installed host build's own reconcile instead of upgrading, to settle the operations a refused upgrade names
+      --target string        Pinned target name
+```
+
 ### `brine validate`
 
 ```text

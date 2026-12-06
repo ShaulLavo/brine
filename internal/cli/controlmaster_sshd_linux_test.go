@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -36,6 +37,10 @@ import (
 )
 
 const cliSSHDFixtureRequester = "cli-sshd-fixture"
+
+// sshdTestBuild stamps the fixture host and its clients with one source, so
+// the connected commands' source check passes.
+var sshdTestBuild = []debug.BuildSetting{{Key: "vcs.revision", Value: "5555555555555555555555555555555555555555"}}
 
 func TestMain(m *testing.M) {
 	if os.Getenv("BRINE_CLI_SSHD_HELPER") == "1" {
@@ -240,6 +245,7 @@ func runCLISSHDHelper(stateDir string) int {
 		Stdout:            os.Stdout,
 		Stderr:            os.Stderr,
 		Version:           "cli-sshd-test",
+		BuildSettings:     sshdTestBuild,
 		HostUID:           func() int { return 1234 },
 		HostPlanner:       planner,
 		HostJobs:          droppingJobOps{stateDir: stateDir, store: st, inner: jobSvc},
@@ -688,28 +694,35 @@ func TestRealSSHDDefaultSingleRPCStatelessAndMultiRPCDeploy(t *testing.T) {
 			Stdin:             strings.NewReader(""),
 			Stdout:            &out,
 			Stderr:            &errout,
-			Version:           "cli-test",
+			Version:           "cli-sshd-test",
+			BuildSettings:     sshdTestBuild,
 			TransportLookPath: func(string) (string, error) { return srv.sshWrapper, nil },
 		}
 		err := Execute(deps, args)
 		return out.String(), errout.String(), err
 	}
 
-	// 1. Single-RPC command (`brine status`) uses stateless transport.Client with no ControlMaster.
+	// 1. Single-RPC command (`brine status`) uses stateless transport.Client with no ControlMaster,
+	// after one stateless ping that checks the host runs the client's source.
 	out, errout, err := runDefaultCLI("status", "--target", "fixture", "--config-dir", srv.configDir, "--json")
 	if err != nil || !strings.Contains(out, `"hello"`) {
 		t.Fatalf("status failed: err=%v out=%s stderr=%s", err, out, errout)
 	}
 	invs := srv.sshInvocations(t)
-	if len(invs) != 1 || !strings.Contains(invs[0].argv, "ControlMaster=no") || !strings.Contains(invs[0].argv, "ControlPath=none") || strings.Contains(invs[0].argv, " -M ") {
-		t.Fatalf("single-RPC status did not use stateless ssh: %+v", invs)
+	if len(invs) != 2 {
+		t.Fatalf("single-RPC status did not make one source check and one call: %+v", invs)
+	}
+	for _, inv := range invs {
+		if !strings.Contains(inv.argv, "ControlMaster=no") || !strings.Contains(inv.argv, "ControlPath=none") || strings.Contains(inv.argv, " -M ") {
+			t.Fatalf("single-RPC status did not use stateless ssh: %+v", invs)
+		}
 	}
 	if entries, readErr := os.ReadDir(srv.sockParent); readErr != nil || len(entries) != 0 {
 		t.Fatalf("single-RPC status created control socket dirs: entries=%v err=%v", entries, readErr)
 	}
 	h0, ch0, sub0 := srv.counts(t)
-	if h0 != 1 || ch0 != 1 || sub0 != 1 {
-		t.Fatalf("after single-RPC status: handshakes=%d channels=%d subprocesses=%d (want 1, 1, 1)", h0, ch0, sub0)
+	if h0 != 2 || ch0 != 2 || sub0 != 2 {
+		t.Fatalf("after single-RPC status: handshakes=%d channels=%d subprocesses=%d (want 2, 2, 2)", h0, ch0, sub0)
 	}
 
 	// 2. ONE real multi-RPC `brine deploy` invocation through default Execute.
@@ -745,7 +758,8 @@ func TestRealSSHDDefaultDeployLostApplyAckRecovery(t *testing.T) {
 			Stdin:             strings.NewReader(""),
 			Stdout:            &out,
 			Stderr:            &errout,
-			Version:           "cli-test",
+			Version:           "cli-sshd-test",
+			BuildSettings:     sshdTestBuild,
 			TransportLookPath: func(string) (string, error) { return srv.sshWrapper, nil },
 		}
 		err := Execute(deps, args)
@@ -840,7 +854,8 @@ func TestRealSSHDMultiRPCTUISessionReuse(t *testing.T) {
 		Stdin:             slave,
 		Stdout:            slave,
 		Stderr:            &errout,
-		Version:           "tui-sshd-test",
+		Version:           "cli-sshd-test",
+		BuildSettings:     sshdTestBuild,
 		TransportLookPath: func(string) (string, error) { return srv.sshWrapper, nil },
 		RunTUI: func(runCtx context.Context, model tea.Model, stdin io.Reader, stdout io.Writer) (tea.Model, error) {
 			return RunTUI(runCtx, model, stdin, stdout)

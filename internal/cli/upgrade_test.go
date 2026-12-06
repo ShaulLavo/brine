@@ -1,0 +1,275 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ShaulLavo/brine/internal/dispatch"
+	"github.com/ShaulLavo/brine/internal/hostupgrade"
+	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/ShaulLavo/brine/internal/transport"
+)
+
+const (
+	clientRevision = "1111111111111111111111111111111111111111"
+	clientSource   = "fixture+" + clientRevision
+	upgradeBuild   = "2222222222222222222222222222222222222222222222222222222222222222"
+)
+
+var clientBuild = []debug.BuildSetting{{Key: "vcs.revision", Value: clientRevision}}
+
+func stringPointer(s string) *string { return &s }
+
+// pingHost answers ping with a fixed identity and records every operation.
+type pingHost struct {
+	ping dispatch.PingData
+	ops  []string
+}
+
+func (h *pingHost) Call(_ context.Context, _ transport.Target, r dispatch.Request) (result.Envelope, error) {
+	h.ops = append(h.ops, r.Op)
+	if r.Op == "ping" {
+		return result.Success("brine host ping", h.ping), nil
+	}
+	return result.Success("brine host "+r.Op, map[string]any{}), nil
+}
+
+func TestSourceCheckRefusesAnotherBuild(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings []debug.BuildSetting
+		ping     dispatch.PingData
+		client   *string
+	}{
+		{"other source", clientBuild, dispatch.PingData{ServerVersion: "fixture", Source: stringPointer("fixture+3333333333333333333333333333333333333333")}, stringPointer(clientSource)},
+		{"version-only host", clientBuild, dispatch.PingData{ServerVersion: "0.1.76"}, stringPointer(clientSource)},
+		{"unstamped client", nil, dispatch.PingData{ServerVersion: "fixture", Source: stringPointer(clientSource)}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host := &pingHost{ping: tt.ping}
+			client := checkHostSource(Dependencies{Version: "fixture", BuildSettings: tt.settings}, "", host)
+			_, err := client.Call(t.Context(), transport.Target{Name: "box"}, dispatch.Request{Op: "status"})
+			var domain *result.Error
+			if !errors.As(err, &domain) || domain.Code() != result.HostVersionMismatch {
+				t.Fatal("mismatch was not refused", err)
+			}
+			details, ok := domain.Details().(*result.VersionDiagnostics)
+			if !ok || details.HostVersion != tt.ping.ServerVersion || details.Command != "brine upgrade --admin DEST --host-binary PATH --target box" {
+				t.Fatalf("details %+v", domain.Details())
+			}
+			if (details.ClientSource == nil) != (tt.client == nil) || (details.HostSource == nil) != (tt.ping.Source == nil) {
+				t.Fatalf("sources %+v", details)
+			}
+			if strings.Join(host.ops, ",") != "ping" {
+				t.Fatal("request reached a mismatched host", host.ops)
+			}
+		})
+	}
+}
+
+func TestSourceCheckPingsOncePerClient(t *testing.T) {
+	host := &pingHost{ping: dispatch.PingData{ServerVersion: "fixture", Source: stringPointer(clientSource)}}
+	client := checkHostSource(Dependencies{Version: "fixture", BuildSettings: clientBuild}, "", host)
+	for _, op := range []string{"status", "plan", "ping"} {
+		if _, err := client.Call(t.Context(), transport.Target{Name: "box"}, dispatch.Request{Op: op}); err != nil {
+			t.Fatal(op, err)
+		}
+	}
+	if strings.Join(host.ops, ",") != "ping,status,plan,ping" {
+		t.Fatal("source check calls", host.ops)
+	}
+}
+
+type upgradeCallFunc func(context.Context, transport.Target, string, string, string) (hostupgrade.Outcome, error)
+
+func (f upgradeCallFunc) Upgrade(ctx context.Context, t transport.Target, dir, admin, binary string) (hostupgrade.Outcome, error) {
+	return f(ctx, t, dir, admin, binary)
+}
+
+func (upgradeCallFunc) ReconcileInstalled(context.Context, transport.Target, string, string) (json.RawMessage, error) {
+	return nil, errors.New("unexpected reconcile")
+}
+
+// recordingUpgrade records each call with its target, config dir and admin.
+type recordingUpgrade struct {
+	calls  []string
+	refuse bool
+}
+
+func (r *recordingUpgrade) Upgrade(_ context.Context, t transport.Target, dir, admin, binary string) (hostupgrade.Outcome, error) {
+	r.calls = append(r.calls, strings.Join([]string{"upgrade", t.Name, dir, admin, binary}, " "))
+	if r.refuse {
+		return hostupgrade.Outcome{}, result.UpgradeError(result.UpgradeRefused, nil, result.UpgradeDiagnostics{Step: hostupgrade.StepFence, Operations: []string{"01abc"}})
+	}
+	return hostupgrade.Outcome{Source: clientSource, Build: upgradeBuild, Changed: true}, nil
+}
+
+func (r *recordingUpgrade) ReconcileInstalled(_ context.Context, t transport.Target, dir, admin string) (json.RawMessage, error) {
+	r.calls = append(r.calls, strings.Join([]string{"reconcile", t.Name, dir, admin}, " "))
+	return json.RawMessage(`{"settled":1}`), nil
+}
+
+func upgradeDeps(out *bytes.Buffer, upgrade UpgradeClient, host OperationClient) Dependencies {
+	return Dependencies{
+		Context: context.Background(), Stdin: strings.NewReader(""), Stdout: out, Stderr: &bytes.Buffer{},
+		Version: "fixture", BuildSettings: clientBuild, UpgradeClient: upgrade, OperationClient: host,
+		LoadOperationTarget: func(string, string) (transport.Target, error) { return transport.Target{Name: "box"}, nil },
+	}
+}
+
+func TestUpgradeCommandConfirmsRestrictedLogin(t *testing.T) {
+	var got []string
+	upgrade := upgradeCallFunc(func(_ context.Context, target transport.Target, _ string, admin, binary string) (hostupgrade.Outcome, error) {
+		got = []string{target.Name, admin, binary}
+		return hostupgrade.Outcome{Source: clientSource, Build: upgradeBuild, Changed: true}, nil
+	})
+	host := &pingHost{ping: dispatch.PingData{ServerVersion: "fixture", Source: stringPointer(clientSource), Build: stringPointer(upgradeBuild)}}
+	var out bytes.Buffer
+	err := Execute(upgradeDeps(&out, upgrade, host), []string{"upgrade", "--target", "box", "--admin", "root@box", "--host-binary", "/tmp/brine", "--config-dir", t.TempDir(), "--json"})
+	if err != nil {
+		t.Fatal(err, out.String())
+	}
+	var envelope struct {
+		OK   bool
+		Data UpgradeResult
+	}
+	if json.Unmarshal(out.Bytes(), &envelope) != nil || !envelope.OK || envelope.Data != (UpgradeResult{Target: "box", Source: clientSource, Build: upgradeBuild, Changed: true}) {
+		t.Fatal(out.String())
+	}
+	if strings.Join(got, " ") != "box root@box /tmp/brine" || strings.Join(host.ops, ",") != "ping" {
+		t.Fatal("upgrade calls", got, host.ops)
+	}
+}
+
+func TestUpgradeCommandReportsLoginToAnotherBuild(t *testing.T) {
+	upgrade := upgradeCallFunc(func(context.Context, transport.Target, string, string, string) (hostupgrade.Outcome, error) {
+		return hostupgrade.Outcome{Source: clientSource, Build: upgradeBuild, Changed: true}, nil
+	})
+	host := &pingHost{ping: dispatch.PingData{ServerVersion: "0.1.76"}}
+	var out bytes.Buffer
+	err := Execute(upgradeDeps(&out, upgrade, host), []string{"upgrade", "--target", "box", "--admin", "root@box", "--host-binary", "/tmp/brine", "--config-dir", t.TempDir(), "--json"})
+	var domain *result.Error
+	if !errors.As(err, &domain) || domain.Code() != result.UpgradeUnverified {
+		t.Fatal("login to another build", err)
+	}
+}
+
+// A refused upgrade names commands the operator can run as printed against
+// the host's installed build: they keep --config-dir and the admin
+// destination, and the reconcile reaches the installed build over admin SSH
+// instead of a source-checked request.
+func TestUpgradeRefusalNamesRunnableRecoveryCommands(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "my targets")
+	refusing := &recordingUpgrade{refuse: true}
+	var out bytes.Buffer
+	err := Execute(upgradeDeps(&out, refusing, &pingHost{}), []string{"upgrade", "--target", "box", "--admin", "root@box", "--host-binary", "/tmp/brine", "--config-dir", dir, "--json"})
+	var envelope struct {
+		Error struct {
+			Details struct{ Commands []string }
+		}
+	}
+	if err == nil || json.Unmarshal(out.Bytes(), &envelope) != nil || len(envelope.Error.Details.Commands) != 2 {
+		t.Fatal("refusal", err, out.String())
+	}
+	commands := envelope.Error.Details.Commands
+	quotedDir := "'" + dir + "'"
+	want := []string{
+		"brine upgrade --admin root@box --reconcile --target box --config-dir " + quotedDir,
+		"brine upgrade --admin root@box --host-binary /tmp/brine --target box --config-dir " + quotedDir,
+	}
+	if !slices.Equal(commands, want) {
+		t.Fatal("recovery commands", commands)
+	}
+	following := &recordingUpgrade{}
+	// A host that still runs another build: only the upgrade's own login
+	// ping may reach it.
+	host := &pingHost{ping: dispatch.PingData{ServerVersion: "fixture", Source: stringPointer(clientSource), Build: stringPointer(upgradeBuild)}}
+	for _, command := range commands {
+		args := shellWords(t, command)
+		if err := Execute(upgradeDeps(&bytes.Buffer{}, following, host), append(args[1:], "--json")); err != nil {
+			t.Fatal(command, err)
+		}
+	}
+	if strings.Join(following.calls, "\n") != "reconcile box "+dir+" root@box\nupgrade box "+dir+" root@box /tmp/brine" {
+		t.Fatal("recovery commands ran", following.calls)
+	}
+}
+
+// Without --json the error line points at error.details, so the terminal
+// shows the same step, operations and recovery commands under it.
+func TestUpgradeRefusalPrintsRecoveryCommandsWithoutJSON(t *testing.T) {
+	deps := upgradeDeps(&bytes.Buffer{}, &recordingUpgrade{refuse: true}, &pingHost{})
+	var stderr bytes.Buffer
+	deps.Stderr = &stderr
+	err := Execute(deps, []string{"upgrade", "--target", "box", "--admin", "root@box", "--host-binary", "/tmp/brine"})
+	if err == nil {
+		t.Fatal("refusal succeeded")
+	}
+	for _, want := range []string{
+		"  step: fence\n",
+		"  unsettled operations: 01abc\n",
+		"  run: brine upgrade --admin root@box --reconcile --target box\n",
+		"  run: brine upgrade --admin root@box --host-binary /tmp/brine --target box\n",
+	} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("missing %q in:\n%s", want, stderr.String())
+		}
+	}
+}
+
+// shellWords splits a command printed by shellCommand.
+func shellWords(t *testing.T, command string) []string {
+	t.Helper()
+	// #nosec G204 -- Splits a fixed test command through the shell's own parser.
+	out, err := exec.CommandContext(t.Context(), "sh", "-c", `for word in `+command+`; do printf '%s\0' "$word"; done`).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+}
+
+func TestSourceMismatchCommandKeepsConfigDir(t *testing.T) {
+	host := &pingHost{ping: dispatch.PingData{ServerVersion: "0.1.76"}}
+	client := checkHostSource(Dependencies{Version: "fixture", BuildSettings: clientBuild}, "/srv/brine targets", host)
+	_, err := client.Call(t.Context(), transport.Target{Name: "box"}, dispatch.Request{Op: "status"})
+	var domain *result.Error
+	if !errors.As(err, &domain) {
+		t.Fatal(err)
+	}
+	details, ok := domain.Details().(*result.VersionDiagnostics)
+	if !ok || details.Command != "brine upgrade --admin DEST --host-binary PATH --target box --config-dir '/srv/brine targets'" {
+		t.Fatalf("details %+v", domain.Details())
+	}
+}
+
+func TestUpgradeReconcileRefusesAHostBinary(t *testing.T) {
+	var out bytes.Buffer
+	err := Execute(upgradeDeps(&out, &recordingUpgrade{}, &pingHost{}), []string{"upgrade", "--target", "box", "--admin", "root@box", "--reconcile", "--host-binary", "/tmp/brine", "--json"})
+	var domain *result.Error
+	if !errors.As(err, &domain) || domain.Code() != result.InvalidUsage {
+		t.Fatal("reconcile with a host binary", err)
+	}
+}
+
+func TestUpgradeRequiresAdminAndHostBinary(t *testing.T) {
+	for _, args := range [][]string{
+		{"upgrade", "--target", "box", "--host-binary", "/tmp/brine"},
+		{"upgrade", "--target", "box", "--admin", "root@box"},
+	} {
+		var out bytes.Buffer
+		err := Execute(upgradeDeps(&out, nil, &pingHost{}), append(args, "--json"))
+		var domain *result.Error
+		if !errors.As(err, &domain) || domain.Code() != result.InvalidUsage {
+			t.Fatal(args, err)
+		}
+	}
+}

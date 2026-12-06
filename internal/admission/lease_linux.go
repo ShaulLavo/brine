@@ -17,6 +17,10 @@ type Lease struct {
 	err  error
 }
 
+// File is the lease's open description, for handing to a child process that
+// must hold the same lease.
+func (l *Lease) File() *os.File { return l.file }
+
 func (l *Lease) Close() error {
 	l.once.Do(func() { l.err = l.file.Close() })
 	return l.err
@@ -84,12 +88,15 @@ func (d *Directory) AcquireExclusive(ctx context.Context) (_ *Lease, err error) 
 	return lease, nil
 }
 
-// HoldsExclusive reports whether fd is an open description of this
-// directory's lock file that already holds the exclusive admission lease. A
-// child handed its parent's locked descriptor shares that description, so the
-// lease covers both until the last copy closes. It fails with ErrNotHeld for a
-// different file, for a description that does not hold the lease while
-// another one does, and when nothing holds the lease at all.
+// HoldsExclusive checks that fd is an open description of this directory's
+// lock file and that, when it returns nil, that description holds the
+// exclusive admission lease. A child handed its parent's locked descriptor
+// shares that description, so the lease covers both until the last copy
+// closes. It fails with ErrNotHeld for a different file, when nothing holds
+// the lease, and for a description that does not hold it while another one
+// does. It cannot prove the description held the lease before the call: if
+// another holder exits between its two checks, the final request takes the
+// lease for fd. Callers rely only on holding it from the return on.
 func (d *Directory) HoldsExclusive(ctx context.Context, fd int) error {
 	if err := ctx.Err(); err != nil {
 		return err
