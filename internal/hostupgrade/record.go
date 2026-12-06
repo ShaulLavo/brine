@@ -38,6 +38,9 @@ const (
 	// StepInterrupted marks a rollback that a rerun started after finding
 	// an unfinished publish.
 	StepInterrupted = "interrupted"
+	// StepRelease is the client's download and check of its own release
+	// host binary. The host never reports it.
+	StepRelease = "release"
 )
 
 const maxRecordBytes = 4 << 10

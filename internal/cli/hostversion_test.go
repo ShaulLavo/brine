@@ -65,7 +65,7 @@ func TestHostOfAnotherBuildRefusesAMutationAfterAMatchingPing(t *testing.T) {
 		t.Fatal("swapped host ran the mutation", err)
 	}
 	details, ok := domain.Details().(*result.VersionDiagnostics)
-	if !ok || details.HostSource == nil || *details.HostSource != other || details.Command != "brine upgrade --admin DEST --host-binary PATH --target box" {
+	if !ok || details.HostSource == nil || *details.HostSource != other || details.Command != "brine upgrade --admin DEST --target box" {
 		t.Fatalf("details %+v", domain.Details())
 	}
 	if strings.Join(host.ops, ",") != "ping,inventory,reconcile,ping" || strings.Join(host.factory, ",") != "ping,inventory,ping" {
@@ -113,7 +113,7 @@ func TestRolledBackLegacyHostReportsVersionMismatchWithoutReplaying(t *testing.T
 		t.Fatal("rollback did not report version mismatch:", err)
 	}
 	details, ok := domain.Details().(*result.VersionDiagnostics)
-	if !ok || details.HostSource != nil || details.HostVersion != "0.1.77" || details.Command != "brine upgrade --admin DEST --host-binary PATH --target box" {
+	if !ok || details.HostSource != nil || details.HostVersion != "0.1.77" || details.Command != "brine upgrade --admin DEST --target box" {
 		t.Fatalf("details %+v", domain.Details())
 	}
 	if strings.Join(host.ops, ",") != "ping,inventory,reconcile,ping" {

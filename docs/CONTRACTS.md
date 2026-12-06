@@ -1333,22 +1333,36 @@ once.
 
 ### In-place host upgrade
 
-`brine upgrade --target NAME --admin DEST --host-binary PATH` upgrades an
-enrolled host's binary and control store together. It uses the operator's admin
-SSH with the target's pinned host key, as `brine permissions` does; the
-restricted deploy key cannot start an upgrade. The client refuses a host binary
-without Go build information, without a VCS revision or built from a modified
-tree, and one whose ELF machine differs from the host's `uname -m`. It streams
-the binary to a fixed root script that writes it to a fresh `mktemp` file
-`/var/lib/brine/stage/brine.XXXXXXXXXX` (root-owned, mode 0755), checks it
-against the expected SHA-256 and runs it as root with `host upgrade --json
---sha256 HASH`. Each attempt has its own file: a retry after a dropped
-connection never rewrites a running attempt's binary, and each attempt removes
-only its own file on exit. An attempt that cannot take the enrollment lock
-exits at once, so the attempt that holds it removes every other upload first:
-files killed attempts left, and any still arriving, whose attempt then fails
-its checksum or hash check before it changes anything. The new binary drives the upgrade, so the installed one
-needs no upgrade support. The host exits nonzero with its failure envelope;
+`brine upgrade --target NAME --admin DEST` upgrades an enrolled host's binary
+and control store together. It uses the operator's admin SSH with the target's
+pinned host key, as `brine permissions` does; the restricted deploy key cannot
+start an upgrade. By default the host binary is the client's own release for the
+host's `uname -m`. The client downloads it, its `receipt.json` and `SHA256SUMS`
+with the GitHub CLI (`gh` 2.102.0 or later, logged in, found only at
+`/usr/bin/gh`, `/usr/local/bin/gh` or `/opt/homebrew/bin/gh`). Every `gh` call
+names `github.com`, so a `gh` configured for another GitHub host never answers.
+It requires that `refs/tags/vVERSION` points at the client's own revision, and
+verifies all three files' build provenance with `gh attestation verify` for the
+exact certificate identity
+`https://github.com/ShaulLavo/brine/.github/workflows/ci.yml@refs/heads/main`
+on a GitHub-hosted runner at that commit. It then checks the checksums, the
+receipt and the binary's own source stamp. A client that is not a clean release
+build refuses the default. Any failure here, including a missing or older `gh`,
+reports step `release` with the command that uploads a local build instead.
+`--host-binary PATH` uploads a local build instead. Either way the client
+refuses a host binary without Go build information, without a VCS revision or
+built from a modified tree, and one whose ELF machine differs from the host's
+`uname -m`. It streams the binary to a fixed root script that writes it to a
+fresh `mktemp` file `/var/lib/brine/stage/brine.XXXXXXXXXX` (root-owned, mode
+0755), checks it against the expected SHA-256 and runs it as root with `host
+upgrade --json --sha256 HASH` (adding `--from-release` for the default release
+download). Each attempt has its own file: a retry after a
+dropped connection never rewrites a running attempt's binary, and each attempt
+removes only its own file on exit. An attempt that cannot take the enrollment
+lock exits at once, so the attempt that holds it removes every other upload
+first: files killed attempts left, and any still arriving, whose attempt then
+fails its checksum or hash check before it changes anything. The new binary
+drives the upgrade, so the installed one needs no upgrade support. The host exits nonzero with its failure envelope;
 the client reports that envelope's code and details whatever the exit status,
 and calls the outcome unknown only when no valid envelope arrives.
 
@@ -1413,11 +1427,25 @@ version-only answer from a binary that predates `source` and `build`. It records
 reopens admission and deletes the record; it never restores again, so writes
 made after the first reopen survive.
 
-Refusals before anything live changed fail with `upgrade_refused`. Its
-`error.details` names the `step` (`fence`, `stage` or `backup`), the unfinished
-`operations` and, from the client, the `commands` that settle them and retry,
-keeping the operator's target selection. Without `--json`, the error line is
-followed by the step, the operations and each command on its own line. The host still runs its installed
+Refusals before anything live changed fail with `upgrade_refused`. The host
+refuses at step `stage`, before the fence, a staged release whose version is
+older than the version the installed binary reports in `ping` (with `-dev`
+sorting before its matching `MAJOR.MINOR.PATCH` release), reporting
+`error.details.reason` as `downgrade`. For the default release download
+(`--from-release`), the host also refuses if `ping` fails or returns an
+unparseable version (`reason`: `installed_version_unknown`), or if the versions
+match while the installed `source` is absent or differs from the staged `source`
+(`reason`: `same_version_source_mismatch`). Explicit `--host-binary` upgrades
+still allow repairing an installed binary that does not answer `ping` and
+replacing a different build of the same version, so the client adds
+`brine upgrade --admin DEST --host-binary PATH ...` to `error.details.commands`
+for `installed_version_unknown` and `same_version_source_mismatch` (never for
+`downgrade`). Its `error.details` names the `step` (`fence`, `stage` or
+`backup`), any fixed `reason`, the unfinished `operations` and, from the
+client, the `commands` that settle them or pass `--host-binary`, keeping the
+operator's target selection. Without `--json`, the error line is followed by
+the step, any reason, any unfinished operations and each command on its own
+line. The host still runs its installed
 build, which a client of another build cannot reach through dispatch, so the
 first command is `brine upgrade --admin DEST --reconcile --target NAME`: it
 runs the installed binary's own `brine host reconcile --json` as the runner

@@ -21,18 +21,32 @@ import (
 const upgradeTestBuild = "2222222222222222222222222222222222222222222222222222222222222222"
 
 func TestUpgradeRemoteCommandParses(t *testing.T) {
-	command := upgradeRemoteCommand(upgradeTestBuild)
-	// #nosec G204 -- Syntax check of the fixed remote command.
-	if out, err := exec.CommandContext(t.Context(), "sh", "-n", "-c", command).CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
-	}
-	for _, want := range []string{"sudo -n sh -c", "sha256sum -c", "host upgrade --json --sha256", "brine-upgrade " + upgradeTestBuild} {
-		if !strings.Contains(command, want) {
-			t.Fatal("remote command lacks", want)
+	for _, fromRelease := range []bool{false, true} {
+		command := upgradeRemoteCommand(upgradeTestBuild, fromRelease)
+		// #nosec G204 -- Syntax check of the fixed remote command.
+		if out, err := exec.CommandContext(t.Context(), "sh", "-n", "-c", command).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
 		}
+		checkRemoteCommandFragments(t, command, fromRelease)
 	}
 	if strings.Count(upgradeScript, "'") != 0 {
 		t.Fatal("the script is single-quoted, so it cannot contain single quotes")
+	}
+}
+
+func checkRemoteCommandFragments(t *testing.T, command string, fromRelease bool) {
+	t.Helper()
+	wantArgs := "brine-upgrade " + upgradeTestBuild
+	if fromRelease {
+		wantArgs += " --from-release"
+	}
+	for _, want := range []string{"sudo -n sh -c", "sha256sum -c", "host upgrade --json --sha256", wantArgs} {
+		if !strings.Contains(command, want) {
+			t.Fatalf("remote command (fromRelease=%v) lacks %q: %s", fromRelease, want, command)
+		}
+	}
+	if !fromRelease && strings.Contains(command, "--from-release") {
+		t.Fatalf("explicit host-binary command must not pass --from-release: %s", command)
 	}
 }
 
@@ -80,6 +94,40 @@ func TestDecodeUpgradeResponse(t *testing.T) {
 		if _, hostErr, err := decodeUpgradeResponse([]byte(raw)); hostErr != nil || !errors.As(err, &domain) || domain.Code() != result.TransportInvalidResponse {
 			t.Fatal("accepted", raw, hostErr, err)
 		}
+	}
+	checkDecodeUpgradeReasons(t)
+}
+
+func checkDecodeUpgradeReasons(t *testing.T) {
+	t.Helper()
+	validReasons := []string{
+		"",
+		hostupgrade.ReasonDowngrade,
+		hostupgrade.ReasonInstalledVersionUnknown,
+		hostupgrade.ReasonSameVersionSourceMismatch,
+	}
+	for _, reason := range validReasons {
+		raw, err := json.Marshal(result.Failure("brine host upgrade", result.UpgradeError(result.UpgradeRefused, nil, result.UpgradeDiagnostics{Step: hostupgrade.StepStage, Reason: reason})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, hostErr, decodeErr := decodeUpgradeResponse(raw)
+		var domain *result.Error
+		if decodeErr != nil || !errors.As(hostErr, &domain) || domain.Code() != result.UpgradeRefused {
+			t.Fatalf("valid reason %q rejected: hostErr=%v decodeErr=%v", reason, hostErr, decodeErr)
+		}
+		details, ok := domain.Details().(*result.UpgradeDiagnostics)
+		if !ok || details.Step != hostupgrade.StepStage || details.Reason != reason {
+			t.Fatalf("valid reason %q lost details: %+v", reason, domain.Details())
+		}
+	}
+	unknown, err := json.Marshal(result.Failure("brine host upgrade", result.UpgradeError(result.UpgradeRefused, nil, result.UpgradeDiagnostics{Step: hostupgrade.StepStage, Reason: "unlisted_reason"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var domain *result.Error
+	if _, hostErr, decodeErr := decodeUpgradeResponse(unknown); hostErr != nil || !errors.As(decodeErr, &domain) || domain.Code() != result.TransportInvalidResponse {
+		t.Fatalf("unknown wire reason accepted: hostErr=%v decodeErr=%v", hostErr, decodeErr)
 	}
 }
 
@@ -150,7 +198,7 @@ func TestUpgradeClientKeepsHostFailuresDespiteNonzeroExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			ssh := &scriptedSSH{replies: []scriptedReply{{stdout: []byte(uname + "\n")}, {stdout: failure, err: errors.New("exit status 6")}}}
-			_, err = (UpgradeClient{Runner: ssh}).upgrade(t.Context(), target, dir, "operator@fixture", binary)
+			_, err = (UpgradeClient{Runner: ssh}).upgrade(t.Context(), target, dir, "operator@fixture", &binary)
 			var domain *result.Error
 			if !errors.As(err, &domain) || domain.Code() != code {
 				t.Fatal("host failure lost", err)
@@ -161,6 +209,10 @@ func TestUpgradeClientKeepsHostFailuresDespiteNonzeroExit(t *testing.T) {
 			if len(ssh.commands) != 2 || !bytes.Equal(ssh.commands[1].Stdin, binary.Bytes) {
 				t.Fatal("upgrade did not upload the binary", len(ssh.commands))
 			}
+			remote := ssh.commands[1].Args[len(ssh.commands[1].Args)-1]
+			if strings.Contains(remote, "--from-release") {
+				t.Fatalf("explicit --host-binary passed --from-release: %s", remote)
+			}
 		})
 	}
 }
@@ -169,7 +221,7 @@ func TestUpgradeClientReportsUnknownOutcomeWithoutAnEnvelope(t *testing.T) {
 	target, dir := permissionsClientFixture(t)
 	binary, uname := testHostBinary(t)
 	ssh := &scriptedSSH{replies: []scriptedReply{{stdout: []byte(uname + "\n")}, {err: errors.New("connection reset")}}}
-	_, err := (UpgradeClient{Runner: ssh}).upgrade(t.Context(), target, dir, "operator@fixture", binary)
+	_, err := (UpgradeClient{Runner: ssh}).upgrade(t.Context(), target, dir, "operator@fixture", &binary)
 	var domain *result.Error
 	if !errors.As(err, &domain) || domain.Code() != result.TransportFailure {
 		t.Fatal("dropped connection", err)
@@ -178,15 +230,19 @@ func TestUpgradeClientReportsUnknownOutcomeWithoutAnEnvelope(t *testing.T) {
 
 // localUpgradeScript runs the upload script against root instead of
 // /var/lib/brine, without the root ownership the real host sets.
-func localUpgradeScript(t *testing.T, root string, stdin []byte, build string) ([]byte, error) {
+func localUpgradeScript(t *testing.T, root string, stdin []byte, build string, fromRelease bool) ([]byte, error) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("the upload script runs on a Linux host's coreutils")
 	}
 	script := strings.ReplaceAll(upgradeScript, "/var/lib/brine", root)
 	script = strings.ReplaceAll(script, " -o root -g root", "")
+	args := []string{"-c", script, "brine-upgrade", build}
+	if fromRelease {
+		args = append(args, "--from-release")
+	}
 	// #nosec G204 -- Runs the fixed upload script with test paths.
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", script, "brine-upgrade", build)
+	cmd := exec.CommandContext(t.Context(), "sh", args...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	return cmd.Output()
 }
@@ -197,21 +253,25 @@ func TestUpgradeScriptStagesEachAttemptInItsOwnFile(t *testing.T) {
 	build := buildsource.BytesSHA256(updater)
 	paths := hostupgrade.Paths{Dir: root}
 	var staged []string
-	for range 2 {
-		out, err := localUpgradeScript(t, root, updater, build)
+	for _, fromRelease := range []bool{false, true} {
+		out, err := localUpgradeScript(t, root, updater, build, fromRelease)
 		if err != nil {
 			t.Fatal(err, string(out))
 		}
 		file, args, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
-		if !paths.IsStaged(file) || args != "host upgrade --json --sha256 "+build {
-			t.Fatal("script ran", string(out))
+		wantArgs := "host upgrade --json --sha256 " + build
+		if fromRelease {
+			wantArgs += " --from-release"
+		}
+		if !paths.IsStaged(file) || args != wantArgs {
+			t.Fatalf("script ran %q, want staged file with %q", string(out), wantArgs)
 		}
 		staged = append(staged, file)
 	}
 	if staged[0] == staged[1] {
 		t.Fatal("two attempts shared one staging file", staged[0])
 	}
-	if _, err := localUpgradeScript(t, root, []byte("tampered"), build); err == nil {
+	if _, err := localUpgradeScript(t, root, []byte("tampered"), build, false); err == nil {
 		t.Fatal("script ran a binary with another hash")
 	}
 	entries, err := os.ReadDir(paths.StageDir())

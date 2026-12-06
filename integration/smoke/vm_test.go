@@ -116,7 +116,7 @@ func (v *vm) serveSeed(t *testing.T, g guestConfig) int {
 	for _, ca := range g.trusted {
 		fmt.Fprintf(&user, "    - |\n%s", indent(string(ca.certPEM), 6))
 	}
-	fmt.Fprintf(&user, "bootcmd:\n  - [sh, -c, 'grep -q %[1]s /etc/hosts || echo \"10.0.2.2 %[1]s\" >> /etc/hosts']\n", registryName)
+	fmt.Fprintf(&user, "bootcmd:\n  - [sh, -c, 'grep -q %[1]s /etc/hosts || echo \"10.0.2.2 %[1]s\" >> /etc/hosts']\n  - [sh, -c, 'grep -q %[2]s /etc/hosts || echo \"10.0.2.2 %[2]s\" >> /etc/hosts']\n", registryName, backupName)
 	files := map[string]string{
 		"/user-data":   user.String(),
 		"/meta-data":   fmt.Sprintf("instance-id: brine-smoke-%s\nlocal-hostname: %s\n", v.name, v.name),

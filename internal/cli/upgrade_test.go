@@ -63,7 +63,7 @@ func TestSourceCheckRefusesAnotherBuild(t *testing.T) {
 				t.Fatal("mismatch was not refused", err)
 			}
 			details, ok := domain.Details().(*result.VersionDiagnostics)
-			if !ok || details.HostVersion != tt.ping.ServerVersion || details.Command != "brine upgrade --admin DEST --host-binary PATH --target box" {
+			if !ok || details.HostVersion != tt.ping.ServerVersion || details.Command != "brine upgrade --admin DEST --target box" {
 				t.Fatalf("details %+v", domain.Details())
 			}
 			if (details.ClientSource == nil) != (tt.client == nil) || (details.HostSource == nil) != (tt.ping.Source == nil) {
@@ -226,6 +226,106 @@ func TestUpgradeRefusalPrintsRecoveryCommandsWithoutJSON(t *testing.T) {
 	}
 }
 
+// A release that cannot be downloaded or verified, for example without gh,
+// names the release step and offers --host-binary in both output modes.
+func TestUpgradeReleaseFailureOffersAHostBinary(t *testing.T) {
+	missing := upgradeCallFunc(func(context.Context, transport.Target, string, string, string) (hostupgrade.Outcome, error) {
+		return hostupgrade.Outcome{}, result.UpgradeError(result.DependencyMissing, errors.New("no gh"), result.UpgradeDiagnostics{Step: hostupgrade.StepRelease})
+	})
+	var out bytes.Buffer
+	_ = Execute(upgradeDeps(&out, missing, &pingHost{}), []string{"upgrade", "--target", "box", "--admin", "root@box", "--json"})
+	var envelope struct {
+		Error struct {
+			Code    string
+			Details struct {
+				Step     string
+				Commands []string
+			}
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &envelope); err != nil {
+		t.Fatal(err, out.String())
+	}
+	want := "brine upgrade --admin root@box --host-binary PATH --target box"
+	if envelope.Error.Code != string(result.DependencyMissing) || envelope.Error.Details.Step != hostupgrade.StepRelease || !slices.Equal(envelope.Error.Details.Commands, []string{want}) {
+		t.Fatalf("%+v", envelope.Error)
+	}
+	deps := upgradeDeps(&bytes.Buffer{}, missing, &pingHost{})
+	var stderr bytes.Buffer
+	deps.Stderr = &stderr
+	_ = Execute(deps, []string{"upgrade", "--target", "box", "--admin", "root@box"})
+	if !strings.Contains(stderr.String(), "  run: "+want+"\n") {
+		t.Fatal("terminal output", stderr.String())
+	}
+}
+
+func TestUpgradeRefusalReasonHostBinaryRemedy(t *testing.T) {
+	cases := []struct {
+		reason         string
+		wantHostBinary bool
+	}{
+		{hostupgrade.ReasonSameVersionSourceMismatch, true},
+		{hostupgrade.ReasonInstalledVersionUnknown, true},
+		{hostupgrade.ReasonDowngrade, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.reason, func(t *testing.T) {
+			checkUpgradeRefusalReasonOutput(t, tc.reason, tc.wantHostBinary)
+		})
+	}
+}
+
+func checkUpgradeRefusalReasonOutput(t *testing.T, reason string, wantHostBinary bool) {
+	t.Helper()
+	refusing := upgradeCallFunc(func(context.Context, transport.Target, string, string, string) (hostupgrade.Outcome, error) {
+		return hostupgrade.Outcome{}, result.UpgradeError(result.UpgradeRefused, nil, result.UpgradeDiagnostics{Step: hostupgrade.StepStage, Reason: reason})
+	})
+	wantCmd := "brine upgrade --admin root@box --host-binary PATH --target box"
+	var wantCommands []string
+	if wantHostBinary {
+		wantCommands = []string{wantCmd}
+	}
+
+	var out bytes.Buffer
+	err := Execute(upgradeDeps(&out, refusing, &pingHost{}), []string{"upgrade", "--target", "box", "--admin", "root@box", "--json"})
+	if err == nil {
+		t.Fatal("refusal succeeded in --json mode")
+	}
+	var envelope struct {
+		Error struct {
+			Code    string
+			Details struct {
+				Step     string
+				Reason   string
+				Commands []string
+			}
+		}
+	}
+	if unmarshalErr := json.Unmarshal(out.Bytes(), &envelope); unmarshalErr != nil {
+		t.Fatal(unmarshalErr, out.String())
+	}
+	if envelope.Error.Code != string(result.UpgradeRefused) || envelope.Error.Details.Step != hostupgrade.StepStage || envelope.Error.Details.Reason != reason || !slices.Equal(envelope.Error.Details.Commands, wantCommands) {
+		t.Fatalf("json output = %+v, want reason=%q commands=%v", envelope.Error, reason, wantCommands)
+	}
+
+	deps := upgradeDeps(&bytes.Buffer{}, refusing, &pingHost{})
+	var stderr bytes.Buffer
+	deps.Stderr = &stderr
+	if err := Execute(deps, []string{"upgrade", "--target", "box", "--admin", "root@box"}); err == nil {
+		t.Fatal("refusal succeeded in human mode")
+	}
+	gotStderr := stderr.String()
+	for _, want := range []string{"  step: stage\n", "  reason: " + reason + "\n"} {
+		if !strings.Contains(gotStderr, want) {
+			t.Fatalf("missing %q in:\n%s", want, gotStderr)
+		}
+	}
+	hasCmd := strings.Contains(gotStderr, "  run: "+wantCmd+"\n")
+	if hasCmd != wantHostBinary {
+		t.Fatalf("human output has --host-binary=%v, want %v:\n%s", hasCmd, wantHostBinary, gotStderr)
+	}
+}
+
 // shellWords splits a command printed by shellCommand.
 func shellWords(t *testing.T, command string) []string {
 	t.Helper()
@@ -246,7 +346,7 @@ func TestSourceMismatchCommandKeepsConfigDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	details, ok := domain.Details().(*result.VersionDiagnostics)
-	if !ok || details.Command != "brine upgrade --admin DEST --host-binary PATH --target box --config-dir '/srv/brine targets'" {
+	if !ok || details.Command != "brine upgrade --admin DEST --target box --config-dir '/srv/brine targets'" {
 		t.Fatalf("details %+v", domain.Details())
 	}
 }
@@ -260,16 +360,49 @@ func TestUpgradeReconcileRefusesAHostBinary(t *testing.T) {
 	}
 }
 
-func TestUpgradeRequiresAdminAndHostBinary(t *testing.T) {
-	for _, args := range [][]string{
-		{"upgrade", "--target", "box", "--host-binary", "/tmp/brine"},
-		{"upgrade", "--target", "box", "--admin", "root@box"},
-	} {
-		var out bytes.Buffer
-		err := Execute(upgradeDeps(&out, nil, &pingHost{}), append(args, "--json"))
-		var domain *result.Error
-		if !errors.As(err, &domain) || domain.Code() != result.InvalidUsage {
-			t.Fatal(args, err)
+func TestUpgradeRequiresAdmin(t *testing.T) {
+	var out bytes.Buffer
+	err := Execute(upgradeDeps(&out, nil, &pingHost{}), []string{"upgrade", "--target", "box", "--host-binary", "/tmp/brine", "--json"})
+	var domain *result.Error
+	if !errors.As(err, &domain) || domain.Code() != result.InvalidUsage {
+		t.Fatal(err)
+	}
+}
+
+func TestUpgradeDefaultsToTheClientRelease(t *testing.T) {
+	var binary *string
+	upgrade := upgradeCallFunc(func(_ context.Context, _ transport.Target, _ string, _ string, hostBinary string) (hostupgrade.Outcome, error) {
+		binary = &hostBinary
+		return hostupgrade.Outcome{Source: clientSource, Build: upgradeBuild}, nil
+	})
+	host := &pingHost{ping: dispatch.PingData{ServerVersion: "fixture", Source: stringPointer(clientSource), Build: stringPointer(upgradeBuild)}}
+	var out bytes.Buffer
+	if err := Execute(upgradeDeps(&out, upgrade, host), []string{"upgrade", "--target", "box", "--admin", "root@box", "--config-dir", t.TempDir(), "--json"}); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if binary == nil || *binary != "" {
+		t.Fatal("upgrade without --host-binary did not select the release", binary)
+	}
+}
+
+func TestHostUpgradeCommandWiresFromReleaseFlag(t *testing.T) {
+	for _, wantFromRelease := range []bool{false, true} {
+		var gotBuild, gotSource string
+		var gotFromRelease bool
+		deps := upgradeDeps(&bytes.Buffer{}, nil, &pingHost{})
+		deps.HostUpgrade = func(_ context.Context, build, source string, fromRelease bool) (hostupgrade.Outcome, error) {
+			gotBuild, gotSource, gotFromRelease = build, source, fromRelease
+			return hostupgrade.Outcome{Source: source, Build: build, Changed: true}, nil
+		}
+		args := []string{"host", "upgrade", "--sha256", upgradeBuild, "--json"}
+		if wantFromRelease {
+			args = append(args, "--from-release")
+		}
+		if err := Execute(deps, args); err != nil {
+			t.Fatalf("fromRelease=%v: %v", wantFromRelease, err)
+		}
+		if gotBuild != upgradeBuild || gotSource != clientSource || gotFromRelease != wantFromRelease {
+			t.Fatalf("got (%q, %q, %v), want (%q, %q, %v)", gotBuild, gotSource, gotFromRelease, upgradeBuild, clientSource, wantFromRelease)
 		}
 	}
 }

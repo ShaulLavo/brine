@@ -172,7 +172,7 @@ func composePreviewRuntime(ctx context.Context, deps previewDeps) (_ *Runtime, e
 	}
 	replicaServices := deps.services
 	if replicaServices == nil {
-		replicaServices = replication.NewServices(session)
+		replicaServices = previewReplicaServices{services: replication.NewServices(session)}
 	}
 	images := deps.images
 	if images == nil {
@@ -254,6 +254,23 @@ func buildPreviewInventory(ctx context.Context, deps previewDeps, state *store.S
 		StateInventory: state.InventoryState,
 		OperationState: state.OperationInventoryState,
 	}, nil
+}
+
+type previewReplicaServices struct {
+	services *replication.Services
+}
+
+func (previewReplicaServices) Start(context.Context, string) error {
+	return replication.ErrPermit
+}
+func (previewReplicaServices) Stop(context.Context, string) error {
+	return replication.ErrPermit
+}
+func (previewReplicaServices) ReplicaReady(context.Context, string) (bool, error) {
+	return false, replication.ErrPermit
+}
+func (s previewReplicaServices) ReplicaStopped(ctx context.Context, name string) (bool, error) {
+	return s.services.ReplicaStopped(ctx, name)
 }
 
 type previewUnits struct{ home string }

@@ -228,10 +228,12 @@ func (d EnrollmentDiagnostics) String() string {
 }
 
 // UpgradeDiagnostics names where a host upgrade stopped. Step is a fixed
-// upgrade step name and Operations are host operation IDs; Commands are
-// built by the client from its own target name.
+// upgrade step name, Reason is an optional fixed refusal reason, and
+// Operations are host operation IDs; Commands are built by the client from
+// its own target name.
 type UpgradeDiagnostics struct {
 	Step       string   `json:"step"`
+	Reason     string   `json:"reason,omitempty"`
 	Operations []string `json:"operations,omitempty"`
 	Commands   []string `json:"commands,omitempty"`
 }
@@ -293,6 +295,9 @@ func (e *Error) DetailLines() []string {
 
 func upgradeLines(d UpgradeDiagnostics) []string {
 	lines := []string{"step: " + d.Step}
+	if d.Reason != "" {
+		lines = append(lines, "reason: "+d.Reason)
+	}
 	if len(d.Operations) != 0 {
 		lines = append(lines, "unsettled operations: "+strings.Join(d.Operations, ", "))
 	}

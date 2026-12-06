@@ -135,3 +135,31 @@ func TestVersionDetailLinesEscapeControlCharacters(t *testing.T) {
 		t.Fatalf("JSON details altered: %+v", decoded.Details)
 	}
 }
+
+func TestUpgradeDetailLinesIncludeReasonWhenSet(t *testing.T) {
+	err := UpgradeError(UpgradeRefused, nil, UpgradeDiagnostics{
+		Step:     "stage",
+		Reason:   "same_version_source_mismatch",
+		Commands: []string{"brine upgrade --admin root@box --host-binary PATH --target box"},
+	})
+	lines := err.DetailLines()
+	want := []string{
+		"step: stage",
+		"reason: same_version_source_mismatch",
+		"run: brine upgrade --admin root@box --host-binary PATH --target box",
+	}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("DetailLines = %q, want %q", lines, want)
+	}
+	raw, marshalErr := json.Marshal(Failure("brine upgrade", err).Error)
+	if marshalErr != nil {
+		t.Fatal(marshalErr)
+	}
+	if !strings.Contains(string(raw), `"reason":"same_version_source_mismatch"`) {
+		t.Fatalf("JSON missing reason: %s", raw)
+	}
+	plain := UpgradeError(UpgradeRefused, nil, UpgradeDiagnostics{Step: "stage"})
+	if strings.Join(plain.DetailLines(), "\n") != "step: stage" {
+		t.Fatalf("plain DetailLines = %q", plain.DetailLines())
+	}
+}

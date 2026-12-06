@@ -44,9 +44,9 @@ func newUpgradeCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 	var admin, hostBinary string
 	var reconcileInstalled bool
 	cmd := &cobra.Command{
-		Use:   "upgrade --target NAME --admin DEST --host-binary PATH",
+		Use:   "upgrade --target NAME --admin DEST [--host-binary PATH]",
 		Short: "Upgrade an enrolled host's Brine binary and control store in place",
-		Long:  "Upload a host binary over the operator's admin SSH and let it upgrade the host as root: drain admission, migrate a copy of the control store, swap the binary and store together, verify them through the restricted dispatcher, and roll both back on failure. Apps keep running. Rerun the same command after an error, a lost connection or a reboot; it finishes or rolls back the recorded upgrade.",
+		Long:  "Upload a host binary over the operator's admin SSH and run its upgrade as root. By default the binary is this client's own release for the host's architecture, downloaded with the GitHub CLI and checked against its build provenance, SHA256SUMS and receipt. The host drains admission, migrates a copy of the control store, swaps the binary and store together, verifies them through the restricted dispatcher, and rolls both back on failure. Apps keep running. Rerun the same command after an error, a lost connection or a reboot; it finishes or rolls back the recorded upgrade.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if reconcileInstalled {
@@ -69,7 +69,7 @@ func newUpgradeCmd(deps Dependencies, modes *machineModes) *cobra.Command {
 	}
 	flags.register(cmd)
 	cmd.Flags().StringVar(&admin, "admin", "", "Operator admin SSH destination; never the restricted deploy credential")
-	cmd.Flags().StringVar(&hostBinary, "host-binary", "", "Linux host binary built from a clean checkout for the host's architecture")
+	cmd.Flags().StringVar(&hostBinary, "host-binary", "", "Local Linux host binary built from a clean checkout, instead of this client's release")
 	cmd.Flags().BoolVar(&reconcileInstalled, "reconcile", false, "Run the installed host build's own reconcile instead of upgrading, to settle the operations a refused upgrade names")
 	return cmd
 }
@@ -101,13 +101,13 @@ func runInstalledReconcile(cmd *cobra.Command, deps Dependencies, modes *machine
 
 func upgradeClient(deps Dependencies) UpgradeClient {
 	if deps.UpgradeClient == nil {
-		return enroll.UpgradeClient{}
+		return enroll.UpgradeClient{Release: buildsource.FromSettings(deps.Version, deps.BuildSettings)}
 	}
 	return deps.UpgradeClient
 }
 
 func runUpgrade(ctx context.Context, deps Dependencies, flags operationFlags, admin, hostBinary string) (UpgradeResult, error) {
-	if !flags.validSelection() || admin == "" || hostBinary == "" {
+	if !flags.validSelection() || admin == "" {
 		return UpgradeResult{}, result.New(result.InvalidUsage, nil)
 	}
 	target, err := flags.loadTarget(deps)
@@ -120,7 +120,7 @@ func runUpgrade(ctx context.Context, deps Dependencies, flags operationFlags, ad
 	}
 	outcome, err := upgradeClient(deps).Upgrade(ctx, target, dir, admin, hostBinary)
 	if err != nil {
-		return UpgradeResult{}, withReconcileCommands(err, flags, admin, hostBinary)
+		return UpgradeResult{}, withRecoveryCommands(err, flags, admin, hostBinary)
 	}
 	if err := confirmRestrictedLogin(ctx, deps, dir, target, outcome); err != nil {
 		return UpgradeResult{}, err
@@ -128,26 +128,42 @@ func runUpgrade(ctx context.Context, deps Dependencies, flags operationFlags, ad
 	return UpgradeResult{Target: target.Name, Source: outcome.Source, Build: outcome.Build, Changed: outcome.Changed}, nil
 }
 
-// withReconcileCommands adds the commands that settle the operations a
-// refused upgrade names and then retry it. The host still runs its installed
-// build, so they settle through that build's own reconcile over admin SSH
-// instead of a source-checked request, and keep the operator's target
-// selection.
-func withReconcileCommands(err error, flags operationFlags, admin, hostBinary string) error {
+// withRecoveryCommands adds the commands that get a stopped upgrade going
+// again, keeping the operator's target selection. A failed release download,
+// or a release refusal because the installed version is unknown or matches a
+// different build source, offers --host-binary. Unsettled operations are
+// settled through the installed build's own reconcile over admin SSH, since
+// the host still runs it and a client of another build cannot reach it through
+// dispatch, and then the upgrade is retried.
+func withRecoveryCommands(err error, flags operationFlags, admin, hostBinary string) error {
 	var domain *result.Error
 	if !errors.As(err, &domain) {
 		return err
 	}
 	details, ok := domain.Details().(*result.UpgradeDiagnostics)
-	if !ok || len(details.Operations) == 0 {
+	if !ok {
 		return err
 	}
 	withCommands := *details
-	withCommands.Commands = []string{
-		flags.command("upgrade", "--admin", admin, "--reconcile"),
-		flags.command("upgrade", "--admin", admin, "--host-binary", hostBinary),
+	switch {
+	case needsHostBinaryRemedy(details):
+		withCommands.Commands = []string{flags.command("upgrade", "--admin", admin, "--host-binary", "PATH")}
+	case len(details.Operations) != 0:
+		retry := []string{"upgrade", "--admin", admin}
+		if hostBinary != "" {
+			retry = append(retry, "--host-binary", hostBinary)
+		}
+		withCommands.Commands = []string{flags.command("upgrade", "--admin", admin, "--reconcile"), flags.command(retry...)}
+	default:
+		return err
 	}
 	return result.UpgradeError(domain.Code(), errors.Unwrap(err), withCommands)
+}
+
+func needsHostBinaryRemedy(details *result.UpgradeDiagnostics) bool {
+	return details.Step == hostupgrade.StepRelease ||
+		details.Reason == hostupgrade.ReasonSameVersionSourceMismatch ||
+		details.Reason == hostupgrade.ReasonInstalledVersionUnknown
 }
 
 // confirmRestrictedLogin pings through the real deploy key, as every later
@@ -172,6 +188,7 @@ var hostBuild = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func newHostUpgradeCmd(deps Dependencies) *cobra.Command {
 	var build string
+	var fromRelease bool
 	cmd := &cobra.Command{Use: "upgrade", Hidden: true, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if deps.HostUpgrade == nil || !hostBuild.MatchString(build) {
 			return result.New(result.InvalidUsage, nil)
@@ -180,12 +197,13 @@ func newHostUpgradeCmd(deps Dependencies) *cobra.Command {
 		if source == nil {
 			return result.UpgradeError(result.UpgradeRefused, errors.New("the staged binary claims no clean source"), result.UpgradeDiagnostics{Step: hostupgrade.StepStage})
 		}
-		outcome, err := deps.HostUpgrade(cmd.Context(), build, *source)
+		outcome, err := deps.HostUpgrade(cmd.Context(), build, *source, fromRelease)
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result.Success(cmd.CommandPath(), outcome))
 	}}
 	cmd.Flags().StringVar(&build, "sha256", "", "Expected SHA-256 of this staged binary")
+	cmd.Flags().BoolVar(&fromRelease, "from-release", false, "Staged binary was downloaded from a tagged release")
 	return cmd
 }

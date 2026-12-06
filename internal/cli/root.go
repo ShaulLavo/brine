@@ -56,7 +56,7 @@ type Dependencies struct {
 	HostInitializeStore    func(context.Context, bool) error
 	HostInspectStore       func(context.Context) (*store.BootstrapProof, error)
 	HostUndoStore          func(context.Context, store.BootstrapProof) error
-	HostUpgrade            func(ctx context.Context, build, source string) (hostupgrade.Outcome, error)
+	HostUpgrade            func(ctx context.Context, build, source string, fromRelease bool) (hostupgrade.Outcome, error)
 	HostStageUpgradeStore  func(context.Context) error
 	UpgradeClient          UpgradeClient
 	HostWriterAttempt      func(context.Context, string) error

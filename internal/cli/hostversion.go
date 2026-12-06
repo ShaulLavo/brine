@@ -104,6 +104,6 @@ func (c sourceCheckedClient) mismatch(t transport.Target, ping dispatch.PingData
 		ClientSource: c.source,
 		HostSource:   ping.Source,
 		HostVersion:  ping.ServerVersion,
-		Command:      operationFlags{target: t.Name, configDir: c.configDir}.command("upgrade", "--admin", "DEST", "--host-binary", "PATH"),
+		Command:      operationFlags{target: t.Name, configDir: c.configDir}.command("upgrade", "--admin", "DEST"),
 	})
 }
