@@ -73,6 +73,7 @@ const (
 	UpgradeRefused               Code = "upgrade_refused"
 	UpgradeRolledBack            Code = "upgrade_rolled_back"
 	UpgradeUnverified            Code = "upgrade_unverified"
+	EnrollmentRefused            Code = "enrollment_refused"
 )
 
 const BackupAdmissionRefreshRequired Code = "backup_admission_refresh_required"
@@ -134,17 +135,19 @@ var descriptions = map[Code]description{
 	TUIInteractive:                 {Validation, "tui is interactive; remove --json, --jsonl and --no-input", false},
 	TUITerminalRequired:            {Validation, "tui requires terminal input and output.", false},
 	InputRequired:                  {Validation, "Interactive input is required; supply explicit arguments or use an interactive terminal.", false},
+	EnrollmentRefused:              {Policy, "Enrollment refused by host inventory; error.details names each refused host fact.", false},
 }
 
 // Error keeps the cause for reconciliation without exposing it in presentations.
 // Codes select fixed messages; external values never become message text.
 type Error struct {
-	code      Code
-	cause     error
-	transport *TransportDiagnostics
-	spec      *SpecDiagnostics
-	upgrade   *UpgradeDiagnostics
-	version   *VersionDiagnostics
+	code       Code
+	cause      error
+	transport  *TransportDiagnostics
+	spec       *SpecDiagnostics
+	enrollment *EnrollmentDiagnostics
+	upgrade    *UpgradeDiagnostics
+	version    *VersionDiagnostics
 }
 
 func New(code Code, cause error) *Error {
@@ -181,11 +184,42 @@ func SpecError(cause error, diagnostics SpecDiagnostics) *Error {
 	return e
 }
 
+// EnrollmentDiagnostics lists the host facts that refused enrollment. The
+// enrollment planner owns every fact name and reason; host output never
+// becomes diagnostic text.
+type EnrollmentDiagnostics struct {
+	Facts []RefusedFact `json:"facts"`
+}
+
+// RefusedFact names one host fact and why enrollment refused it: missing,
+// unknown (its probe failed or timed out), unsupported, or conflict.
+type RefusedFact struct {
+	Fact   string `json:"fact"`
+	Reason string `json:"reason"`
+}
+
+func EnrollmentRefusal(cause error, diagnostics EnrollmentDiagnostics) *Error {
+	e := New(EnrollmentRefused, cause)
+	e.enrollment = &diagnostics
+	return e
+}
+
 func (e *Error) Error() string {
-	if e.spec == nil {
-		return descriptions[e.Code()].message
+	if e.spec != nil {
+		return "The app spec is invalid at " + e.spec.Field + ": " + e.spec.Problem + " (" + e.spec.Reason + ")."
 	}
-	return "The app spec is invalid at " + e.spec.Field + ": " + e.spec.Problem + " (" + e.spec.Reason + ")."
+	if e.enrollment != nil {
+		return "Enrollment refused by host inventory: " + e.enrollment.String() + "."
+	}
+	return descriptions[e.Code()].message
+}
+
+func (d EnrollmentDiagnostics) String() string {
+	facts := make([]string, 0, len(d.Facts))
+	for _, fact := range d.Facts {
+		facts = append(facts, fact.Fact+" "+fact.Reason)
+	}
+	return strings.Join(facts, ", ")
 }
 
 // UpgradeDiagnostics names where a host upgrade stopped. Step is a fixed
@@ -221,13 +255,16 @@ func VersionMismatch(diagnostics VersionDiagnostics) *Error {
 }
 
 // Details returns the typed error details: *TransportDiagnostics,
-// *SpecDiagnostics, *UpgradeDiagnostics, *VersionDiagnostics, or nil.
+// *SpecDiagnostics, *EnrollmentDiagnostics, *UpgradeDiagnostics,
+// *VersionDiagnostics, or nil.
 func (e *Error) Details() any {
 	switch {
 	case e.transport != nil:
 		return e.transport
 	case e.spec != nil:
 		return e.spec
+	case e.enrollment != nil:
+		return e.enrollment
 	case e.upgrade != nil:
 		return e.upgrade
 	case e.version != nil:
