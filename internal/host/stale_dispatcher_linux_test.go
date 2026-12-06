@@ -10,9 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/diagnose"
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/inventory"
 	"github.com/ShaulLavo/brine/internal/localexec"
@@ -94,6 +97,61 @@ func TestStaleDispatcherReturnsHostVersionMismatchThroughProductionDispatch(t *t
 	}
 }
 
+// Diagnose acquires a separate admission lease for each store read. Swapping
+// the installed binary between the host-wide read and a per-app read must still
+// fail the dispatch with host_version_mismatch rather than returning ok:true
+// with unknown per-app facts.
+func TestDiagnoseMidRequestBinarySwapReturnsHostVersionMismatch(t *testing.T) {
+	for _, swapAfterOpens := range []int32{1, 2, 3, 4} {
+		t.Run("after_store_open_"+string(rune('0'+swapAfterOpens)), func(t *testing.T) {
+			assertDiagnoseMidSwap(t, swapAfterOpens)
+		})
+	}
+}
+
+func assertDiagnoseMidSwap(t *testing.T, swapAfterOpens int32) {
+	t.Helper()
+	gateDirectory(t)
+	dir := gateStateDir(t)
+	if err := store.Initialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	swap := installStaleBinary(t)
+	var opens atomic.Int32
+	reader := diagnose.Reader{
+		Inventory: readOnlyInventoryCollector(dir, &inventory.Collector{
+			FS:          staleInventoryFS{},
+			Runner:      staleInventoryRunner{},
+			IdentityKey: []byte("fixture-identity-key"),
+		}),
+		Store: diagnose.DiskStore{Open: func(ctx context.Context) (diagnose.OpenedStore, error) {
+			if opens.Add(1) > swapAfterOpens {
+				swap()
+			}
+			return openPassiveState(ctx, dir)
+		}},
+	}
+	source := "fixture+1111111111111111111111111111111111111111"
+	wire, err := dispatch.EncodeRequest(dispatch.Request{
+		SchemaVersion: dispatch.SchemaVersion,
+		Op:            "diagnose",
+		RequestID:     "mid-swap-diagnose",
+		Source:        source,
+		Args:          json.RawMessage(`{"app":"demo"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := dispatch.NewServer("fixture", nil)
+	server.Binding = &dispatch.Binding{Source: &source}
+	server.Diagnose = reader
+	envelope, err := server.Handle(t.Context(), bytes.NewReader(wire))
+	if err == nil || envelope.OK || envelope.Error == nil || envelope.Error.Code != result.HostVersionMismatch {
+		t.Fatalf("swapAfter=%d opens=%d envelope=%+v err=%v", swapAfterOpens, opens.Load(), envelope, err)
+	}
+	assertGateLock(t, false)
+}
+
 func assertStaleDispatchRefusal(t *testing.T, factory *ServerFactory, source, op string, args json.RawMessage) {
 	t.Helper()
 	wire, err := dispatch.EncodeRequest(dispatch.Request{
@@ -170,12 +228,15 @@ func installStaleBinary(t *testing.T) func() {
 	original := executables
 	executables.running, executables.installed = running, installed
 	t.Cleanup(func() { executables = original })
+	var once sync.Once
 	return func() {
-		replacement := filepath.Join(bin, "brine.b")
-		writeExecutable(t, replacement)
-		if err := os.Rename(replacement, installed); err != nil {
-			t.Fatal(err)
-		}
+		once.Do(func() {
+			replacement := filepath.Join(bin, "brine.b")
+			writeExecutable(t, replacement)
+			if err := os.Rename(replacement, installed); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

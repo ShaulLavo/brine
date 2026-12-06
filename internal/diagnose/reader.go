@@ -195,7 +195,10 @@ func (r Reader) Read(parent context.Context, request Request) (Report, error) {
 			r.UnitLogs = logs.JournalReader{Inventory: snapshotInventory{snapshot}, Executor: executor}
 		}
 	}
-	udpState := r.udpState(ctx, snapshot)
+	udpState, err := r.udpState(ctx, snapshot)
+	if err != nil {
+		return Report{}, err
+	}
 	var ownership *plan.UDPState
 	if udpState != nil {
 		ownership = udpState.UDP
@@ -242,8 +245,13 @@ func (r Reader) Read(parent context.Context, request Request) (Report, error) {
 		if !appName.MatchString(name) {
 			continue
 		}
-		a := r.app(ctx, snapshot, name, ownership)
-		r.udpRemnants(ctx, snapshot, udpState, &a)
+		a, err := r.app(ctx, snapshot, name, ownership)
+		if err != nil {
+			return Report{}, err
+		}
+		if err := r.udpRemnants(ctx, snapshot, udpState, &a); err != nil {
+			return Report{}, err
+		}
 		report.Apps = append(report.Apps, a)
 	}
 	report.Findings = Findings(report)
@@ -259,7 +267,7 @@ func (r Reader) Read(parent context.Context, request Request) (Report, error) {
 func emptyApp(name string) App {
 	return App{Name: name, Unit: unknown[Unit]("ownership_unknown"), ContainerRunning: unknown[bool]("ownership_unknown"), Health: unknown[bool]("release_unknown"), Operations: unknown[[]RecentOperation]("store_unavailable"), CurrentRelease: unknown[Release]("store_unavailable"), PreviousRelease: unknown[Release]("store_unavailable"), Drift: unknown[[]string]("release_unknown"), Logs: unknown[[]logs.Line]("log_reader_unavailable"), UnitLogs: unknown[[]logs.Line]("log_reader_unavailable"), RoutePresent: unknown[bool]("inventory_unknown")}
 }
-func (r Reader) app(ctx context.Context, s target.Snapshot, name string, udpState *plan.UDPState) App {
+func (r Reader) app(ctx context.Context, s target.Snapshot, name string, udpState *plan.UDPState) (App, error) {
 	a := emptyApp(name)
 	a.UDP = diagnosticUDP(s, udpState, name, plan.Plan{}, nil)
 	var observedApp *target.App
@@ -328,26 +336,51 @@ func (r Reader) app(ctx context.Context, s target.Snapshot, name string, udpStat
 		})
 	}
 	if r.Store != nil {
-		a.Operations = fact(ctx, recentOperations(r.Store, name))
-		current, e := bounded(ctx, ProbeTimeout, func(ctx context.Context) (ops.Release, error) { return r.Store.CurrentRelease(ctx, name) })
-		a.CurrentRelease = releaseFact(current, e)
-		previous, e := bounded(ctx, ProbeTimeout, func(ctx context.Context) (ops.Release, error) { return r.Store.PreviousRelease(ctx, name) })
-		a.PreviousRelease = releaseFact(previous, e)
-		if a.CurrentRelease.Value != nil {
-			r.currentApp(ctx, s, udpState, current, unit, &a)
+		if err := r.appStore(ctx, s, udpState, name, unit, &a); err != nil {
+			return App{}, err
 		}
 	}
 	if r.Logs != nil {
-		a.Logs = logFact(ctx, r.Logs, name)
+		lines, err := logFact(ctx, r.Logs, name)
+		if err != nil {
+			return App{}, err
+		}
+		a.Logs = lines
 	}
 	if r.UnitLogs != nil {
-		a.UnitLogs = logFact(ctx, r.UnitLogs, name)
+		lines, err := logFact(ctx, r.UnitLogs, name)
+		if err != nil {
+			return App{}, err
+		}
+		a.UnitLogs = lines
 	}
-	return a
+	return a, nil
 }
 
-func logFact(ctx context.Context, reader LogReader, name string) Fact[[]logs.Line] {
-	return fact(ctx, func(ctx context.Context) ([]logs.Line, error) {
+func (r Reader) appStore(ctx context.Context, s target.Snapshot, udpState *plan.UDPState, name, unit string, a *App) error {
+	operations, err := factOrMismatch(ctx, recentOperations(r.Store, name))
+	if err != nil {
+		return err
+	}
+	a.Operations = operations
+	current, err := bounded(ctx, ProbeTimeout, func(ctx context.Context) (ops.Release, error) { return r.Store.CurrentRelease(ctx, name) })
+	if result.HasCode(err, result.HostVersionMismatch) {
+		return err
+	}
+	a.CurrentRelease = releaseFact(current, err)
+	previous, err := bounded(ctx, ProbeTimeout, func(ctx context.Context) (ops.Release, error) { return r.Store.PreviousRelease(ctx, name) })
+	if result.HasCode(err, result.HostVersionMismatch) {
+		return err
+	}
+	a.PreviousRelease = releaseFact(previous, err)
+	if a.CurrentRelease.Value == nil {
+		return nil
+	}
+	return r.currentApp(ctx, s, udpState, current, unit, a)
+}
+
+func logFact(ctx context.Context, reader LogReader, name string) (Fact[[]logs.Line], error) {
+	return factOrMismatch(ctx, func(ctx context.Context) ([]logs.Line, error) {
 		lines, err := reader.Read(ctx, logs.Request{App: name, Tail: MaxLogLines})
 		if err != nil {
 			return nil, err
