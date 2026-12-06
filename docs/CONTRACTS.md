@@ -271,7 +271,19 @@ SQLite behavior on physical hardware remain unverified; no hardware drill has ru
 
 `validate` and `plan --offline` read only local regular files. Neither performs network, SSH, subprocess, runtime, proxy or control-database operations. Both require exactly one app path and a nonempty explicit `--policy`. Specs and policies are bounded to 1 MiB each; snapshots and committed-state files to 16 MiB each. Invalid arguments, unreadable inputs, malformed snapshots and malformed committed state return `invalid_usage` with exit 2. A refused spec returns `spec_invalid` with exit 2 and the field it names. Policy decode or enforcement refusals return `policy_refused` with exit 4. Diagnostics never echo input values or paths.
 
-`validate` human output summarizes the normalized name, digest-pinned image, domains, container port, policy version and environment/secret counts. Its machine `data` is the normalized desired configuration, with `environment` replaced by a sorted array of names, never literal values. Health/resource defaults, policy hash/version, app port range and secret references remain visible.
+`validate` human output summarizes the normalized name, digest-pinned image (or `[build]` repository, context and Dockerfile), domains, container port, policy version and environment/secret counts. Its machine `data` is the normalized desired configuration, with `environment` replaced by a sorted array of names, never literal values. Health/resource defaults, policy hash/version, app port range and secret references remain visible. For a `[build]` spec, `validate` checks the `[build]` fields and verifies `build.repository` against `allowed_registries` offline without invoking Git, Podman or a host; `data.build` carries the normalized build config and `image` is omitted.
+
+### Client build mode
+
+`brine.toml` may declare a client-only `[build]` table instead of `image`. `image` and `[build]` are mutually exclusive; omitting both is invalid. The host parser (`spec.Parse`) strictly rejects `[build]` as an unknown field.
+
+`[build]` accepts three exact keys: `repository` (required lowercase OCI registry and repository without tag, digest, scheme or credentials), `context` (optional clean relative path inside the `brine.toml` directory, default `.`) and `dockerfile` (optional clean relative file path inside the `brine.toml` directory, default `Dockerfile`). Unknown keys, `..` traversal, absolute paths and control characters are refused with `spec_invalid`.
+
+When `brine deploy` reads a `[build]` spec, it probes the host build source first and refuses a mismatched host with `host_version_mismatch` and the `brine upgrade` command before checking Git or running Podman. It then reads the host architecture from `inventory` (`amd64` or `arm64`, mapped to `linux/amd64` or `linux/arm64`), verifies `context` and `dockerfile` live in a Git repository with no uncommitted, staged or untracked changes under those paths (`build_context_dirty`, exit 2), and checks a private `0600` client build cache under `<configDir>/builds/` keyed by `(target, app, git SHA, platform, repository, context, dockerfile)`.
+
+On a cache miss, Brine runs `podman build --platform linux/<arch> -f <dockerfile> -t <repository>:<git-sha> <context>` and `podman push --digestfile <tmp> <repository>:<git-sha>` using the local Podman login, validates the `sha256:` digest, removes the temporary digest file on all paths and saves the build record atomically. On a cache hit for the same commit, inputs, platform and target, Brine skips `podman build` and `podman push` and reuses the pinned digest directly.
+
+Brine rewrites the TOML in memory (removing `[build]` and setting `image = "<repository>@sha256:<hex>"`) without modifying `brine.toml` on disk, resolves `[[files]]` and database `schema` files against the original `brine.toml` path, and feeds the wire spec into the deploy engine. A rerun on the same commit reuses the cached digest and hits the deploy engine's existing no-op path. When a deploy commits, `brine deploy` prints the operation ID, pinned image digest and routed HTTPS health status (already verified by the host before commit) in both human and JSON (`data.outcome`) output.
 
 `plan` without `--target` or enabled `--offline` refuses with `offline_required` and exit 2 before reading files. `plan --target NAME` uses connected planning on an enrolled host; the remaining details in this section describe offline previews. A supplied snapshot is never treated as a connected host. The image digest comes from the validated app; an installed app's matching digest retains its observed platform. Otherwise Linux and the snapshot architecture are explicit offline assumptions, not verified registry metadata. No manifest is fetched. The selected platform manifest observation is always `unknown`, even when an installed app supplies the platform.
 
@@ -430,6 +442,8 @@ Human output identifies the local scope and shows each tool's requirement and ve
 | `upgrade_rolled_back` | 6 | false | The host upgrade failed at the step in error.details and restored the previous binary and control store. Admission is open again; fix the cause, then run brine upgrade again. |
 | `upgrade_unverified` | 6 | false | The host upgrade committed, but the step in error.details failed afterwards. Do not roll back: deploys may already use the new store. Run brine upgrade again to finish, then brine diagnose. |
 | `enrollment_refused` | 4 | false | Enrollment refused by host inventory; error.details names each refused host fact. |
+| `build_context_dirty` | 2 | false | The [build] context or Dockerfile is not in a clean Git repository. Commit or clean uncommitted changes under the build inputs, then deploy again. |
+| `build_failed` | 1 | false | Building or pushing the container image with Podman failed. Check the Dockerfile, local Podman login and network, then deploy again. |
 
 | Exit | Category |
 | --- | --- |

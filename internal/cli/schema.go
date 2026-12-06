@@ -59,15 +59,24 @@ func printSchemaArtifacts(w io.Writer, artifacts []data.SchemaArtifact) error {
 
 func parseClientSpec(ctx context.Context, filename string, raw []byte, diagnostics io.Writer) (spec.App, error) {
 	app, err := spec.ParseFile(ctx, filename, raw)
+	return app, wrapClientSpecError(err, diagnostics)
+}
+
+func parseClientBuildSpec(ctx context.Context, filename string, raw []byte, diagnostics io.Writer) (spec.ClientApp, error) {
+	parsed, err := spec.ParseClientFile(ctx, filename, raw)
+	return parsed, wrapClientSpecError(err, diagnostics)
+}
+
+func wrapClientSpecError(err error, diagnostics io.Writer) error {
 	var schemaError *data.SchemaError
 	if !errors.As(err, &schemaError) {
-		return app, specRefusal(err)
+		return specRefusal(err)
 	}
 	// A failed diagnostic write must not replace the refusal's code and exit.
 	if _, writeErr := fmt.Fprintln(diagnostics, schemaError); writeErr != nil {
 		err = errors.Join(err, writeErr)
 	}
-	return spec.App{}, specRefusal(err)
+	return specRefusal(err)
 }
 
 // specRefusal keeps the parser's field, reason and problem on a refused spec.

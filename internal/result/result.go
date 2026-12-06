@@ -78,6 +78,8 @@ const (
 	UpgradeRolledBack            Code = "upgrade_rolled_back"
 	UpgradeUnverified            Code = "upgrade_unverified"
 	EnrollmentRefused            Code = "enrollment_refused"
+	BuildContextDirty            Code = "build_context_dirty"
+	BuildFailed                  Code = "build_failed"
 )
 
 const BackupAdmissionRefreshRequired Code = "backup_admission_refresh_required"
@@ -142,6 +144,8 @@ var descriptions = map[Code]description{
 	TUITerminalRequired:            {Validation, "tui requires terminal input and output.", false},
 	InputRequired:                  {Validation, "Interactive input is required; supply explicit arguments or use an interactive terminal.", false},
 	EnrollmentRefused:              {Policy, "Enrollment refused by host inventory; error.details names each refused host fact.", false},
+	BuildContextDirty:              {Validation, "The [build] context or Dockerfile is not in a clean Git repository. Commit or clean uncommitted changes under the build inputs, then deploy again.", false},
+	BuildFailed:                    {Operational, "Building or pushing the container image with Podman failed. Check the Dockerfile, local Podman login and network, then deploy again.", false},
 }
 
 // Error keeps the cause for reconciliation without exposing it in presentations.

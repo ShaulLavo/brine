@@ -14,7 +14,7 @@ Brine is pre-1.0 and experimental. It has one maintainer. This page says what wo
 | --- | --- |
 | Validation and planning, offline and connected | Implemented. |
 | Enrollment, restricted dispatcher, operator permissions, registry logins | Implemented. The CI smoke deploy pulls from a registry that refuses anonymous reads. |
-| One-command deploy (`brine deploy --yes`): review, apply, wait and resume | Implemented. Owns the idempotency key and a resumable client journal; the release commits only after routed HTTPS health passes. |
+| One-command deploy (`brine deploy --yes`): optional client `[build]`, review, apply, wait and resume | Implemented. Client `[build]` checks host version first, enforces a clean Git context, caches pushed digests per commit and platform under `<configDir>/builds/`, builds/pushes with local Podman, and rewrites wire TOML without editing `brine.toml` on disk. Owns the idempotency key and a resumable client journal; the release commits only after routed HTTPS health passes. |
 | Detached plan, apply, status, logs, diagnose, reconcile, resolve | Implemented. |
 | Config and secret changes, start, stop, restart, rollback | Implemented. |
 | Delivered read-only config files (`[[files]]`) | Implemented with local tests. No physical drill yet. |
@@ -39,7 +39,7 @@ Brine is pre-1.0 and experimental. It has one maintainer. This page says what wo
 ## Limits by design
 
 - One enrolled host, one trusted operator, and one web container per app.
-- Prebuilt images only. Brine does not build images on the server.
+- Digest-pinned images on the server. Brine never builds images on the server; optional `[build]` mode builds locally on the client with Podman and pushes a pinned digest.
 - One local mutation at a time per host. Read-only status and logs can run at the same time.
 - A deployment accepts brief downtime. Zero downtime is not claimed, and Quadlet and Caddy do not provide it by themselves.
 - Not a multi-tenant host. Brine deploys code written by its owner and the owner's agents. See [SECURITY.md](../SECURITY.md).

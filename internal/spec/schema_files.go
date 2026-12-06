@@ -29,30 +29,34 @@ func ParseFile(ctx context.Context, filename string, raw []byte) (App, error) {
 	if err != nil {
 		return App{}, err
 	}
+	if err := resolveClientArtifacts(ctx, filename, &app); err != nil {
+		return App{}, err
+	}
+	return app, nil
+}
+
+func resolveClientArtifacts(ctx context.Context, filename string, app *App) error {
 	artifacts := make([]data.SchemaArtifact, 0, len(app.SchemaFiles))
 	for _, file := range app.SchemaFiles {
 		raw, err := readSchemaFile(filepath.Dir(filename), filepath.FromSlash(file.Path))
 		if err != nil {
-			return App{}, refusal("spec.schema_file", "databases.schema", "cannot read a bounded regular schema file")
+			return refusal("spec.schema_file", "databases.schema", "cannot read a bounded regular schema file")
 		}
 		initializer, err := data.CompileSchemaFile(ctx, file.Database, file.Marker, raw)
 		if err != nil {
-			return App{}, fmt.Errorf("database %s: %w", file.Database, err)
+			return fmt.Errorf("database %s: %w", file.Database, err)
 		}
 		artifact, _, err := initializer.Artifact()
 		if err != nil {
-			return App{}, err
+			return err
 		}
 		artifacts = append(artifacts, artifact)
 		app.Initializers = append(app.Initializers, initializer)
 	}
 	if err := app.ResolveSchemas(artifacts); err != nil {
-		return App{}, err
+		return err
 	}
-	if err := app.readFiles(filename); err != nil {
-		return App{}, err
-	}
-	return app, nil
+	return app.readFiles(filename)
 }
 
 func readSchemaFile(directory, filename string) ([]byte, error) {

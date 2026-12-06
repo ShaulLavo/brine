@@ -30,9 +30,26 @@ type deploymentReview struct {
 	Preparation  *dispatch.Planned        `json:"preparation,omitempty"`
 	Initializers []data.SchemaInitializer `json:"initializers"`
 }
+type deploymentBuild struct {
+	CommitSHA string `json:"commit_sha"`
+	Platform  string `json:"platform"`
+	Digest    string `json:"digest"`
+	Image     string `json:"image"`
+	Cached    bool   `json:"cached"`
+}
+type deploymentOutcome struct {
+	OperationID       string   `json:"operation_id,omitempty"`
+	Image             string   `json:"image"`
+	Digest            string   `json:"digest"`
+	NoOp              bool     `json:"no_op,omitempty"`
+	RoutedHTTPSHealth string   `json:"routed_https_health"`
+	HealthEndpoints   []string `json:"health_endpoints,omitempty"`
+}
 type deploymentReport struct {
-	Review deploymentReview `json:"review"`
-	Steps  []deploymentStep `json:"steps"`
+	Build   *deploymentBuild   `json:"build,omitempty"`
+	Review  deploymentReview   `json:"review"`
+	Steps   []deploymentStep   `json:"steps"`
+	Outcome *deploymentOutcome `json:"outcome,omitempty"`
 }
 type deploymentFailure struct {
 	error
@@ -54,9 +71,10 @@ func (e *deploymentFailure) machineFailureData() any {
 		steps[i] = reportedStep{deploymentStep: step, Failed: i == e.observed}
 	}
 	return struct {
+		Build  *deploymentBuild `json:"build,omitempty"`
 		Review deploymentReview `json:"review"`
 		Steps  []reportedStep   `json:"steps"`
-	}{e.report.Review, steps}
+	}{e.report.Build, e.report.Review, steps}
 }
 
 // fileDigests binds deploy resume to delivered file content, not source names.
@@ -72,7 +90,7 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 	var flags operationFlags
 	var yes bool
 	var credentialFile string
-	cmd := &cobra.Command{Use: "deploy <brine.toml> --target NAME", Short: "Review and run data preparation, initialization and release in order", Args: offlineSpecArg, RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+	cmd := &cobra.Command{Use: "deploy <brine.toml> --target NAME", Short: "Review and run data preparation, initialization and release in order", Long: "Review and run data preparation, initialization and release in order. When brine.toml declares [build] instead of image, deploy probes the host build first, reads the target platform, verifies a clean Git build context, reuses a cached digest or runs local podman build and push, and sends a digest-pinned wire spec without modifying brine.toml on disk.", Args: offlineSpecArg, RunE: func(cmd *cobra.Command, args []string) (retErr error) {
 		if !flags.validSelection() {
 			return result.New(result.InvalidUsage, nil)
 		}
@@ -80,15 +98,11 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 		if err != nil {
 			return err
 		}
-		app, err := parseClientSpec(cmd.Context(), args[0], raw, cmd.ErrOrStderr())
+		clientSpec, err := parseClientBuildSpec(cmd.Context(), args[0], raw, cmd.ErrOrStderr())
 		if err != nil {
 			return err
 		}
-		request, err := dispatch.NewPlanArgs(string(raw), app)
-		if err != nil {
-			return result.New(result.InvalidUsage, err)
-		}
-		target, err := flags.loadTarget(deps)
+		targetInfo, err := flags.loadTarget(deps)
 		if err != nil {
 			return err
 		}
@@ -97,12 +111,25 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 			return err
 		}
 		defer closeSessionInto(closeSession, &retErr)
+		wireRaw := raw
+		app := clientSpec.App
+		var builtInfo *deploymentBuild
+		if clientSpec.Build != nil {
+			wireRaw, app, builtInfo, err = flags.resolveBuildSpec(cmd.Context(), deps, targetInfo, args[0], raw, clientSpec, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+		}
+		request, err := dispatch.NewPlanArgs(string(wireRaw), app)
+		if err != nil {
+			return result.New(result.InvalidUsage, err)
+		}
 		identity, err := json.Marshal(struct {
 			Target    transport.Target
 			Spec      string
 			Artifacts []data.SchemaArtifact
 			Files     []string
-		}{target, string(raw), app.SchemaArtifacts, fileDigests(app)})
+		}{targetInfo, string(wireRaw), app.SchemaArtifacts, fileDigests(app)})
 		if err != nil {
 			return err
 		}
@@ -118,7 +145,7 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 			}
 			return err
 		}
-		report := deploymentReport{Review: deploymentReview{App: string(app.Name), Image: string(app.Image), Initializers: []data.SchemaInitializer{}}, Steps: resume.journal.Steps}
+		report := deploymentReport{Build: builtInfo, Review: deploymentReview{App: string(app.Name), Image: string(app.Image), Initializers: []data.SchemaInitializer{}}, Steps: resume.journal.Steps}
 		defer func() {
 			if retErr == nil {
 				return
@@ -619,11 +646,11 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 				return err
 			}
 		}
+		report.Outcome = buildDeploymentOutcome(app, report.Review.Release, resume.journal.Steps[last])
 		if modes.enabled() {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(result.Success(cmd.CommandPath(), report))
 		}
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Deployment completed. Each step retains its own operation journal.")
-		return err
+		return printDeploymentOutcome(cmd.OutOrStdout(), report)
 	}}
 	flags.register(cmd)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Approve the combined review and execute in order")

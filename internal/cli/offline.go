@@ -17,6 +17,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/planview"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/target"
 	"github.com/spf13/cobra"
 )
@@ -28,32 +29,49 @@ func newValidateCmd(machine *bool) *cobra.Command {
 		Short: "Validate an app against an explicit policy without contacting a host",
 		Args:  offlineSpecArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			desired, err := readDesired(cmd.Context(), args[0], policyPath, cmd.ErrOrStderr())
+			desired, buildCfg, err := readValidatedDesired(cmd.Context(), args[0], policyPath, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
 			if *machine {
-				keys := make([]string, 0, len(desired.Environment))
-				for _, env := range desired.Environment {
-					keys = append(keys, env.Name)
-				}
-				if len(desired.Files) > 0 {
-					desired.Files = policy.WithoutContent(desired.Files)
-				}
-				projection := struct {
-					policy.Desired
-					Environment []string `json:"environment"`
-				}{desired, keys}
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(result.Success(cmd.CommandPath(), projection))
+				return writeValidatedJSON(cmd, desired, buildCfg)
 			}
-			return printValidatedApp(cmd.OutOrStdout(), desired)
+			return printValidatedApp(cmd.OutOrStdout(), desired, buildCfg)
 		},
 	}
 	cmd.Flags().StringVar(&policyPath, "policy", "", "Explicit operator policy TOML file")
 	return cmd
 }
 
-func printValidatedApp(output io.Writer, desired policy.Desired) error {
+func writeValidatedJSON(cmd *cobra.Command, desired policy.Desired, buildCfg *spec.BuildConfig) error {
+	keys := make([]string, 0, len(desired.Environment))
+	for _, env := range desired.Environment {
+		keys = append(keys, env.Name)
+	}
+	if len(desired.Files) > 0 {
+		desired.Files = policy.WithoutContent(desired.Files)
+	}
+	if buildCfg != nil {
+		projection := struct {
+			policy.Desired
+			Image       string            `json:"image,omitempty"`
+			Build       *spec.BuildConfig `json:"build,omitempty"`
+			Environment []string          `json:"environment"`
+		}{Desired: desired, Build: buildCfg, Environment: keys}
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(result.Success(cmd.CommandPath(), projection))
+	}
+	projection := struct {
+		policy.Desired
+		Environment []string `json:"environment"`
+	}{desired, keys}
+	return json.NewEncoder(cmd.OutOrStdout()).Encode(result.Success(cmd.CommandPath(), projection))
+}
+
+func printValidatedApp(output io.Writer, desired policy.Desired, buildCfg *spec.BuildConfig) error {
+	if buildCfg != nil {
+		_, err := fmt.Fprintf(output, "Valid app %s\nBuild: %s (context %s, dockerfile %s)\nDomains: %s\nContainer port: %d\nPolicy: %s\nEnvironment: %d keys (values hidden), secrets: %d references, files: %d\n", desired.Name, buildCfg.Repository, buildCfg.Context, buildCfg.Dockerfile, joinDomains(desired), desired.ContainerPort, desired.PolicyVersion, len(desired.Environment), len(desired.Secrets), len(desired.Files))
+		return err
+	}
 	_, err := fmt.Fprintf(output, "Valid app %s\nImage: %s\nDomains: %s\nContainer port: %d\nPolicy: %s\nEnvironment: %d keys (values hidden), secrets: %d references, files: %d\n", desired.Name, desired.Image, joinDomains(desired), desired.ContainerPort, desired.PolicyVersion, len(desired.Environment), len(desired.Secrets), len(desired.Files))
 	return err
 }
@@ -216,6 +234,36 @@ func offlineSpecArg(_ *cobra.Command, args []string) error {
 	return nil
 }
 
+func readValidatedDesired(ctx context.Context, specPath, policyPath string, diagnostics io.Writer) (policy.Desired, *spec.BuildConfig, error) {
+	if policyPath == "" {
+		return policy.Desired{}, nil, result.New(result.InvalidUsage, nil)
+	}
+	raw, err := readOfflineInput(specPath, 1<<20)
+	if err != nil {
+		return policy.Desired{}, nil, err
+	}
+	parsed, err := parseClientBuildSpec(ctx, specPath, raw, diagnostics)
+	if err != nil {
+		return policy.Desired{}, nil, err
+	}
+	pol, err := readPolicyFile(policyPath)
+	if err != nil {
+		return policy.Desired{}, nil, err
+	}
+	app := parsed.App
+	if parsed.Build != nil {
+		app.Image = spec.ImageReference(parsed.Build.Repository + "@sha256:" + strings.Repeat("0", 64))
+	}
+	desired, err := policy.Normalize(app, pol)
+	if err != nil {
+		return policy.Desired{}, nil, result.New(result.PolicyRefused, err)
+	}
+	if parsed.Build != nil {
+		desired.Image = ""
+	}
+	return desired, parsed.Build, nil
+}
+
 func readDesired(ctx context.Context, specPath, policyPath string, diagnostics io.Writer) (policy.Desired, error) {
 	if policyPath == "" {
 		return policy.Desired{}, result.New(result.InvalidUsage, nil)
@@ -228,19 +276,27 @@ func readDesired(ctx context.Context, specPath, policyPath string, diagnostics i
 	if err != nil {
 		return policy.Desired{}, err
 	}
-	raw, err = readOfflineInput(policyPath, 1<<20)
+	pol, err := readPolicyFile(policyPath)
 	if err != nil {
 		return policy.Desired{}, err
-	}
-	pol, err := policy.Parse(raw)
-	if err != nil {
-		return policy.Desired{}, result.New(result.PolicyRefused, err)
 	}
 	desired, err := policy.Normalize(app, pol)
 	if err != nil {
 		return policy.Desired{}, result.New(result.PolicyRefused, err)
 	}
 	return desired, nil
+}
+
+func readPolicyFile(policyPath string) (policy.Policy, error) {
+	raw, err := readOfflineInput(policyPath, 1<<20)
+	if err != nil {
+		return policy.Policy{}, err
+	}
+	pol, err := policy.Parse(raw)
+	if err != nil {
+		return policy.Policy{}, result.New(result.PolicyRefused, err)
+	}
+	return pol, nil
 }
 
 func readOfflineInput(path string, limit int64) ([]byte, error) {
