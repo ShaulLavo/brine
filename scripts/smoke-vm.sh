@@ -67,7 +67,7 @@ guest_evidence() {
     mkdir -p "$evidence/wrapper"
     while IFS=$'\t' read -r file command; do
       timeout --kill-after=5 30 ssh -F "$config" -o ConnectTimeout=10 -o BatchMode=yes "root@$name" "$command" \
-        > "$evidence/wrapper/$name-$file" 2>&1 < /dev/null
+        > "$evidence/wrapper/$name-$file" 2>&1 < /dev/null || true
     done < "$state/evidence"
   done < "$state/guests"
 }
@@ -154,9 +154,9 @@ watchdog=$!
 wait -n "$test_pid" "$watchdog" || true
 if kill -0 "$test_pid" 2> /dev/null; then
   printf '::error::the smoke test passed its %s-second budget\n' "${BRINE_SMOKE_BUDGET_SECONDS:-1200}" >&2
-  guest_evidence
-  kill -QUIT "$test_pid"
-  wait "$test_pid"
+  guest_evidence || true
+  kill -QUIT "$test_pid" 2> /dev/null || true
+  wait "$test_pid" || true
   exit 1
 fi
 wait "$test_pid"

@@ -476,14 +476,43 @@ func checkRestoreReceipt(t *testing.T, receipt map[string]any) {
 
 // quiescePersistent stops the running persistent Podman app and its Litestream
 // replica through `brine restore prepare`, returning the prepared restore point
-// so no replica upload can race the lost-backup check that follows.
+// so no replica upload or app write can race the lost-backup check that follows.
 func quiescePersistent(t *testing.T, c client) string {
 	t.Helper()
 	receipt := c.json(t, 10*time.Minute, "restore", "prepare", persistentApp, "--database", "main")
 	if units := activeReplicas(t, c.guest); len(units) != 0 {
 		t.Fatalf("replica units still active after preparation: %q", units)
 	}
+	assertPersistentWriterStopped(t, c.guest)
 	return field(t, receipt, "preparation_id")
+}
+
+func assertPersistentWriterStopped(t *testing.T, g *vm) {
+	t.Helper()
+	out, err := runnerSystemctl(t, g, "show", "-p", "ActiveState,SubState,MainPID", persistentApp+".service")
+	if err != nil {
+		t.Fatalf("inspect %s.service after restore prepare: %v\n%s", persistentApp, err, out)
+	}
+	props := parseSystemdKeyValues(string(out))
+	if props["ActiveState"] == "active" || props["ActiveState"] == "activating" || props["MainPID"] != "0" {
+		t.Fatalf("persistent writer unit still running after restore prepare: %v\n%s", props, out)
+	}
+	cmd := fmt.Sprintf(`cd /home/brine && uid=$(id -u brine) && runuser -u brine -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" podman ps --filter name=systemd-%s --format '{{.ID}}'`, persistentApp)
+	running := strings.TrimSpace(g.mustRoot(t, cmd))
+	if running != "" {
+		t.Fatalf("persistent writer container still running after restore prepare: %q", running)
+	}
+}
+
+func parseSystemdKeyValues(raw string) map[string]string {
+	props := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if ok {
+			props[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		}
+	}
+	return props
 }
 
 // restoreDetectsLostBackup is the restore test's positive control. The restore

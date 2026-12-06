@@ -195,7 +195,8 @@ var unfinished = regexp.MustCompile(`(?:--operation |operation_id=)([0-9a-f]+)`)
 func (c client) diagnose(t *testing.T, text string) string {
 	t.Helper()
 	journal, _ := c.guest.root(t, time.Minute, "journalctl --no-pager -n 150 -o short-iso")
-	return fmt.Sprintf("%s%s journal:\n%s", c.operationReport(text), c.guest.name, journal)
+	saveArtifact(t, c.guest.name+"-diagnose-journal.txt", []byte(journal))
+	return redactSecrets(fmt.Sprintf("%s%s journal:\n%s", c.operationReport(text), c.guest.name, journal))
 }
 
 // operationReport shows the status, including the failure code, of the
@@ -208,7 +209,7 @@ func (c client) operationReport(text string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	out, _ := c.command(ctx, "status", "--operation", match[1], "--target", c.target, "--json", "--no-input").CombinedOutput()
-	return fmt.Sprintf("operation %s:\n%s\n", match[1], out)
+	return redactSecrets(fmt.Sprintf("operation %s:\n%s\n", match[1], out))
 }
 
 // enroll drives `brine enroll` through a terminal, the only way it accepts a

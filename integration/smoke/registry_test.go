@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -103,6 +104,8 @@ func startRegistry(t *testing.T, dir, run, label string, ca authority, requireAu
 func configureRegistryAuth(t *testing.T, certs string) (string, string) {
 	t.Helper()
 	username, password := "smoke", randomSecret(t)
+	// Brine stores registry credentials in Podman's auth.json as base64(user:pass).
+	recordSecret(t, []byte(base64.StdEncoding.EncodeToString([]byte(username+":"+password))))
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		t.Fatal(err)

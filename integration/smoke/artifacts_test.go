@@ -33,8 +33,12 @@ func saveArtifact(t *testing.T, name string, data []byte) {
 	}
 }
 
-// stateLock serializes appends to the wrapper's state files from parallel legs.
-var stateLock sync.Mutex
+// stateLock serializes appends to the wrapper's state files and the in-process
+// redaction list from parallel legs.
+var (
+	stateLock       sync.Mutex
+	recordedSecrets []string
+)
 
 // appendState adds lines to a file in the wrapper's BRINE_SMOKE_STATE.
 // Without the variable it does nothing.
@@ -59,8 +63,9 @@ func appendState(t *testing.T, name string, lines []string) {
 	}
 }
 
-// recordSecret lists a secret for the wrapper's evidence scan. A PEM or
-// OpenSSH key is listed line by line, so a fragment of it is found too.
+// recordSecret lists a secret for both the wrapper's evidence scan and
+// in-process log redaction. A PEM or OpenSSH key is listed line by line, so a
+// fragment of it is found too.
 func recordSecret(t *testing.T, secret []byte) {
 	t.Helper()
 	var lines []string
@@ -70,7 +75,25 @@ func recordSecret(t *testing.T, secret []byte) {
 			lines = append(lines, line)
 		}
 	}
+	if len(lines) == 0 {
+		return
+	}
+	stateLock.Lock()
+	recordedSecrets = append(recordedSecrets, lines...)
+	stateLock.Unlock()
 	appendState(t, "secrets", lines)
+}
+
+// redactSecrets scrubs any secret recorded during this test run before
+// diagnostic output reaches CI logs.
+func redactSecrets(text string) string {
+	stateLock.Lock()
+	secrets := append([]string(nil), recordedSecrets...)
+	stateLock.Unlock()
+	for _, secret := range secrets {
+		text = strings.ReplaceAll(text, secret, "[REDACTED]")
+	}
+	return text
 }
 
 // guestEvidence is what a failed run keeps from a guest before it is killed.
