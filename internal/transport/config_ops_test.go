@@ -84,7 +84,7 @@ func TestConfigurationAndBootstrapSecretThroughRestrictedTransport(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		response, err := client.Call(ctx, validTarget(), dispatch.Request{SchemaVersion: 1, Op: op, RequestID: op + "-request", Args: raw})
+		response, err := client.Call(ctx, validTarget(), dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: op, RequestID: op + "-request", Args: raw})
 		if err != nil || !response.OK {
 			t.Fatal(response, err)
 		}

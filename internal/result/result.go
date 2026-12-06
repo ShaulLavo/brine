@@ -121,7 +121,7 @@ var descriptions = map[Code]description{
 	TransportInvalidTarget:         {Validation, "The SSH target configuration is invalid.", false},
 	TransportFailure:               {Operational, "The SSH transport failed; reconcile before retrying any mutation.", false},
 	TransportInvalidResponse:       {Operational, "The SSH dispatcher response is invalid.", false},
-	HostVersionMismatch:            {Dependency, "This client and the host run different Brine builds, so nothing was sent. error.details names both builds and the brine upgrade command that installs this client's build on the host; or install the host's build here.", false},
+	HostVersionMismatch:            {Dependency, "This client and the host run different Brine builds, so nothing ran. error.details names both builds and the brine upgrade command that installs this client's build on the host; or install the host's build here.", false},
 	UpgradeRefused:                 {StateConflict, "The host upgrade changed nothing and reopened admission. error.details names the step and any unsettled operations with their reconcile commands; settle them, then run brine upgrade again.", false},
 	UpgradeRolledBack:              {Recovery, "The host upgrade failed at the step in error.details and restored the previous binary and control store. Admission is open again; fix the cause, then run brine upgrade again.", false},
 	UpgradeUnverified:              {Recovery, "The host upgrade committed, but the step in error.details failed afterwards. Do not roll back: deploys may already use the new store. Run brine upgrade again to finish, then brine diagnose.", false},
@@ -365,6 +365,12 @@ func Classify(err error) *Error {
 		return domain
 	}
 	return New(InternalError, err)
+}
+
+// HasCode reports whether err carries a domain error with the given code.
+func HasCode(err error, code Code) bool {
+	var domain *Error
+	return errors.As(err, &domain) && domain.Code() == code
 }
 
 func ExitCode(err error) int {

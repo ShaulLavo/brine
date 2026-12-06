@@ -64,6 +64,10 @@ type HostBinary struct {
 	Source string // revision only; the host binary reports its full source
 }
 
+// readHostBinary reads the binary enrollment installs. Tests replace it
+// because test binaries carry no VCS stamp.
+var readHostBinary = ReadHostBinary
+
 // ReadHostBinary refuses binaries from a modified tree or without a VCS
 // revision, since neither names a source a host can match.
 func ReadHostBinary(path string) (HostBinary, error) {

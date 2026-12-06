@@ -35,7 +35,7 @@ const MaxEventBytes = ops.MaxEventBytes
 const MaxPlanBytes = 16 << 20
 
 // SchemaVersion is the control schema this build reads and writes.
-const SchemaVersion = 38
+const SchemaVersion = 39
 
 // schemaVersion is what the store's checks compare against: the baseline plus
 // every migration. Tests that add the probe migration raise it with the step.

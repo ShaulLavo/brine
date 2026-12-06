@@ -39,6 +39,9 @@ func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, ope
 	defer func() { resultErr = timedOutAfter(ctx, resultErr) }()
 	state, err := openState(ctx, o.stateDir, stateReadOnly)
 	if err != nil {
+		if result.HasCode(err, result.HostVersionMismatch) {
+			return restore.SQLiteReceipt{}, err
+		}
 		return restore.SQLiteReceipt{}, sourceFailure("control_store_unavailable", err)
 	}
 	defer func() { _ = state.Close() }()

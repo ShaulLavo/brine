@@ -54,6 +54,7 @@ func executeHostServeFinalized(deps Dependencies, finalize func(error) error) er
 		server := dispatch.NewServer(deps.Version, collector).WithJobs(deps.HostJobs, deps.HostAuthorization)
 		server.Factory = deps.HostServerFactory
 		server.Identity = hostPingIdentity(deps)
+		server.Binding = &dispatch.Binding{Source: buildsource.FromSettings(deps.Version, deps.BuildSettings).Source}
 		server.Reconciler = deps.HostReconciler
 		server.Planner = deps.HostPlanner
 		server.Apps = deps.HostApps

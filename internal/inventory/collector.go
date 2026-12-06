@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/localexec"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -245,6 +246,9 @@ func (c Collector) collect(ctx context.Context, req collectionRequest) (target.S
 	var control *target.ControlInventory
 	if c.StateInventory != nil {
 		state, err := c.StateInventory(ctx)
+		if result.HasCode(err, result.HostVersionMismatch) {
+			return target.Snapshot{}, err
+		}
 		if err == nil && (state.Target == nil || *state.Target == s.Identity) {
 			control = &state
 			s.Generation = target.Known(state.Generation)

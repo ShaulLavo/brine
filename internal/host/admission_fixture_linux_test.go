@@ -21,6 +21,8 @@ import (
 func TestMain(m *testing.M) { os.Exit(runAdmissionFixture(m)) }
 
 func runAdmissionFixture(m *testing.M) (code int) {
+	// The test binary stands in for the installed one.
+	executables.installed = executables.running
 	if raw, err := os.ReadFile(admissionRoot + "/.test-namespace"); err == nil && string(raw) == "brine-host-tests-v1" {
 		return m.Run()
 	} // #nosec G304 -- Fixed namespace-only test marker; production gate remains active.

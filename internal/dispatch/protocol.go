@@ -23,12 +23,20 @@ const SchemaVersion = 1
 const RequestLimit = 2 << 20
 const ResponseLimit = 4 << 20
 
+// Request is one dispatcher request. Source is the sending client's source
+// identity. Every request except ping carries it, and the host runs the
+// request only when it equals the host's own source. The ping request never
+// carries it, so it stays the same for every host version.
 type Request struct {
 	SchemaVersion int             `json:"schema_version"`
 	Op            string          `json:"op"`
 	RequestID     string          `json:"request_id"`
 	Args          json.RawMessage `json:"args"`
+	Source        string          `json:"source,omitempty"`
 }
+
+// maxSourceBytes bounds a request's source: a version, "+" and a revision.
+const maxSourceBytes = 256
 
 type Class string
 
@@ -128,12 +136,25 @@ func ResolveCapability(ctx context.Context, op string) (Capability, bool) {
 var requestID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 func DecodeRequest(data []byte) (Request, error) {
+	request, decoded, err := decodeRequest(data, nil)
+	if err != nil {
+		return Request{}, err
+	}
+	if private, ok := decoded.(interface{ Clear() }); ok {
+		private.Clear()
+	}
+	return request, nil
+}
+
+func decodeEnvelope(data []byte) (Request, json.RawMessage, json.RawMessage, error) {
 	var request Request
-	invalid := func() (Request, error) { return Request{}, result.New(result.DispatchInvalidRequest, nil) }
+	invalid := func() (Request, json.RawMessage, json.RawMessage, error) {
+		return Request{}, nil, nil, result.New(result.DispatchInvalidRequest, nil)
+	}
 	if len(data) > RequestLimit {
 		return invalid()
 	}
-	fields, err := strictjson.Object(data, "schema_version", "op", "request_id", "args")
+	fields, err := strictjson.OptionalObject(data, []string{"schema_version", "op", "request_id", "args"}, []string{"source"})
 	if err != nil {
 		return invalid()
 	}
@@ -142,7 +163,7 @@ func DecodeRequest(data []byte) (Request, error) {
 		return invalid()
 	}
 	if request.SchemaVersion != SchemaVersion {
-		return Request{}, result.New(result.DispatchUnsupportedSchema, nil)
+		return Request{}, nil, nil, result.New(result.DispatchUnsupportedSchema, nil)
 	}
 	request.Op, err = strictjson.Value[string](fields["op"])
 	if err != nil {
@@ -152,19 +173,66 @@ func DecodeRequest(data []byte) (Request, error) {
 	if err != nil || !requestID.MatchString(request.RequestID) {
 		return invalid()
 	}
+	return request, fields["args"], fields["source"], nil
+}
+
+// decodeRequest parses the outer v1 envelope, checks source binding before
+// operation lookup or argument decoding, and then validates the operation's
+// arguments. Comparing source first keeps a build mismatch actionable even
+// when a newer or older build changed operations or argument shapes.
+func decodeRequest(data []byte, binding *Binding) (Request, any, error) {
+	invalid := func() (Request, any, error) { return Request{}, nil, result.New(result.DispatchInvalidRequest, nil) }
+	request, argsRaw, sourceRaw, err := decodeEnvelope(data)
+	if err != nil {
+		return Request{}, nil, err
+	}
+	if request.Op == "ping" && sourceRaw != nil {
+		return invalid()
+	}
+	if request.Op != "ping" && sourceRaw != nil {
+		source, ok := decodeSource(request.Op, sourceRaw)
+		if !ok {
+			return invalid()
+		}
+		request.Source = source
+		if binding.refuses(request) {
+			return Request{}, nil, result.New(result.HostVersionMismatch, nil)
+		}
+	}
 	entry, ok := operations[request.Op]
 	if !ok {
-		return Request{}, result.New(result.DispatchOperationRefused, nil)
+		return Request{}, nil, result.New(result.DispatchOperationRefused, nil)
 	}
-	decoded, err := entry.decode(fields["args"])
+	if request.Op != "ping" && sourceRaw == nil {
+		return invalid()
+	}
+	decoded, err := entry.decode(argsRaw)
 	if err != nil {
 		return invalid()
 	}
-	if private, ok := decoded.(interface{ Clear() }); ok {
-		private.Clear()
+	request.Args = append(json.RawMessage(nil), argsRaw...)
+	return request, decoded, nil
+}
+
+// decodeSource requires a bounded printable source on every request but ping,
+// and none on ping.
+func decodeSource(op string, raw json.RawMessage) (string, bool) {
+	if op == "ping" {
+		return "", raw == nil
 	}
-	request.Args = append(json.RawMessage(nil), fields["args"]...)
-	return request, nil
+	if raw == nil {
+		return "", false
+	}
+	source, err := strictjson.Value[string](raw)
+	if err != nil || source == "" || len(source) > maxSourceBytes {
+		return "", false
+	}
+	for _, r := range source {
+		if r <= ' ' || r == 0x7f {
+			return "", false
+		}
+	}
+	return source, true
 }
 
 func EncodeRequest(request Request) ([]byte, error) {
@@ -217,6 +285,10 @@ type Server struct {
 	Apps               AppOperations
 	Logs               LogReader
 	Identity           PingIdentity
+	// Binding, when set, refuses every request but ping whose source differs
+	// from this binary's, before the runtime factory takes any lease or opens
+	// the store. The production dispatcher always sets it.
+	Binding            *Binding
 	version            string
 	inventory          Inventory
 	jobs               JobOperations
@@ -224,6 +296,14 @@ type Server struct {
 	RestoreTests       RestoreTestOperations
 	SQLiteRetire       SQLiteRetireOperations
 	ArchiveMaintenance ArchiveMaintenanceOperations
+}
+
+// Binding is the source this dispatcher binds requests to; nil Source is a
+// binary that claims none and runs no request but ping.
+type Binding struct{ Source *string }
+
+func (b *Binding) refuses(request Request) bool {
+	return b != nil && request.Op != "ping" && (b.Source == nil || *b.Source != request.Source)
 }
 
 func NewServer(version string, inventory Inventory) *Server {
@@ -248,11 +328,14 @@ func (s *Server) Handle(ctx context.Context, stdin io.Reader) (result.Envelope, 
 		}
 		return fail(result.New(result.DispatchInvalidRequest, err))
 	}
-	request, err := DecodeRequest(data)
+	request, args, err := decodeRequest(data, s.Binding)
 	if err != nil {
 		return fail(err)
 	}
 	defer clear(request.Args)
+	if private, ok := args.(interface{ Clear() }); ok {
+		defer private.Clear()
+	}
 	command = "brine host " + request.Op
 	deadline := started.Add(RequestTimeout)
 	if OperationTimeout(request.Op) != RequestTimeout {
@@ -262,10 +345,6 @@ func (s *Server) Handle(ctx context.Context, stdin io.Reader) (result.Envelope, 
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return fail(err)
-	}
-	args, _ := operations[request.Op].decode(request.Args)
-	if private, ok := args.(interface{ Clear() }); ok {
-		defer private.Clear()
 	}
 	if preview, ok := args.(ReconcileArgs); ok && preview.DryRun {
 		ctx = context.WithValue(ctx, previewRequestKey{}, true)

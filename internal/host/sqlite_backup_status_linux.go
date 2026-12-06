@@ -52,7 +52,7 @@ func (r *sqliteBackupStatusReader) SQLiteBackupStatus(ctx context.Context, a dis
 		if ctx.Err() != nil {
 			return sqlitestatus.Status{}, ctx.Err()
 		}
-		return sqlitestatus.Status{}, result.New(result.PolicyRefused, nil)
+		return sqlitestatus.Status{}, wrapStateOpenError(err, result.PolicyRefused)
 	}
 	defer func() { err = errors.Join(err, state.Close()) }()
 	facts, err := state.ReadSQLiteStatus(ctx, a.App, a.Database)

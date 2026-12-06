@@ -33,7 +33,7 @@ func TestRemoteReconcileAcceptsBeforeObserverDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	args, _ := json.Marshal(dispatch.ReconcileArgs{DryRun: false})
-	request, _ := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: 1, Op: "reconcile", RequestID: "recovery", Args: args})
+	request, _ := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "reconcile", RequestID: "recovery", Args: args})
 	response, err := r.server.Handle(ctx, bytes.NewReader(request))
 	if err != nil || !response.OK {
 		t.Fatalf("recovery inherited observer deadline instead of accepting a detached job: %v", err)
@@ -55,7 +55,7 @@ func TestDetachedRecoveryOutlivesObserverAndIsPollable(t *testing.T) {
 	observer, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	args, _ := json.Marshal(dispatch.ReconcileArgs{DryRun: false})
-	request, _ := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: 1, Op: "reconcile", RequestID: "recovery", Args: args})
+	request, _ := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "reconcile", RequestID: "recovery", Args: args})
 	response, err := r.server.Handle(observer, bytes.NewReader(request))
 	if err != nil {
 		t.Fatal(err)

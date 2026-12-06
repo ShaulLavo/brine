@@ -24,7 +24,16 @@ type migration func(context.Context, *sql.Tx) error
 
 // migrations[i] moves version baselineVersion+i to baselineVersion+i+1. A
 // change that raises SchemaVersion appends its step here.
-var migrations = []migration{}
+var migrations = []migration{
+	// 38 -> 39: cutover fence for request binding. Pre-binding builds
+	// (0.1.76-dev, 0.1.77) lack the under-lease executable-inode check, so an
+	// old dispatcher frozen mid-execve at publish could wake up after admission
+	// reopens. Those builds fail closed before opening or mutating any store
+	// whose PRAGMA user_version != 38, so advancing user_version here fences
+	// every legacy binary while rollback still restores control.db.prev (v38)
+	// alongside brine.prev.
+	func(context.Context, *sql.Tx) error { return nil },
+}
 
 // migrate applies the steps after the database's current version, one
 // transaction per step, each setting PRAGMA user_version with its change.

@@ -82,7 +82,7 @@ func TestAppMachineGoldens(t *testing.T) {
 			calls := 0
 			deps.OperationClient = callFunc(func(ctx context.Context, _ transport.Target, req dispatch.Request) (result.Envelope, error) {
 				calls++
-				raw, e := dispatch.EncodeRequest(req)
+				raw, e := dispatch.EncodeRequest(boundRequest(req))
 				if e != nil {
 					t.Fatal(e)
 				}

@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/ShaulLavo/brine/internal/admission"
+	"github.com/ShaulLavo/brine/internal/hostupgrade"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
@@ -86,7 +87,34 @@ func acquireStateLease(ctx context.Context) (*admission.Lease, error) {
 		}
 		return nil, errors.Join(err, closeErr)
 	}
+	if err := runsInstalledBinary(); err != nil {
+		return nil, errors.Join(err, lease.Close())
+	}
 	return lease, nil
+}
+
+// executables names the file this process runs and the file the forced
+// command runs now. Tests point both at files they control.
+var executables = struct{ running, installed string }{"/proc/self/exe", hostupgrade.Binary}
+
+// runsInstalledBinary refuses a dispatcher that outlived an upgrade. Its
+// request passed the source check against the old build, but the updater has
+// since renamed another build over the installed path and reopened admission.
+// Under the lease the installed file cannot change, so a match here holds for
+// every store access the lease covers.
+func runsInstalledBinary() error {
+	running, err := os.Stat(executables.running)
+	if err != nil {
+		return err
+	}
+	installed, err := os.Stat(executables.installed)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(running, installed) {
+		return result.New(result.HostVersionMismatch, nil)
+	}
+	return nil
 }
 
 func openState(ctx context.Context, dir string, mode stateMode) (*gatedStore, error) {
@@ -95,6 +123,13 @@ func openState(ctx context.Context, dir string, mode stateMode) (*gatedStore, er
 		return nil, err
 	}
 	return openLeasedState(ctx, dir, mode, lease)
+}
+
+func wrapStateOpenError(err error, fallback result.Code) error {
+	if result.HasCode(err, result.HostVersionMismatch) {
+		return err
+	}
+	return result.New(fallback, err)
 }
 
 func openPassiveState(ctx context.Context, dir string) (passiveControlStore, error) {

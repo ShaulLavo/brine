@@ -70,7 +70,7 @@ type diagnoseTransport struct {
 func (f *diagnoseTransport) Call(ctx context.Context, _ transport.Target, request dispatch.Request) (result.Envelope, error) {
 	request.Args = bytes.Clone(request.Args)
 	f.requests = append(f.requests, request)
-	raw, e := dispatch.EncodeRequest(request)
+	raw, e := dispatch.EncodeRequest(boundRequest(request))
 	if e != nil {
 		return result.Envelope{}, e
 	}
@@ -141,13 +141,13 @@ func TestDiagnoseHostAndValidation(t *testing.T) {
 		t.Fatal("diagnose must be read-only")
 	}
 	for _, app := range []string{"", "demo"} {
-		request := dispatch.Request{SchemaVersion: 1, Op: "diagnose", RequestID: "fixture", Args: json.RawMessage(`{"app":"` + app + `"}`)}
+		request := dispatch.Request{Source: clientSource, SchemaVersion: 1, Op: "diagnose", RequestID: "fixture", Args: json.RawMessage(`{"app":"` + app + `"}`)}
 		raw, e := dispatch.EncodeRequest(request)
 		if e != nil {
 			t.Fatal(e)
 		}
 		var out, errout bytes.Buffer
-		err := Execute(Dependencies{Context: context.Background(), Stdin: bytes.NewReader(raw), Stdout: &out, Stderr: &errout, HostUID: func() int { return 1000 }, HostDiagnose: diagnosticServer().Diagnose}, []string{"host", "serve"})
+		err := Execute(Dependencies{Context: context.Background(), Stdin: bytes.NewReader(raw), Stdout: &out, Stderr: &errout, Version: "fixture", BuildSettings: clientBuild, HostUID: func() int { return 1000 }, HostDiagnose: diagnosticServer().Diagnose}, []string{"host", "serve"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +157,7 @@ func TestDiagnoseHostAndValidation(t *testing.T) {
 		}
 	}
 	for _, args := range []string{`{"app":"demo;id"}`, `{"app":null}`, `{"app":"demo","unit":"other.service"}`, `{}`, `{"app":"demo","app":"demo"}`} {
-		request := `{"schema_version":1,"op":"diagnose","request_id":"fixture","args":` + args + `}`
+		request := `{"schema_version":1,"op":"diagnose","request_id":"fixture","source":"fixture+test","args":` + args + `}`
 		if _, e := dispatch.DecodeRequest([]byte(request)); e == nil {
 			t.Fatal("accepted invalid diagnostic request")
 		}
