@@ -159,7 +159,7 @@ func decodeStatus(raw json.RawMessage) (jobs.Status, error) {
 	}
 	var outcome *ops.TaskOutcome
 	if value, ok := f["outcome"]; ok {
-		parsed, err := ops.DecodeTaskOutcome(op, value)
+		parsed, err := ops.DecodeWireTaskOutcome(op, value)
 		if err != nil {
 			return bad()
 		}

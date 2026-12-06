@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -202,12 +203,29 @@ func (g *sqliteHostGuard) supervisorHoldsLifetime(u unitState) bool {
 	return g.processInUnit(u, g.replicaUnit())
 }
 
+// processInUnit proves that the unit's main process runs in the unit's own
+// cgroup or one below it. A Podman Quadlet unit's main process is conmon,
+// which Podman moves into the unit's runtime child cgroup.
 func (g *sqliteHostGuard) processInUnit(u unitState, unit string) bool {
 	if u.MainPID == 0 || u.ControlGroup == "" || !strings.HasSuffix(u.ControlGroup, "/"+unit) {
 		return false
 	}
 	raw, err := os.ReadFile(filepath.Join(g.host.proc(), strconv.FormatUint(u.MainPID, 10), "cgroup"))
-	return err == nil && len(raw) < 4096 && strings.TrimSpace(string(raw)) == "0::"+u.ControlGroup
+	if err != nil || len(raw) >= 4096 {
+		return false
+	}
+	group, unified := strings.CutPrefix(strings.TrimSpace(string(raw)), "0::")
+	return unified && cgroupWithin(group, u.ControlGroup)
+}
+
+// cgroupWithin reports whether group is unit's cgroup or a descendant. Both
+// must be clean absolute paths, so a sibling, a parent slice or a lookalike
+// name such as notes.service-evil never matches.
+func cgroupWithin(group, unit string) bool {
+	if !strings.HasPrefix(unit, "/") || path.Clean(unit) != unit || path.Clean(group) != group || strings.ContainsRune(group, '\n') {
+		return false
+	}
+	return group == unit || strings.HasPrefix(group, unit+"/")
 }
 
 func (h sqlitePreparationHost) proc() string {

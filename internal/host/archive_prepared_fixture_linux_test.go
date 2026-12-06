@@ -337,7 +337,8 @@ func finishRemovalSource(t *testing.T, r *sqlitePrepRig, executor *sqlitePrepExe
 	}
 	r.source, r.exec = raw, executor
 	executor.units[r.replicaUnit()] = "stopped"
-	r.writeProc(fmt.Sprintf("%d/cgroup", sqlitePrepWriterPID), "0::/user.slice/app.slice/hello.service\n")
+	// Podman runs conmon, the Quadlet unit's main process, in the unit's runtime child cgroup.
+	r.writeProc(fmt.Sprintf("%d/cgroup", sqlitePrepWriterPID), "0::/user.slice/app.slice/hello.service/runtime\n")
 	r.remote = newSQLitePrepRemote(t)
 }
 
