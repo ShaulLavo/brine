@@ -16,9 +16,12 @@ import (
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/localexec"
+	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
+	"github.com/ShaulLavo/brine/internal/reconcile"
 	"github.com/ShaulLavo/brine/internal/replicapermits"
 	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/store"
@@ -356,5 +359,88 @@ func TestPersistentPreparedRefusesActiveReplicaUntilControlSyncReady(t *testing.
 	synced.Store(true)
 	if ready, err := fixture.preparation.PersistentPrepared(ctx, "initial", fixture.planned, fixture.desired); !ready || err != nil {
 		t.Fatalf("control socket txid=1: ready=%v err=%v, want true nil", ready, err)
+	}
+}
+
+// Dry-run preview runs without the host mutation lock, so composePreviewRuntime
+// must wire previewReplicaServices and never send POST /sync to Litestream when
+// preview recovery calls PersistentPrepared.
+func TestPreviewReconcileDoesNotSendLitestreamSyncPost(t *testing.T) {
+	ctx := t.Context()
+	gateDirectory(t)
+	fixture := newPreparationFixture(t)
+	if err := fixture.preparation.PreparePersistent(ctx, "initial", fixture.planned, fixture.desired); err != nil {
+		t.Fatal(err)
+	}
+	sockDir := filepath.Join(fixture.preparation.StateRoot, "replication", string(fixture.fact.Database.ReplicaBindingID))
+	if err := os.MkdirAll(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(sockDir, "control.sock")
+	if len(sockPath) > 107 {
+		shortRoot, err := os.MkdirTemp("/tmp", "brine-prev-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(shortRoot) })
+		sockDir = filepath.Join(shortRoot, "replication", string(fixture.fact.Database.ReplicaBindingID))
+		if err := os.MkdirAll(sockDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sockPath = filepath.Join(sockDir, "control.sock")
+	}
+	var syncPosts atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/sync", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			syncPosts.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"txid":1}`))
+	})
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
+	go func() { _ = server.Serve(ln) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	rt, err := composePreviewRuntime(ctx, previewDeps{
+		runner:        enrolledRunner{uid: 1000, home: fixture.preparation.Home, stateDir: fixture.preparation.StateRoot},
+		authenticated: "deploy",
+		loader:        &fakePolicy{},
+		loadKey:       func(context.Context) ([]byte, error) { return make([]byte, 32), nil },
+		loadRequester: func(context.Context, string) (string, error) { return "deploy", nil },
+		execRunner:    localexec.ExecRunner{},
+		systemd:       fixture.manager,
+		inventory:     func(context.Context, *store.Store) (dispatch.Inventory, error) { return nil, nil },
+	})
+	if err != nil {
+		t.Fatalf("composePreviewRuntime failed: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+
+	rec, ok := rt.Reconciler.(readOnlyReconciler).inner.(reconcile.Reconciler)
+	if !ok {
+		t.Fatalf("unexpected reconciler type %T", rt.Reconciler)
+	}
+	exec, err := rec.ExecutorFor(ctx, ops.Operation{ID: "initial"}, fixture.planned, fixture.desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewPrep, ok := exec.PersistentData.(DataPreparation)
+	if !ok {
+		t.Fatalf("unexpected PersistentData type %T", exec.PersistentData)
+	}
+	if _, ok := previewPrep.Services.(previewReplicaServices); !ok {
+		t.Fatalf("preview runtime wired %T, want previewReplicaServices", previewPrep.Services)
+	}
+	previewPrep.State = fixture.preparation.State
+	previewPrep.Permits = fixture.preparation.Permits
+	if ready, err := previewPrep.PersistentPrepared(ctx, "initial", fixture.planned, fixture.desired); ready || !errors.Is(err, replication.ErrPermit) {
+		t.Fatalf("preview PersistentPrepared: ready=%v err=%v, want false ErrPermit", ready, err)
+	}
+	if syncPosts.Load() != 0 {
+		t.Fatalf("preview sent %d POST /sync requests, want 0", syncPosts.Load())
 	}
 }
