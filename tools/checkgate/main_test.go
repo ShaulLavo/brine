@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ShaulLavo/standards/go/baseline"
 )
 
 func TestRules(t *testing.T) {
@@ -55,13 +59,25 @@ func TestRules(t *testing.T) {
 }
 
 func TestRatchetCountsAndMissingBaseline(t *testing.T) {
-	findings := []finding{{Key: "old"}, {Key: "old"}, {Key: "new"}}
-	got := additions(findings, map[string]int{"old": 1})
-	if len(got) != 2 || got[0].Key != "old" || got[1].Key != "new" {
-		t.Fatalf("ratchet permitted another copy: %v", got)
+	scan, diags := baseline.ValidateScan(baseline.ScanResult{
+		Inputs:   1,
+		Coverage: baseline.CoverageFull,
+		Records: []baseline.ScanRecord{
+			{Key: "new", Measure: 1},
+			{Key: "old", Measure: 2},
+		},
+	})
+	if len(diags) != 0 {
+		t.Fatalf("unexpected scan diagnostics: %v", diags)
 	}
-	if _, err := readBaseline(filepath.Join(t.TempDir(), "missing.json"), false); err == nil {
-		t.Fatal("missing baseline must fail closed")
+	baseJSON := []byte(`{"entries":[{"key":"old","allowance":1,"reason":"existing finding"}]}`)
+	cmp := baseline.Compare(scan, baseJSON, baseJSON)
+	if cmp.Verdict != "findings" {
+		t.Fatalf("ratchet permitted growth or new key: %+v", cmp)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"rules", "--root", t.TempDir(), "--baseline", filepath.Join(t.TempDir(), "missing.json")}, &stdout, &stderr); code != baseline.ExitError {
+		t.Fatalf("missing baseline exit = %d, want %d (%s)", code, baseline.ExitError, stderr.String())
 	}
 }
 
@@ -117,8 +133,22 @@ func TestDuplicatesRatchetUsesContentNotLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(additions(changed, map[string]int{first[0].Key: 1})) != 1 {
-		t.Fatal("changed clone escaped the gate")
+	scan, diags := baseline.ValidateScan(baseline.ScanResult{
+		Inputs:   1,
+		Coverage: baseline.CoverageFull,
+		Records:  []baseline.ScanRecord{{Key: changed[0].Key, Measure: 1}},
+	})
+	if len(diags) != 0 {
+		t.Fatalf("unexpected scan diagnostics: %v", diags)
+	}
+	baseJSON, err := json.Marshal(map[string]any{
+		"entries": []map[string]any{{"key": first[0].Key, "allowance": 1, "reason": "existing clone"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmp := baseline.Compare(scan, baseJSON, baseJSON); cmp.Verdict != "findings" {
+		t.Fatalf("changed clone escaped the gate: %+v", cmp)
 	}
 	if _, err := duplicateFindings(root, []byte(`{}`)); err == nil {
 		t.Fatal("missing Issues is not a clean report")
@@ -157,34 +187,114 @@ func TestRuleWalkIncludesOtherOSAndIgnoresScratch(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".tmp", "invalid.go"), []byte("not Go"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ruleFindings(root)
+	got, fileCount, err := ruleFindings(root)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if fileCount != 1 {
+		t.Fatalf("scanned file count = %d, want 1", fileCount)
 	}
 	if len(got) != 1 || !strings.HasPrefix(got[0].Key, "weak-random|") {
 		t.Fatalf("platform-specific production file escaped checks: %v", got)
 	}
 }
 
-func TestRunRejectsNewRuleAndAcceptsExplicitBaseline(t *testing.T) {
+func initTestRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
 	root := t.TempDir()
-	file := filepath.Join(root, "unsafe.go")
-	if err := os.WriteFile(file, []byte("package example\nimport \"math/rand\"\n"), 0600); err != nil {
+	for rel, content := range files {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...) // #nosec G204 -- Fixed git command in isolated test repository.
+		cmd.Dir = root
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.invalid",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.invalid",
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("init", "-b", "main")
+	git("add", ".")
+	git("commit", "-m", "base")
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	return root
+}
+
+func TestRunRejectsNewRuleAcceptsCommittedBaselineAndShrinksStale(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "")
+	t.Setenv("GITHUB_EVENT_NAME", "")
+	unsafeSource := "package example\nimport \"math/rand\"\n"
+	found, err := scanFile("unsafe.go", []byte(unsafeSource))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("scanFile(unsafe.go) = %v, %v", found, err)
+	}
+	baseJSON, err := json.Marshal(map[string]any{
+		"entries": []map[string]any{{"key": found[0].Key, "allowance": 1, "reason": "seeded legacy finding"}},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	baseline := filepath.Join(t.TempDir(), "rules.json")
-	if err := os.WriteFile(baseline, []byte("{}\n"), 0600); err != nil {
+	root := initTestRepo(t, map[string]string{
+		"unsafe.go":             unsafeSource,
+		".baselines/rules.json": string(baseJSON) + "\n",
+	})
+	baselineFile := filepath.Join(root, ".baselines/rules.json")
+	args := []string{"rules", "--root", root, "--baseline", baselineFile}
+
+	var stdout, stderr bytes.Buffer
+	if code := run(args, &stdout, &stderr); code != baseline.ExitPass {
+		t.Fatalf("committed baseline should pass: exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+
+	// Introducing a second violation must fail.
+	extra := filepath.Join(root, "extra.go")
+	if err := os.WriteFile(extra, []byte(unsafeSource), 0600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"rules", "--root", root, "--baseline", baseline}
-	if err := run(args); err == nil {
-		t.Fatal("a newly introduced rule violation must fail the CLI")
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(args, &stdout, &stderr); code != baseline.ExitFindings {
+		t.Fatalf("new finding must fail with exit 1: exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
-	if err := run(append(args, "--write-baseline")); err != nil {
+	if err := os.Remove(extra); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(args); err != nil {
+
+	// Removing the seeded violation makes the baseline stale; --shrink removes the stale entry.
+	if err := os.WriteFile(filepath.Join(root, "unsafe.go"), []byte("package example\n"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(args, &stdout, &stderr); code != baseline.ExitFindings {
+		t.Fatalf("stale baseline must fail with exit 1: exit=%d", code)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(append(args, "--shrink"), &stdout, &stderr); code != baseline.ExitPass {
+		t.Fatalf("--shrink must clean stale entry: exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	shrunk, err := os.ReadFile(baselineFile) // #nosec G304 -- Isolated temporary test baseline file.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(shrunk), found[0].Key) {
+		t.Fatalf("--shrink did not remove stale entry: %s", shrunk)
 	}
 }
 
@@ -199,53 +309,49 @@ func TestDeadcodeFailsClosedOnIncompleteRecords(t *testing.T) {
 	}
 }
 
-func TestReadBaselineReasonedEntriesEnforceCountAndReason(t *testing.T) {
-	dir := t.TempDir()
-	valid := filepath.Join(dir, "valid.json")
-	if err := os.WriteFile(valid, []byte(`{"k":{"count":1,"reason":"interface mirror"}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	counts, err := readBaseline(valid, true)
-	if err != nil || counts["k"] != 1 {
-		t.Fatalf("readBaseline(valid) = %v, %v", counts, err)
-	}
-	if got := additions([]finding{{Key: "k"}, {Key: "k"}}, counts); len(got) != 1 {
-		t.Fatalf("extra matching finding escaped reasoned count cap: %v", got)
+func TestSharedBaselineRejectsInvalidEntries(t *testing.T) {
+	scan, diags := baseline.ValidateScan(baseline.ScanResult{
+		Inputs:   1,
+		Coverage: baseline.CoverageFull,
+		Records:  []baseline.ScanRecord{{Key: "k", Measure: 1}},
+	})
+	if len(diags) != 0 {
+		t.Fatalf("unexpected scan diagnostics: %v", diags)
 	}
 	for _, bad := range []string{
 		`{"k":1}`,
-		`{"k":{"count":1,"reason":"   "}}`,
-		`{"k":{"count":0,"reason":"zero"}}`,
-		`{"k":{"count":1,"reason":"ok","extra":true}}`,
+		`{"entries":[{"key":"k","allowance":1,"reason":"   "}]}`,
+		`{"entries":[{"key":"k","allowance":0,"reason":"zero"}]}`,
+		`{"entries":[{"key":"","allowance":1,"reason":"empty key"}]}`,
 	} {
-		path := filepath.Join(dir, "bad.json")
-		if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := readBaseline(path, true); err == nil {
-			t.Fatalf("invalid reasoned baseline accepted: %s", bad)
+		cmp := baseline.Compare(scan, []byte(bad), []byte(bad))
+		if cmp.Verdict != "invalid" {
+			t.Fatalf("invalid baseline accepted (%s): %+v", bad, cmp)
 		}
 	}
 }
 
-func TestDuplicatesRefusesWriteBaselineAndAllowlist(t *testing.T) {
+func TestDuplicatesRefusesAllowlistAndUnknownFlags(t *testing.T) {
 	dir := t.TempDir()
 	report := filepath.Join(dir, "dupl.json")
-	baseline := filepath.Join(dir, "duplicates.json")
+	baselineFile := filepath.Join(dir, "duplicates.json")
 	allow := filepath.Join(dir, "allow.json")
 	if err := os.WriteFile(report, []byte(`{"Issues":[]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(baseline, []byte("{}\n"), 0600); err != nil {
+	if err := os.WriteFile(baselineFile, []byte(`{"entries":[]}`+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(allow, []byte(`{"k":"reason"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"duplicates", "--input", report, "--baseline", baseline, "--write-baseline"}); err == nil {
-		t.Fatal("duplicates --write-baseline must be refused")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"duplicates", "--input", report, "--baseline", baselineFile, "--write-baseline"}, &stdout, &stderr); code != baseline.ExitError {
+		t.Fatalf("--write-baseline must be rejected: exit=%d", code)
 	}
-	if err := run([]string{"duplicates", "--input", report, "--baseline", baseline, "--allow", allow}); err == nil {
-		t.Fatal("duplicates --allow must be refused")
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"duplicates", "--input", report, "--baseline", baselineFile, "--allow", allow}, &stdout, &stderr); code != baseline.ExitError {
+		t.Fatalf("duplicates --allow must be refused: exit=%d", code)
 	}
 }

@@ -13,12 +13,17 @@ import (
 	"go/parser"
 	"go/scanner"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/ShaulLavo/standards/go/baseline"
+	"github.com/ShaulLavo/standards/go/tools"
 )
 
 type finding struct {
@@ -27,165 +32,148 @@ type finding struct {
 }
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string) error {
+func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		return errors.New("usage: checkgate rules|deadcode|duplicates [flags]")
+		_, _ = fmt.Fprintln(stderr, "usage: checkgate rules|deadcode|duplicates|golangci-bin [flags]")
+		return baseline.ExitError
+	}
+	if args[0] == "golangci-bin" {
+		return runGolangciBin(args[1:], stdout, stderr)
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	flags.SetOutput(stderr)
 	root := flags.String("root", ".", "source root")
 	input := flags.String("input", "", "tool JSON report")
-	baseline := flags.String("baseline", "", "reviewed finding counts")
+	baselinePath := flags.String("baseline", "", "reviewed baseline JSON file")
 	allow := flags.String("allow", "", "deliberate unreachable symbols and reasons")
-	write := flags.Bool("write-baseline", false, "explicitly replace the baseline for review")
+	shrink := flags.Bool("shrink", false, "remove stale baseline entries and lower allowances")
 	if err := flags.Parse(args[1:]); err != nil {
-		return err
+		return baseline.ExitError
 	}
-	if *baseline == "" || flags.NArg() != 0 {
-		return errors.New("a baseline path and no positional arguments are required")
+	if *baselinePath == "" || flags.NArg() != 0 {
+		_, _ = fmt.Fprintln(stderr, "a baseline path and no positional arguments are required")
+		return baseline.ExitError
 	}
 	if *allow != "" && args[0] != "deadcode" {
-		return errors.New("--allow is only supported for deadcode")
+		_, _ = fmt.Fprintln(stderr, "--allow is only supported for deadcode")
+		return baseline.ExitError
 	}
-	if *write && args[0] == "duplicates" {
-		return errors.New("duplicates baselines require a reason per entry; --write-baseline is unsupported")
-	}
-	var findings []finding
-	var err error
-	if args[0] == "rules" {
-		findings, err = ruleFindings(*root)
-	} else {
-		data, readErr := os.ReadFile(*input) // #nosec G703 -- Explicit operator-selected tool report, not a host request.
-		if readErr != nil {
-			return readErr
-		}
-		switch args[0] {
-		case "deadcode":
-			findings, err = deadcodeFindings(data)
-		case "duplicates":
-			findings, err = duplicateFindings(*root, data)
-		default:
-			return fmt.Errorf("unknown check %q", args[0])
-		}
-	}
+	findings, inputs, err := collectFindings(args[0], *root, *input)
 	if err != nil {
-		return err
+		_, _ = fmt.Fprintln(stderr, err)
+		return baseline.ExitError
 	}
 	if *allow != "" {
-		data, readErr := os.ReadFile(*allow) // #nosec G703 -- Explicit operator-selected reviewed allowlist.
-		if readErr != nil {
-			return readErr
-		}
-		var symbols map[string]string
-		if err := json.Unmarshal(data, &symbols); err != nil {
-			return err
-		}
-		if symbols == nil {
-			return errors.New("allowlist must be an object")
-		}
-		for symbol, reason := range symbols {
-			if symbol == "" || strings.TrimSpace(reason) == "" {
-				return errors.New("every allowed symbol needs a reason")
-			}
+		symbols, allowErr := readAllowlist(*allow)
+		if allowErr != nil {
+			_, _ = fmt.Fprintln(stderr, allowErr)
+			return baseline.ExitError
 		}
 		findings = filterAllowed(findings, symbols)
 	}
-	if *write {
-		counts := make(map[string]int)
-		for _, f := range findings {
-			counts[f.Key]++
-		}
-		data, marshalErr := json.MarshalIndent(counts, "", "  ")
-		if marshalErr != nil {
-			return marshalErr
-		}
-		return os.WriteFile(*baseline, append(data, '\n'), 0600) // #nosec G703 -- Only the explicit baseline-maintenance flag writes this operator-selected file.
+	return judgeFindings(*root, *baselinePath, *shrink, findings, inputs, stdout, stderr)
+}
+
+func runGolangciBin(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		_, _ = fmt.Fprintln(stderr, "golangci-bin takes no arguments")
+		return baseline.ExitError
 	}
-	counts, err := readBaseline(*baseline, args[0] == "duplicates")
+	bin, err := tools.ResolveGolangciLint("")
 	if err != nil {
-		return err
+		_, _ = fmt.Fprintln(stderr, err)
+		return baseline.ExitError
 	}
-	newFindings := additions(findings, counts)
-	for _, f := range newFindings {
-		fmt.Printf("%s:%d: %s [%s]\n", f.File, f.Line, f.Detail, f.Key)
-	}
-	fmt.Printf("%s: %d findings, %d baseline, %d new\n", args[0], len(findings), len(findings)-len(newFindings), len(newFindings))
-	if len(newFindings) != 0 {
-		return errors.New("new findings require a fix, not automatic rebaselining")
-	}
-	return nil
+	_, _ = fmt.Fprintln(stdout, bin)
+	return baseline.ExitPass
 }
 
-func parseBaselineCount(raw json.RawMessage, requireReason bool) (int, error) {
-	if !requireReason {
-		var count int
-		if err := json.Unmarshal(raw, &count); err == nil {
-			return positiveCount(count)
-		}
+func collectFindings(kind, root, input string) ([]finding, int, error) {
+	if kind == "rules" {
+		return ruleFindings(root)
 	}
-	var entry struct {
-		Count  int    `json:"count"`
-		Reason string `json:"reason"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&entry); err != nil {
-		return 0, err
-	}
-	if dec.More() {
-		return 0, errors.New("unexpected trailing tokens in baseline entry")
-	}
-	if strings.TrimSpace(entry.Reason) == "" {
-		return 0, errors.New("reasoned baseline entries require a non-empty reason")
-	}
-	return positiveCount(entry.Count)
-}
-
-func positiveCount(count int) (int, error) {
-	if count <= 0 {
-		return 0, errors.New("baseline counts must be positive")
-	}
-	return count, nil
-}
-
-func readBaseline(path string, requireReason bool) (map[string]int, error) {
-	data, err := os.ReadFile(path) // #nosec G304 G703 -- Explicit operator-selected baseline file.
+	data, err := os.ReadFile(input) // #nosec G304 G703 -- Explicit operator-selected tool report, not a host request.
 	if err != nil {
-		return nil, err
+		return nil, 0, fmt.Errorf("read %s report: %w", kind, err)
 	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, err
+	switch kind {
+	case "deadcode":
+		findings, parseErr := deadcodeFindings(data)
+		return findings, 1, parseErr
+	case "duplicates":
+		findings, parseErr := duplicateFindings(root, data)
+		return findings, 1, parseErr
+	default:
+		return nil, 0, fmt.Errorf("unknown check %q", kind)
 	}
-	if raw == nil {
-		return nil, errors.New("baseline must be an object")
-	}
-	counts := make(map[string]int, len(raw))
-	for key, value := range raw {
-		count, err := parseBaselineCount(value, requireReason)
-		if err != nil {
-			return nil, fmt.Errorf("baseline %q: %w", key, err)
-		}
-		counts[key] = count
-	}
-	return counts, nil
 }
 
-func additions(findings []finding, baseline map[string]int) []finding {
-	seen := make(map[string]int)
-	var added []finding
+func readAllowlist(path string) (map[string]string, error) {
+	data, err := os.ReadFile(path) // #nosec G304 G703 -- Explicit operator-selected reviewed allowlist.
+	if err != nil {
+		return nil, fmt.Errorf("read allowlist: %w", err)
+	}
+	var symbols map[string]string
+	if err := json.Unmarshal(data, &symbols); err != nil {
+		return nil, fmt.Errorf("parse allowlist: %w", err)
+	}
+	if symbols == nil {
+		return nil, errors.New("allowlist must be an object")
+	}
+	for symbol, reason := range symbols {
+		if symbol == "" || strings.TrimSpace(reason) == "" {
+			return nil, errors.New("every allowed symbol needs a reason")
+		}
+	}
+	return symbols, nil
+}
+
+func judgeFindings(root, baselinePath string, shrink bool, findings []finding, inputs int, stdout, stderr io.Writer) int {
+	counts := make(map[string]int, len(findings))
+	details := make(map[string]string, len(findings))
 	for _, f := range findings {
-		seen[f.Key]++
-		if seen[f.Key] > baseline[f.Key] {
-			added = append(added, f)
+		counts[f.Key]++
+		if _, exists := details[f.Key]; !exists {
+			details[f.Key] = fmt.Sprintf("%s:%d: %s", f.File, f.Line, f.Detail)
 		}
 	}
-	return added
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	records := make([]baseline.ScanRecord, 0, len(keys))
+	for _, k := range keys {
+		records = append(records, baseline.ScanRecord{Key: k, Measure: counts[k]})
+	}
+	valid, diags := baseline.ValidateScan(baseline.ScanResult{
+		Inputs:   inputs,
+		Coverage: baseline.CoverageFull,
+		Records:  records,
+	})
+	if len(diags) != 0 {
+		for _, d := range diags {
+			_, _ = fmt.Fprintln(stderr, d.Message)
+		}
+		return baseline.ExitError
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return baseline.ExitError
+	}
+	return baseline.Judge(valid, baseline.JudgeOptions{
+		Cwd:          absRoot,
+		BaselinePath: baselinePath,
+		Shrink:       shrink,
+		Env:          baseline.EnvironMap(),
+		Details:      details,
+		Stdout:       stdout,
+		Stderr:       stderr,
+	})
 }
 
 func filterAllowed(findings []finding, allow map[string]string) []finding {
@@ -198,13 +186,14 @@ func filterAllowed(findings []finding, allow map[string]string) []finding {
 	return kept
 }
 
-func ruleFindings(root string) ([]finding, error) {
+func ruleFindings(root string) ([]finding, int, error) {
 	tree, err := os.OpenRoot(root)
 	if err != nil {
-		return nil, err
+		return nil, 0, fmt.Errorf("open source root: %w", err)
 	}
 	defer func() { _ = tree.Close() }()
 	var findings []finding
+	files := 0
 	// #nosec G703 -- Scanning the operator-selected checkout is the purpose of this local tool.
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -219,19 +208,20 @@ func ruleFindings(root string) ([]finding, error) {
 		if !strings.HasSuffix(path, ".go") {
 			return nil
 		}
-		name, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
+		files++
+		name, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return fmt.Errorf("relative path %s: %w", path, relErr)
 		}
-		data, err := tree.ReadFile(name)
-		if err != nil {
-			return err
+		data, readErr := tree.ReadFile(name)
+		if readErr != nil {
+			return fmt.Errorf("read %s: %w", name, readErr)
 		}
-		found, err := scanFile(filepath.ToSlash(name), data)
+		found, scanErr := scanFile(filepath.ToSlash(name), data)
 		findings = append(findings, found...)
-		return err
+		return scanErr
 	})
-	return findings, err
+	return findings, files, err
 }
 
 func scanFile(name string, data []byte) ([]finding, error) {
