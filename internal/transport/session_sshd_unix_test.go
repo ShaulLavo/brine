@@ -748,7 +748,7 @@ func TestRealSSHDDeadMasterInvalidationAndLostApplyNoRetransmit(t *testing.T) {
 	planID := "sha256:" + strings.Repeat("a", 64)
 	idemKey := strings.Repeat("b", 32)
 	applyArgs, _ := json.Marshal(dispatch.ApplyArgs{PlanID: planID, IdempotencyKey: idemKey})
-	applyReq := dispatch.Request{SchemaVersion: 1, Op: "apply", RequestID: "apply-1", Args: applyArgs}
+	applyReq := dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "apply", RequestID: "apply-1", Args: applyArgs}
 
 	if _, err := sess.Call(context.Background(), target, applyReq); result.Classify(err).Code() != result.TransportFailure {
 		t.Fatalf("expected TransportFailure on lost apply ack, got %v", err)
@@ -766,7 +766,7 @@ func TestRealSSHDDeadMasterInvalidationAndLostApplyNoRetransmit(t *testing.T) {
 
 	// Caller explicitly recovers via deploy_operation lookup + operation status on a fresh master.
 	lookupArgs, _ := json.Marshal(dispatch.DeploymentOperationQuery{PlanID: planID, Kind: ops.Deploy, Key: idemKey})
-	lookupResp, err := sess.Call(context.Background(), target, dispatch.Request{SchemaVersion: 1, Op: "deploy_operation", RequestID: "lookup-1", Args: lookupArgs})
+	lookupResp, err := sess.Call(context.Background(), target, dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "deploy_operation", RequestID: "lookup-1", Args: lookupArgs})
 	if err != nil || !lookupResp.OK {
 		t.Fatalf("deploy_operation lookup failed: %+v %v", lookupResp, err)
 	}
@@ -775,7 +775,7 @@ func TestRealSSHDDeadMasterInvalidationAndLostApplyNoRetransmit(t *testing.T) {
 		t.Fatalf("recovered op = %+v, want %s", lookupResp.Data, recordedOpID)
 	}
 	statusArgs, _ := json.Marshal(dispatch.OperationArgs{OperationID: recordedOpID})
-	statusResp, err := sess.Call(context.Background(), target, dispatch.Request{SchemaVersion: 1, Op: "operation", RequestID: "status-1", Args: statusArgs})
+	statusResp, err := sess.Call(context.Background(), target, dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "operation", RequestID: "status-1", Args: statusArgs})
 	if err != nil || !statusResp.OK {
 		t.Fatalf("operation status failed: %+v %v", statusResp, err)
 	}

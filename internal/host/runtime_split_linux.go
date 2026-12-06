@@ -333,7 +333,7 @@ func composeReadOnlyRuntime(ctx context.Context, op string, deps readOnlyDeps) (
 func composeReadOnlyStatus(ctx context.Context, deps readOnlyDeps) (*Runtime, error) {
 	passive, err := openPassiveState(ctx, deps.runner.stateDir)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	collector, err := buildPassiveInventory(ctx, deps, passive)
 	if err != nil {
@@ -383,7 +383,7 @@ func composeReadOnlyDeployOperation(ctx context.Context, deps readOnlyDeps) (*Ru
 	}
 	state, err := openState(ctx, deps.runner.stateDir, stateReadOnly)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	service := Service{Store: state.Store, Requester: requester}
 	return &Runtime{
@@ -399,7 +399,7 @@ func composeReadOnlyDeployReview(ctx context.Context, deps readOnlyDeps) (*Runti
 	}
 	state, err := openState(ctx, deps.runner.stateDir, stateReadOnly)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	if _, err := deps.loader.Load(ctx); err != nil {
 		return nil, errors.Join(result.New(result.DependencyMissing, err), state.Close())
@@ -493,7 +493,7 @@ func openReadOnlyArchiveService(ctx context.Context, deps readOnlyDeps) (Service
 	}
 	state, err := openState(ctx, deps.runner.stateDir, stateReadOnly)
 	if err != nil {
-		return Service{}, localexec.Session{}, nil, result.New(result.DependencyMissing, err)
+		return Service{}, localexec.Session{}, nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	if _, err := deps.loader.Load(ctx); err != nil {
 		return Service{}, localexec.Session{}, nil, errors.Join(result.New(result.DependencyMissing, err), state.Close())
@@ -537,18 +537,22 @@ func buildReadOnlyInventory(ctx context.Context, deps readOnlyDeps, state *store
 // openMetadataPlanRuntime opens current-only read/write control metadata and
 // read-only inventory for saved-plan operations without storage probes, Caddy
 // mutator, or startup permits.
-func openMetadataPlanRuntime(ctx context.Context, _ string, authenticated string) (_ *Runtime, err error) {
+func openMetadataPlanRuntime(ctx context.Context, _ string, authenticated string) (*Runtime, error) {
 	runner, err := enrolledIdentity()
 	if err != nil {
 		return nil, err
 	}
+	return composeMetadataPlanRuntime(ctx, runner, authenticated)
+}
+
+func composeMetadataPlanRuntime(ctx context.Context, runner enrolledRunner, authenticated string) (_ *Runtime, err error) {
 	session, err := localexec.NewSession(localexec.ExecRunner{}, runner.uid, runner.home, time.Minute)
 	if err != nil {
 		return nil, result.New(result.DependencyMissing, err)
 	}
 	state, err := openState(ctx, runner.stateDir, stateMutating)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	defer func() {
 		if err != nil {
@@ -675,7 +679,7 @@ func composeMetadataSubmitRuntime(ctx context.Context, op string, deps metadataS
 	}
 	state, err := openState(ctx, deps.runner.stateDir, stateMutating)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	defer func() {
 		if err != nil {

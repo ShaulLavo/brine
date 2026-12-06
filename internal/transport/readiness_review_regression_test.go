@@ -59,7 +59,7 @@ func reviewReadinessTransportCase(t *testing.T, wildcard bool) {
 	runner := &reviewReadinessRunner{t: t, p: p}
 	c := Client{KnownHostsDir: filepath.Join(t.TempDir(), "pins"), Runner: runner, LookPath: func(string) (string, error) { return "/fixture/ssh", nil }}
 	start := time.Now()
-	response, err := c.Call(t.Context(), validTarget(), dispatch.Request{SchemaVersion: 1, Op: "readiness", RequestID: "fixture", Args: json.RawMessage(`{}`)})
+	response, err := c.Call(t.Context(), validTarget(), dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "readiness", RequestID: "fixture", Args: json.RawMessage(`{}`)})
 	if runner.calls != 1 {
 		t.Fatal("retried readiness")
 	}

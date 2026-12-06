@@ -37,7 +37,7 @@ func TestJobClassesAndPolicy(t *testing.T) {
 				t.Fatalf("class=%s known=%v", class, ok)
 			}
 			stub := &jobStub{}
-			input, _ := EncodeRequest(Request{SchemaVersion: 1, Op: tc.op, RequestID: "req1", Args: json.RawMessage(tc.args)})
+			input, _ := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: 1, Op: tc.op, RequestID: "req1", Args: json.RawMessage(tc.args)})
 			server := NewServer("test", nil).WithJobs(stub, func(_ context.Context, class Class) error {
 				if class != ReadOnly {
 					return result.New(result.PolicyRefused, nil)
@@ -68,7 +68,7 @@ func TestJobClassesAndPolicy(t *testing.T) {
 
 func TestApplyClosedWithoutPolicy(t *testing.T) {
 	stub := &jobStub{}
-	input := `{"schema_version":1,"op":"apply","request_id":"req1","args":{"plan_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","idempotency_key":"key1"}}`
+	input := `{"schema_version":1,"op":"apply","request_id":"req1","source":"fixture+test","args":{"plan_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","idempotency_key":"key1"}}`
 	response, err := NewServer("test", nil).WithJobs(stub, nil).Handle(context.Background(), strings.NewReader(input))
 	if err == nil || response.OK || stub.applies != 0 {
 		t.Fatal("apply open without operator policy")
@@ -84,7 +84,7 @@ func TestJobArgumentsRejectInjection(t *testing.T) {
 		`{"Plan_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","idempotency_key":"key1"}`,
 		`{"plan_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","idempotency_key":null}`,
 	} {
-		raw := `{"schema_version":1,"op":"apply","request_id":"req1","args":` + args + `}`
+		raw := `{"schema_version":1,"op":"apply","request_id":"req1","source":"fixture+test","args":` + args + `}`
 		if _, err := DecodeRequest([]byte(raw)); err == nil {
 			t.Fatalf("accepted %s", args)
 		}
@@ -130,7 +130,7 @@ func TestAppOperationClassesAndRollbackAuthorization(t *testing.T) {
 		op, args string
 		code     result.Code
 	}{{"status", `{"app":""}`, result.DependencyMissing}, {"rollback", `{"app":"hello","release_id":""}`, result.DispatchOperationRefused}} {
-		raw, e := EncodeRequest(Request{SchemaVersion: SchemaVersion, Op: tc.op, RequestID: "fixture", Args: json.RawMessage(tc.args)})
+		raw, e := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: SchemaVersion, Op: tc.op, RequestID: "fixture", Args: json.RawMessage(tc.args)})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -139,7 +139,7 @@ func TestAppOperationClassesAndRollbackAuthorization(t *testing.T) {
 			t.Fatal(response, e)
 		}
 	}
-	for _, raw := range []string{`{"schema_version":1,"op":"status","request_id":"fixture","args":{"app":"../escape"}}`, `{"schema_version":1,"op":"rollback","request_id":"fixture","args":{"app":"hello","release_id":"../escape"}}`, `{"schema_version":1,"op":"rollback","request_id":"fixture","args":{"app":"hello","release_id":"previous","apply":true}}`} {
+	for _, raw := range []string{`{"schema_version":1,"op":"status","request_id":"fixture","source":"fixture+test","args":{"app":"../escape"}}`, `{"schema_version":1,"op":"rollback","request_id":"fixture","source":"fixture+test","args":{"app":"hello","release_id":"../escape"}}`, `{"schema_version":1,"op":"rollback","request_id":"fixture","source":"fixture+test","args":{"app":"hello","release_id":"previous","apply":true}}`} {
 		if _, e := DecodeRequest([]byte(raw)); e == nil {
 			t.Fatal("accepted", raw)
 		}

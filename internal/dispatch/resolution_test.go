@@ -25,7 +25,7 @@ func (f *resolutionFake) Resolve(context.Context, string, string) (jobs.Accepted
 
 func TestResolutionD8AuthorizationAndClosedRequest(t *testing.T) {
 	fake := &resolutionFake{}
-	raw, _ := json.Marshal(Request{SchemaVersion: 1, Op: "resolve", RequestID: "request", Args: json.RawMessage(`{"operation_id":"source","idempotency_key":"key"}`)})
+	raw, _ := json.Marshal(Request{Source: "fixture+test", SchemaVersion: 1, Op: "resolve", RequestID: "request", Args: json.RawMessage(`{"operation_id":"source","idempotency_key":"key"}`)})
 	for _, authorize := range []Authorization{nil, func(context.Context, Class) error { return result.New(result.DispatchOperationRefused, nil) }} {
 		server := NewServer("fixture", nil).WithJobs(fake, authorize)
 		if _, err := server.Handle(context.Background(), bytes.NewReader(raw)); err == nil || fake.calls != 0 {
@@ -47,7 +47,7 @@ func TestResolutionD8AuthorizationAndClosedRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, args := range []string{`{"operation_id":"source","idempotency_key":"key","force":true}`, `{"operation_id":"source","idempotency_key":"key","shell":"rm"}`, `{"operation_id":"source","idempotency_key":"key","purge":true}`, `{"operation_id":null,"idempotency_key":"key"}`} {
-		request, _ := json.Marshal(Request{SchemaVersion: 1, Op: "resolve", RequestID: "request", Args: json.RawMessage(args)})
+		request, _ := json.Marshal(Request{Source: "fixture+test", SchemaVersion: 1, Op: "resolve", RequestID: "request", Args: json.RawMessage(args)})
 		if _, err := DecodeRequest(request); err == nil {
 			t.Fatal("accepted untrusted resolution controls", args)
 		}

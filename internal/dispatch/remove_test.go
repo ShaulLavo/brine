@@ -37,7 +37,7 @@ func TestD8RemoveUsesMutatingAuthorizationGate(t *testing.T) {
 			}
 			return nil
 		}
-		request, err := EncodeRequest(Request{SchemaVersion: 1, Op: "lifecycle", RequestID: "remove", Args: json.RawMessage(`{"app":"hello","action":"remove_app"}`)})
+		request, err := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: 1, Op: "lifecycle", RequestID: "remove", Args: json.RawMessage(`{"app":"hello","action":"remove_app"}`)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +47,7 @@ func TestD8RemoveUsesMutatingAuthorizationGate(t *testing.T) {
 		}
 	}
 	for _, args := range []string{`{"app":"../other","action":"remove_app"}`, `{"app":"hello","action":"remove_app","purge":true}`, `{"app":"hello","action":"remove_app","unit":"other.service"}`} {
-		_, err := EncodeRequest(Request{SchemaVersion: 1, Op: "lifecycle", RequestID: "remove", Args: json.RawMessage(args)})
+		_, err := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: 1, Op: "lifecycle", RequestID: "remove", Args: json.RawMessage(args)})
 		if err == nil {
 			t.Fatal("expanded remove scope", args)
 		}

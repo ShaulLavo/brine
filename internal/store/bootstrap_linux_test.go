@@ -77,7 +77,7 @@ func TestInitializeRefusesNonemptyLegacyCatalog(t *testing.T) {
 		version int
 	}{
 		{"legacy v37", "CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (37);", 37},
-		{"legacy v37 with user_version", "PRAGMA user_version=38; CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (37);", 37},
+		{"legacy v37 with user_version", fmt.Sprintf("PRAGMA user_version=%d; CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (37);", SchemaVersion), 37},
 		{"nonempty unversioned", "CREATE TABLE old_data (id INTEGER);", 0},
 	} {
 		t.Run(candidate.name, func(t *testing.T) { requireResetWithoutWrite(t, candidate.ddl, candidate.version) })

@@ -52,7 +52,7 @@ func TestStrictResponseDecoding(t *testing.T) {
 }
 
 func TestUnavailableAndInvalidInventory(t *testing.T) {
-	input := `{"schema_version":1,"op":"inventory","request_id":"test","args":{}}`
+	input := `{"schema_version":1,"op":"inventory","request_id":"test","source":"fixture+test","args":{}}`
 	for _, tt := range []struct {
 		provider Inventory
 		code     result.Code

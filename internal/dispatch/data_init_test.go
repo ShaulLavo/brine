@@ -69,7 +69,7 @@ func TestInitializationReviewFitsBoundedWireAboveOldRequestLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wire, err := EncodeRequest(Request{SchemaVersion: SchemaVersion, Op: "data_init_plan", RequestID: "large-review", Args: raw})
+	wire, err := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: SchemaVersion, Op: "data_init_plan", RequestID: "large-review", Args: raw})
 	if err != nil || len(wire) <= 64<<10 || len(wire) >= RequestLimit {
 		t.Fatal("bounded review encoding failed", err)
 	}

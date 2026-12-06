@@ -58,7 +58,7 @@ func checkUDPStatusGolden(t *testing.T, local udpready.State, mode string) {
 	deps := testDependencies(t, &out, &stderr)
 	deps.LoadOperationTarget = func(string, string) (transport.Target, error) { return transport.Target{Name: "fixture"}, nil }
 	deps.OperationClient = callFunc(func(ctx context.Context, _ transport.Target, request dispatch.Request) (result.Envelope, error) {
-		raw, err := dispatch.EncodeRequest(request)
+		raw, err := dispatch.EncodeRequest(boundRequest(request))
 		if err != nil {
 			return result.Envelope{}, err
 		}
