@@ -195,20 +195,39 @@ func (h *testHost) Ping(context.Context) (dispatch.PingData, error) {
 	if err != nil {
 		return dispatch.PingData{}, err
 	}
-	ping := dispatch.PingData{ServerVersion: "0.1.77", ProtocolVersions: []int{1}}
-	switch {
-	case strings.Contains(string(raw), "broken"):
+	text := string(raw)
+	if strings.Contains(text, "broken") {
 		return dispatch.PingData{}, errors.New("installed binary did not answer")
-	case strings.Contains(string(raw), "version-only"):
+	}
+	ping := dispatch.PingData{ServerVersion: "0.1.77", ProtocolVersions: []int{1}}
+	if version, ok := binaryField(text, "version="); ok {
+		ping.ServerVersion = version
+	}
+	if strings.Contains(text, "version-only") {
 		return ping, nil
 	}
-	source := strings.TrimSpace(strings.SplitN(string(raw), "source=", 2)[1])
+	source, ok := binaryField(text, "source=")
+	if !ok {
+		return ping, nil
+	}
+	if _, hasExplicitVersion := binaryField(text, "version="); !hasExplicitVersion {
+		ping.ServerVersion, _, _ = strings.Cut(source, "+")
+	}
 	build, err := buildsource.FileSHA256(installed)
 	if err != nil {
 		return dispatch.PingData{}, err
 	}
 	ping.Source, ping.Build = &source, &build
 	return ping, nil
+}
+
+func binaryField(text, prefix string) (string, bool) {
+	for _, line := range strings.Split(text, "\n") {
+		if value, ok := strings.CutPrefix(line, prefix); ok {
+			return strings.TrimSpace(value), true
+		}
+	}
+	return "", false
 }
 
 // FollowUp needs a shared lease and an open marker, as a restricted read does.
@@ -822,12 +841,17 @@ func TestUpgradeRefusesAnOlderRelease(t *testing.T) {
 	assertPair(t, f, false)
 }
 
-func TestOlderRelease(t *testing.T) {
+func TestCompareRelease(t *testing.T) {
 	for _, tt := range []struct {
 		a, b  string
 		older bool
 	}{
 		{"0.1.76", "0.1.77", true},
+		{"0.1.76-dev", "0.1.76", true},
+		{"0.1.76-dev", "0.1.78", true},
+		{"0.1.78-dev", "0.1.78", true},
+		{"0.1.78", "0.1.76-dev", false},
+		{"0.1.78", "0.1.78-dev", false},
 		{"0.1.77", "0.1.77", false},
 		{"0.2.0", "0.1.77", false},
 		{"0.1.9", "0.1.10", true},
@@ -835,11 +859,115 @@ func TestOlderRelease(t *testing.T) {
 		{"0.1.76", "dev", false},
 		{"0.1.076", "0.1.77", false},
 		{"0.1", "0.1.77", false},
+		{"-1.0.0", "0.1.77", false},
 	} {
-		if olderRelease(tt.a, tt.b) != tt.older {
+		x, xOK := parseRelease(tt.a)
+		y, yOK := parseRelease(tt.b)
+		if (xOK && yOK && compareRelease(x, y) < 0) != tt.older {
 			t.Fatal(tt.a, tt.b)
 		}
 	}
+}
+
+func TestUpgradeFromReleaseRefusals(t *testing.T) {
+	cases := []struct {
+		name      string
+		installed string
+		source    string
+	}{
+		{"failed pre-upgrade ping", brokenBinary, newSource},
+		{"empty installed version", "brine test binary\nversion=\nversion-only\n", newSource},
+		{"unparseable installed version", "brine test binary\nversion=dev\nversion-only\n", newSource},
+		{"older staged release", "brine test binary\nversion=0.1.79\nversion-only\n", newSource},
+		{"equal version with different source", "brine test binary\nsource=0.1.78+2222222222222222222222222222222222222222\n", newSource},
+		{"equal version with missing source", "brine test binary\nversion=0.1.78\nversion-only\n", newSource},
+		{"downgrade release to dev", "brine test binary\nversion=0.1.78\nversion-only\n", "0.1.78-dev+1111111111111111111111111111111111111111"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFromReleaseRefusal(t, tc.installed, tc.source)
+		})
+	}
+}
+
+func checkFromReleaseRefusal(t *testing.T, installed, stagedSource string) {
+	t.Helper()
+	staged := "brine test binary\nsource=" + stagedSource + "\n"
+	f := setup(t, t.TempDir(), staged)
+	if err := os.WriteFile(f.engine.Paths.Binary, []byte(installed), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
+		t.Fatal(err)
+	}
+	f.req.Source = stagedSource
+	f.req.FromRelease = true
+	_, err := f.engine.Run(t.Context(), f.req)
+	if code, details := upgradeCode(t, err); code != result.UpgradeRefused || details == nil || details.Step != StepStage {
+		t.Fatalf("from-release refusal: got %v", err)
+	}
+	got, err := os.ReadFile(f.engine.Paths.Binary)
+	if err != nil || string(got) != installed {
+		t.Fatalf("refusal replaced the installed binary: %q (%v)", got, err)
+	}
+	if !f.host.admissionOpen(t) {
+		t.Fatal("refusal left admission closed")
+	}
+}
+
+func TestUpgradeFromReleaseAllowsDevPreReleaseForward(t *testing.T) {
+	for _, installedVersion := range []string{"0.1.76-dev", "0.1.78-dev"} {
+		t.Run(installedVersion, func(t *testing.T) {
+			checkFromReleaseForward(t, installedVersion)
+		})
+	}
+}
+
+func checkFromReleaseForward(t *testing.T, installedVersion string) {
+	t.Helper()
+	f := setup(t, t.TempDir(), newBinary)
+	installed := "brine test binary\nversion=" + installedVersion + "\nversion-only\n"
+	if err := os.WriteFile(f.engine.Paths.Binary, []byte(installed), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
+		t.Fatal(err)
+	}
+	f.req.FromRelease = true
+	outcome, err := f.engine.Run(t.Context(), f.req)
+	if err != nil || !outcome.Changed || outcome.Source != newSource {
+		t.Fatalf("forward upgrade from %s failed: %+v %v", installedVersion, outcome, err)
+	}
+	assertPair(t, f, true)
+	again := reloadStaged(t, f, newBinary)
+	again.req.FromRelease = true
+	outcome, err = again.engine.Run(t.Context(), again.req)
+	if err != nil || outcome.Changed {
+		t.Fatalf("rerun of current release changed host: %+v %v", outcome, err)
+	}
+}
+
+func TestUpgradeExplicitHostBinaryRepairsBrokenAndReplacesSameVersion(t *testing.T) {
+	cases := []struct {
+		name      string
+		installed string
+	}{
+		{"broken binary", brokenBinary},
+		{"equal version different source", "brine test binary\nsource=0.1.78+2222222222222222222222222222222222222222\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkExplicitHostBinaryUpgrade(t, tc.installed)
+		})
+	}
+}
+
+func checkExplicitHostBinaryUpgrade(t *testing.T, installed string) {
+	t.Helper()
+	f := setup(t, t.TempDir(), newBinary)
+	if err := os.WriteFile(f.engine.Paths.Binary, []byte(installed), 0755); err != nil { // #nosec G306 -- Fake executable in this test's temp host.
+		t.Fatal(err)
+	}
+	f.req.FromRelease = false
+	outcome, err := f.engine.Run(t.Context(), f.req)
+	if err != nil || !outcome.Changed || outcome.Source != newSource {
+		t.Fatalf("explicit host-binary upgrade failed: %+v %v", outcome, err)
+	}
+	assertPair(t, f, true)
 }
 
 func TestUpgradeRefusesABinaryOutsideTheStageDirectory(t *testing.T) {

@@ -81,7 +81,11 @@ func (c UpgradeClient) checkGHVersion(ctx context.Context, gh string) error {
 	}
 	var version [3]int
 	for i := range version {
-		version[i], _ = strconv.Atoi(string(match[i+1]))
+		n, err := strconv.Atoi(string(match[i+1]))
+		if err != nil {
+			return errors.New("gh --version printed an unreadable version")
+		}
+		version[i] = n
 	}
 	if slices.Compare(version[:], minGH[:]) < 0 {
 		return fmt.Errorf("gh %d.%d.%d is older than %d.%d.%d, whose attestation checks this needs; update gh or pass --host-binary", version[0], version[1], version[2], minGH[0], minGH[1], minGH[2])
@@ -206,13 +210,4 @@ func parseSHA256SUMS(raw []byte) map[string]string {
 		}
 	}
 	return sums
-}
-
-// releaseArchitecture maps the host's uname -m to a release asset suffix.
-func releaseArchitecture(uname string) (string, error) {
-	arch, ok := map[string]string{"x86_64": "amd64", "aarch64": "arm64"}[uname]
-	if !ok {
-		return "", errors.New("unsupported host architecture")
-	}
-	return arch, nil
 }

@@ -46,10 +46,16 @@ cat > "$f"
 chmod 0755 "$f"
 printf "%s  %s\n" "$1" "$f" | sha256sum -c --status
 trap - EXIT
-exec "$f" host upgrade --json --sha256 "$1"`
+build=$1
+shift
+exec "$f" host upgrade --json --sha256 "$build" "$@"`
 
-func upgradeRemoteCommand(build string) string {
-	run := "sh -c '" + upgradeScript + "' brine-upgrade " + build
+func upgradeRemoteCommand(build string, fromRelease bool) string {
+	args := build
+	if fromRelease {
+		args += " --from-release"
+	}
+	run := "sh -c '" + upgradeScript + "' brine-upgrade " + args
 	return `if [ "$(id -u)" -eq 0 ]; then exec ` + run + `; else exec sudo -n ` + run + `; fi`
 }
 
@@ -141,19 +147,18 @@ func (c UpgradeClient) upgrade(ctx context.Context, target transport.Target, con
 	if err != nil {
 		return hostupgrade.Outcome{}, result.New(result.TransportFailure, err)
 	}
-	uname := strings.TrimSpace(string(out.Stdout))
-	arch, err := releaseArchitecture(uname)
+	arch, err := lookupHostArchitecture(strings.TrimSpace(string(out.Stdout)))
 	if err != nil {
 		return hostupgrade.Outcome{}, result.New(result.InvalidUsage, err)
 	}
-	binary, err := c.hostBinary(ctx, local, arch)
+	binary, err := c.hostBinary(ctx, local, arch.release)
 	if err != nil {
 		return hostupgrade.Outcome{}, err
 	}
-	if err := matchArchitecture(uname, binary); err != nil || !buildHash.MatchString(binary.Build) {
+	if err := matchArchitecture(arch.machine, binary); err != nil || !buildHash.MatchString(binary.Build) {
 		return hostupgrade.Outcome{}, result.New(result.InvalidUsage, err)
 	}
-	out, runErr := c.admin(ctx, admin, pin, upgradeRemoteCommand(binary.Build), binary.Bytes, UpgradeTimeout, &includeFork)
+	out, runErr := c.admin(ctx, admin, pin, upgradeRemoteCommand(binary.Build, local == nil), binary.Bytes, UpgradeTimeout, &includeFork)
 	// The host exits nonzero with its failure envelope, so an envelope that
 	// decodes is the outcome whatever the exit status says.
 	outcome, hostErr, decodeErr := decodeUpgradeResponse(out.Stdout)
@@ -202,11 +207,27 @@ func pinnedAdminArgs(admin, pin, command string, includeForkAfterAuth bool) []st
 	return append(args, "-o", "BatchMode=yes", "-o", "UserKnownHostsFile="+pin, "-o", "GlobalKnownHostsFile=none", "-o", "HostKeyAlias=brine-pin", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "VerifyHostKeyDNS=no", "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no", "--", admin, command)
 }
 
-func matchArchitecture(uname string, binary HostBinary) error {
-	want := map[string]elf.Machine{"x86_64": elf.EM_X86_64, "aarch64": elf.EM_AARCH64}[uname]
-	if want == 0 {
-		return errors.New("unsupported host architecture")
+type hostArchitecture struct {
+	release string
+	machine elf.Machine
+}
+
+// hostArchitectures maps the host's uname -m to its release asset suffix and
+// expected Linux ELF machine type.
+var hostArchitectures = map[string]hostArchitecture{
+	"x86_64":  {release: "amd64", machine: elf.EM_X86_64},
+	"aarch64": {release: "arm64", machine: elf.EM_AARCH64},
+}
+
+func lookupHostArchitecture(uname string) (hostArchitecture, error) {
+	arch, ok := hostArchitectures[uname]
+	if !ok {
+		return hostArchitecture{}, errors.New("unsupported host architecture")
 	}
+	return arch, nil
+}
+
+func matchArchitecture(want elf.Machine, binary HostBinary) error {
 	machine, err := binary.machine()
 	if err != nil {
 		return err

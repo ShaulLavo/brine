@@ -41,17 +41,27 @@ func (f *fakeGH) RunInput(_ context.Context, c localexec.Command) (localexec.Out
 		return localexec.Output{Stdout: []byte("gh version 2.106.1 (2026-12-04)\nhttps://github.com/cli/cli/releases/tag/v2.106.1\n")}, nil
 	case c.Args[0] == "release":
 		dir := c.Args[slices.Index(c.Args, "--dir")+1]
-		for name, data := range map[string][]byte{"brine-linux-amd64": f.assetData, "receipt.json": []byte("{}"), "SHA256SUMS": nil} {
-			if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
-				return localexec.Output{}, err
-			}
-		}
+		return localexec.Output{}, writeFakeReleaseDownload(dir, f.assetData)
 	case c.Args[0] == "api":
 		return localexec.Output{Stdout: []byte(f.commit + "\n")}, nil
 	case c.Args[0] == "attestation" && filepath.Base(c.Args[2]) == f.refuse:
 		return localexec.Output{Stderr: []byte("no matching attestation")}, errors.New("exit status 1")
 	}
 	return localexec.Output{}, nil
+}
+
+func writeFakeReleaseDownload(dir string, assetData []byte) error {
+	files := map[string][]byte{
+		"brine-linux-amd64": assetData,
+		"receipt.json":      []byte("{}"),
+		"SHA256SUMS":        nil,
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func TestReleaseBinaryVerifiesProvenanceOfEveryFile(t *testing.T) {
@@ -84,14 +94,16 @@ func TestReleaseBinaryVerifiesProvenanceOfEveryFile(t *testing.T) {
 	}
 }
 
+type releaseRefusalCase struct {
+	name    string
+	release buildsource.Identity
+	gh      fakeGH
+	calls   int
+	code    result.Code
+}
+
 func TestReleaseBinaryRefusals(t *testing.T) {
-	tests := []struct {
-		name    string
-		release buildsource.Identity
-		gh      fakeGH
-		calls   int
-		code    result.Code
-	}{
+	tests := []releaseRefusalCase{
 		{"client is not a release build", buildsource.Identity{Version: "0.1.78", Modified: true}, fakeGH{commit: releaseCommit}, 0, result.InvalidUsage},
 		{"gh before the signer fix", releaseIdentity(), fakeGH{commit: releaseCommit, version: "gh version 2.101.0 (2026-10-01)\n"}, 1, result.DependencyMissing},
 		{"gh version unreadable", releaseIdentity(), fakeGH{commit: releaseCommit, version: "gh\n"}, 1, result.DependencyMissing},
@@ -99,14 +111,17 @@ func TestReleaseBinaryRefusals(t *testing.T) {
 		{"receipt provenance fails", releaseIdentity(), fakeGH{commit: releaseCommit, refuse: "receipt.json"}, 5, result.InvalidUsage},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			client := UpgradeClient{Runner: &tt.gh, Release: tt.release, GH: "gh"}
-			_, err := client.releaseBinary(t.Context(), "amd64")
-			var domain *result.Error
-			if !errors.As(err, &domain) || domain.Code() != tt.code || len(tt.gh.calls) != tt.calls {
-				t.Fatal(err, tt.gh.calls)
-			}
-		})
+		t.Run(tt.name, func(t *testing.T) { checkReleaseRefusal(t, tt) })
+	}
+}
+
+func checkReleaseRefusal(t *testing.T, tt releaseRefusalCase) {
+	t.Helper()
+	client := UpgradeClient{Runner: &tt.gh, Release: tt.release, GH: "gh"}
+	_, err := client.releaseBinary(t.Context(), "amd64")
+	var domain *result.Error
+	if !errors.As(err, &domain) || domain.Code() != tt.code || len(tt.gh.calls) != tt.calls {
+		t.Fatal(err, tt.gh.calls)
 	}
 }
 
@@ -126,11 +141,13 @@ func TestReleaseFailureNamesTheReleaseStep(t *testing.T) {
 
 func TestGHVersionFloor(t *testing.T) {
 	for output, ok := range map[string]bool{
-		"gh version 2.102.0 (2026-10-20)\n": true,
-		"gh version 3.0.0 (2027-01-01)\n":   true,
-		"gh version 2.101.9 (2026-10-10)\n": false,
-		"gh version 1.200.0 (2020-01-01)\n": false,
-		"gh version 2.102 (2026-10-20)\n":   false,
+		"gh version 2.102.0 (2026-10-20)\n":               true,
+		"gh version 3.0.0 (2027-01-01)\n":                 true,
+		"gh version 2.101.9 (2026-10-10)\n":               false,
+		"gh version 1.200.0 (2020-01-01)\n":               false,
+		"gh version 2.102 (2026-10-20)\n":                 false,
+		"gh version 99999999999999999999.0.0 (2026-10)\n": false,
+		"gh version 2.99999999999999999999.0 (2026-10)\n": false,
 	} {
 		client := UpgradeClient{Runner: &fakeGH{version: output}}
 		if err := client.checkGHVersion(t.Context(), "gh"); (err == nil) != ok {

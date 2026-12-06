@@ -181,6 +181,7 @@ var hostBuild = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func newHostUpgradeCmd(deps Dependencies) *cobra.Command {
 	var build string
+	var fromRelease bool
 	cmd := &cobra.Command{Use: "upgrade", Hidden: true, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if deps.HostUpgrade == nil || !hostBuild.MatchString(build) {
 			return result.New(result.InvalidUsage, nil)
@@ -189,12 +190,13 @@ func newHostUpgradeCmd(deps Dependencies) *cobra.Command {
 		if source == nil {
 			return result.UpgradeError(result.UpgradeRefused, errors.New("the staged binary claims no clean source"), result.UpgradeDiagnostics{Step: hostupgrade.StepStage})
 		}
-		outcome, err := deps.HostUpgrade(cmd.Context(), build, *source)
+		outcome, err := deps.HostUpgrade(cmd.Context(), build, *source, fromRelease)
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result.Success(cmd.CommandPath(), outcome))
 	}}
 	cmd.Flags().StringVar(&build, "sha256", "", "Expected SHA-256 of this staged binary")
+	cmd.Flags().BoolVar(&fromRelease, "from-release", false, "Staged binary was downloaded from a tagged release")
 	return cmd
 }

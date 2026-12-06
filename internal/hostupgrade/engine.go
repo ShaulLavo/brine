@@ -89,11 +89,13 @@ type Host interface {
 }
 
 // Request describes the binary that drives this upgrade: this attempt's
-// running staged executable, its expected SHA-256 and its source identity.
+// running staged executable, its expected SHA-256, its source identity, and
+// whether the client downloaded it from a tagged release.
 type Request struct {
-	Staged string
-	Build  string
-	Source string
+	Staged      string
+	Build       string
+	Source      string
+	FromRelease bool
 }
 
 // Outcome reports a finished upgrade.
@@ -282,42 +284,81 @@ func unknownRecord(step string, err error) error {
 	return result.UpgradeError(result.RecoveryRequired, errors.Join(errors.New("upgrade record state unknown; run brine upgrade again to reconcile"), err), result.UpgradeDiagnostics{Step: step})
 }
 
-// refuseDowngrade refuses a staged release older than the installed one, so
-// an upgrade never moves a host back to an older release. Equal versions go
-// on to the build comparison: the same release is the same build and changes
-// nothing, and a local build of the same version is the operator's choice. An
-// installed binary that does not answer ping is not compared, so a broken
-// install can still be replaced.
+// refuseDowngrade refuses a staged binary that would move a host backwards.
+// On the default release path (FromRelease), pre-upgrade ping must answer with
+// a parseable version, staged must not be older than installed, and an equal
+// version with a missing or differing source is refused so a release never
+// overwrites a newer local build of the same version. On the explicit
+// --host-binary path (FromRelease == false), an unresponsive or non-release
+// host binary can still be repaired, and a same-version test build can be
+// replaced deliberately.
 func (e *Engine) refuseDowngrade(ctx context.Context, req Request) error {
 	ping, pingErr := e.Host.Ping(ctx)
-	staged, _, _ := strings.Cut(req.Source, "+")
-	if pingErr == nil && olderRelease(staged, ping.ServerVersion) {
-		return fmt.Errorf("the staged release %s is older than the installed %s", staged, ping.ServerVersion)
+	if pingErr != nil && req.FromRelease {
+		return fmt.Errorf("cannot verify installed version before release upgrade: %w", pingErr)
+	}
+	if pingErr == nil {
+		return checkStagedVersion(req, ping)
 	}
 	return nil
 }
 
-// olderRelease reports whether release version a sorts before b. Versions
-// that are not MAJOR.MINOR.PATCH are not compared.
-func olderRelease(a, b string) bool {
-	x, y := parseRelease(a), parseRelease(b)
-	return x != nil && y != nil && slices.Compare(x, y) < 0
-}
-
-func parseRelease(v string) []int {
-	parts := strings.Split(v, ".")
-	if len(parts) != 3 {
+func checkStagedVersion(req Request, ping dispatch.PingData) error {
+	stagedRaw, _, _ := strings.Cut(req.Source, "+")
+	staged, stagedOK := parseRelease(stagedRaw)
+	installed, installedOK := parseRelease(ping.ServerVersion)
+	if (!stagedOK || !installedOK) && req.FromRelease {
+		return fmt.Errorf("cannot compare staged release %q with installed version %q", stagedRaw, ping.ServerVersion)
+	}
+	if !stagedOK || !installedOK {
 		return nil
 	}
-	numbers := make([]int, 0, len(parts))
-	for _, part := range parts {
-		n, err := strconv.Atoi(part)
-		if err != nil || strconv.Itoa(n) != part {
-			return nil
-		}
-		numbers = append(numbers, n)
+	cmp := compareRelease(staged, installed)
+	if cmp < 0 {
+		return fmt.Errorf("the staged release %s is older than the installed %s", stagedRaw, ping.ServerVersion)
 	}
-	return numbers
+	if cmp == 0 && req.FromRelease && (ping.Source == nil || *ping.Source != req.Source) {
+		return fmt.Errorf("installed host already runs version %s from another build; pass --host-binary to replace it", ping.ServerVersion)
+	}
+	return nil
+}
+
+type releaseVersion struct {
+	parts [3]int
+	dev   bool
+}
+
+// compareRelease orders MAJOR.MINOR.PATCH[-dev] versions. A -dev pre-release
+// sorts before its matching release (0.1.76-dev < 0.1.76 < 0.1.78).
+func compareRelease(a, b releaseVersion) int {
+	if cmp := slices.Compare(a.parts[:], b.parts[:]); cmp != 0 {
+		return cmp
+	}
+	if a.dev == b.dev {
+		return 0
+	}
+	if a.dev {
+		return -1
+	}
+	return 1
+}
+
+func parseRelease(v string) (releaseVersion, bool) {
+	base, dev := strings.CutSuffix(v, "-dev")
+	parts := strings.Split(base, ".")
+	if len(parts) != 3 {
+		return releaseVersion{}, false
+	}
+	var version releaseVersion
+	version.dev = dev
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 || strconv.Itoa(n) != part {
+			return releaseVersion{}, false
+		}
+		version.parts[i] = n
+	}
+	return version, true
 }
 
 // alreadyCurrent covers a rerun after success and a kill before publishing,

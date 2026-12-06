@@ -9,6 +9,6 @@ import (
 )
 
 // Upgrade runs only on an enrolled Linux host.
-func Upgrade(context.Context, string, string) (Outcome, error) {
+func Upgrade(context.Context, string, string, bool) (Outcome, error) {
 	return Outcome{}, result.New(result.DependencyMissing, nil)
 }

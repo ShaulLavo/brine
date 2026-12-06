@@ -317,3 +317,25 @@ func TestUpgradeDefaultsToTheClientRelease(t *testing.T) {
 		t.Fatal("upgrade without --host-binary did not select the release", binary)
 	}
 }
+
+func TestHostUpgradeCommandWiresFromReleaseFlag(t *testing.T) {
+	for _, wantFromRelease := range []bool{false, true} {
+		var gotBuild, gotSource string
+		var gotFromRelease bool
+		deps := upgradeDeps(&bytes.Buffer{}, nil, &pingHost{})
+		deps.HostUpgrade = func(_ context.Context, build, source string, fromRelease bool) (hostupgrade.Outcome, error) {
+			gotBuild, gotSource, gotFromRelease = build, source, fromRelease
+			return hostupgrade.Outcome{Source: source, Build: build, Changed: true}, nil
+		}
+		args := []string{"host", "upgrade", "--sha256", upgradeBuild, "--json"}
+		if wantFromRelease {
+			args = append(args, "--from-release")
+		}
+		if err := Execute(deps, args); err != nil {
+			t.Fatalf("fromRelease=%v: %v", wantFromRelease, err)
+		}
+		if gotBuild != upgradeBuild || gotSource != clientSource || gotFromRelease != wantFromRelease {
+			t.Fatalf("got (%q, %q, %v), want (%q, %q, %v)", gotBuild, gotSource, gotFromRelease, upgradeBuild, clientSource, wantFromRelease)
+		}
+	}
+}
