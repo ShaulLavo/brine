@@ -44,8 +44,10 @@ var errStageUnfenced = errors.New("staging needs closed admission and the exclus
 // the installed file's content says, so a test can install a binary that
 // predates the source and build fields, or one that cannot answer.
 type testHost struct {
-	root     string
-	stageErr error
+	root            string
+	stageErr        error
+	checkStoreCalls int
+	followUpCalls   int
 }
 
 func (h *testHost) path(name string) string { return filepath.Join(h.root, name) }
@@ -59,6 +61,18 @@ func (h *testHost) LockEnrollment(context.Context) (io.Closer, error) {
 		return nil, errors.Join(err, f.Close())
 	}
 	return f, nil
+}
+
+func (h *testHost) AdmissionOpen(context.Context) (bool, error) {
+	raw, err := os.ReadFile(h.path("admission.json"))
+	if err != nil {
+		return false, err
+	}
+	var state struct{ Open bool }
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return false, err
+	}
+	return state.Open, nil
 }
 
 func (h *testHost) SetAdmission(_ context.Context, open bool) error {
@@ -171,6 +185,7 @@ func mustStat(f *os.File) os.FileInfo {
 }
 
 func (h *testHost) CheckStore(ctx context.Context) error {
+	h.checkStoreCalls++
 	return store.CheckInitialized(ctx, h.path("state"))
 }
 
@@ -198,6 +213,7 @@ func (h *testHost) Ping(context.Context) (dispatch.PingData, error) {
 
 // FollowUp needs a shared lease and an open marker, as a restricted read does.
 func (h *testHost) FollowUp(ctx context.Context) error {
+	h.followUpCalls++
 	lease, err := h.lease()
 	if err != nil {
 		return err
@@ -721,6 +737,27 @@ func TestUpgradeRetryVerifiesACommittedPairBeforeReopening(t *testing.T) {
 		t.Fatal("retry reopened an unverified pair", err)
 	}
 	assertFencedWithBackups(t, rerun, Committed)
+}
+
+// Once admission has already reopened after a commit, a retry must not run
+// the offline CheckStore check against a live store that deploys may write to.
+func TestUpgradeRetryAfterReopenSkipsOfflineStoreCheck(t *testing.T) {
+	f := setup(t, t.TempDir(), newBinary)
+	killAt(t, f.host.root, "reopened")
+	rerun := reloadStaged(t, f, newBinary)
+	if !rerun.host.admissionOpen(t) {
+		t.Fatal("reopened kill point left admission closed")
+	}
+	if _, err := rerun.engine.Run(t.Context(), rerun.req); err != nil {
+		t.Fatal("post-reopen committed retry failed:", err)
+	}
+	if rerun.host.checkStoreCalls != 0 {
+		t.Fatalf("post-reopen retry called CheckStore %d times, want 0", rerun.host.checkStoreCalls)
+	}
+	if rerun.host.followUpCalls != 1 {
+		t.Fatalf("post-reopen retry called FollowUp %d times, want 1", rerun.host.followUpCalls)
+	}
+	assertPair(t, rerun, true)
 }
 
 // assertFencedWithBackups checks that a failed record write left admission

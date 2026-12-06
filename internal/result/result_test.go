@@ -95,3 +95,43 @@ func TestFailureDetailsMatchErrorKind(t *testing.T) {
 		t.Fatalf("human enrollment error %q", got)
 	}
 }
+
+func TestVersionDetailLinesEscapeControlCharacters(t *testing.T) {
+	client := "0.1.78+1111111111111111111111111111111111111111"
+	host := "0.1.77\x1b[31m\nfake\r\u202eline\x7f"
+	cmd := "brine upgrade --target vps --admin root@vps.example"
+	err := VersionMismatch(VersionDiagnostics{
+		ClientSource: &client,
+		HostSource:   &host,
+		HostVersion:  "0.1.77",
+		Command:      cmd,
+	})
+	lines := err.DetailLines()
+	want := []string{
+		"client source: " + client,
+		"host source: " + strconv.QuoteToASCII(host),
+		"run: " + cmd,
+	}
+	if len(lines) != len(want) || lines[0] != want[0] || lines[1] != want[1] || lines[2] != want[2] {
+		t.Fatalf("DetailLines = %q, want %q", lines, want)
+	}
+	if strings.ContainsAny(lines[1], "\x1b\n\r\x7f") {
+		t.Fatalf("escaped line retained raw control bytes: %q", lines[1])
+	}
+	if got := escapeDisplay("bad\xffutf8"); got != `"bad\xffutf8"` {
+		t.Fatalf("escapeDisplay invalid UTF-8 = %q", got)
+	}
+	raw, marshalErr := json.Marshal(Failure("brine deploy", err).Error)
+	if marshalErr != nil {
+		t.Fatal(marshalErr)
+	}
+	var decoded struct {
+		Details VersionDiagnostics `json:"details"`
+	}
+	if unmarshalErr := json.Unmarshal(raw, &decoded); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
+	}
+	if decoded.Details.HostSource == nil || *decoded.Details.HostSource != host || decoded.Details.Command != cmd {
+		t.Fatalf("JSON details altered: %+v", decoded.Details)
+	}
+}
