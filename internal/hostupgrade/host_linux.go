@@ -76,6 +76,16 @@ func withAdmission[T any](fn func(*admission.Directory) (T, error)) (T, error) {
 	return value, errors.Join(err, directory.Close())
 }
 
+func (SystemHost) AdmissionOpen(ctx context.Context) (bool, error) {
+	return withAdmission(func(d *admission.Directory) (bool, error) {
+		state, err := d.Read(ctx)
+		if err != nil {
+			return false, err
+		}
+		return state.Open, nil
+	})
+}
+
 func (SystemHost) SetAdmission(ctx context.Context, open bool) error {
 	_, err := withAdmission(func(d *admission.Directory) (struct{}, error) {
 		return struct{}{}, d.SetOpen(ctx, open)
