@@ -13,7 +13,7 @@ This guide changes a real server. Enrollment installs packages and an SSH restri
 You need:
 
 - A Debian 13 server (amd64 or arm64), because enrollment requires systemd 257, cgroup v2 and Debian's Podman 5.4 packages. You must be able to reach it by SSH as root, or as a user with non-interactive sudo.
-- A digest-pinned image. A registry that needs a login also needs `brine registry-login` once, as shown under [Allow your registry and domain](#allow-your-registry-and-domain).
+- A digest-pinned image, or a `[build]` table in `brine.toml` with local `git` and `podman` logged in to your registry. A registry that needs a login on the server also needs `brine registry-login` once, as shown under [Allow your registry and domain](#allow-your-registry-and-domain).
 - A DNS name for the app that points at the server.
 - A built `brine` binary. See [Getting started](../getting-started.md#build-the-cli).
 - `ssh` and `scp` on your machine, because enrollment connects and copies the binary with them. `ssh-keygen` makes the deploy key, `openssl` makes the permission change key, and `jq` reads the JSON output.
@@ -163,7 +163,30 @@ Planning and pulls for `ghcr.io` then use it. Run the same command with a new to
    ./brine deploy brine.toml --target mybox --yes
    ```
 
-   Brine applies the plan, saves the operation ID and waits for the release. On the server, the release checks the container directly, then checks every domain over HTTPS through Caddy, using `[health]` from `brine.toml`. Only then does it commit. A failed check makes Brine attempt a rollback. When the release succeeds, Brine prints `Deployment completed.` and exits 0.
+   Brine applies the plan, saves the operation ID and waits for the release. On the server, the release checks the container directly, then checks every domain over HTTPS through Caddy, using `[health]` from `brine.toml`. Only then does it commit. A failed check makes Brine attempt a rollback. When the release succeeds, Brine prints `Deployment completed.` along with the operation ID, pinned image digest and routed HTTPS health status, and exits 0.
+
+### Build and push from `brine.toml`
+
+Instead of pinning `image` by hand before every release, replace `image` with a `[build]` table:
+
+```toml
+[build]
+context = "."
+dockerfile = "Dockerfile"
+repository = "ghcr.io/team/hello"
+```
+
+`context` defaults to `.` and `dockerfile` defaults to `Dockerfile`. Both are relative to the directory holding `brine.toml`. `image` and `[build]` cannot both be set.
+
+With `[build]`, `./brine deploy brine.toml --target mybox --yes`:
+
+1. Checks that the host runs the same Brine build first. If not, it stops with `host_version_mismatch` and prints the exact `brine upgrade` command without running Git or Podman.
+2. Reads the host architecture (`amd64` or `arm64`) from `inventory`.
+3. Verifies that `context` and `dockerfile` sit inside a Git repository with no uncommitted, staged or untracked changes under those paths.
+4. Reuses a previously pushed digest from `<configDir>/builds/` when the target, app, commit SHA, platform and Git-root-relative build inputs match. On a cache miss, requires `--yes` (or interactive approval; `--no-input` and `--json` without `--yes` refuse with `input_required`), exports the committed `HEAD` snapshot via `git archive` (excluding Git-ignored files), builds with `podman build --platform linux/<arch> --iidfile`, pushes that immutable image ID with `podman push` using your local Podman login, and records the pushed digest.
+5. Sends a rewritten wire spec with `[build]` removed and `image = "<repository>@sha256:..."` to the host without editing `brine.toml` on disk. `[[files]]` and database `schema` paths still resolve next to `brine.toml`.
+
+Rerunning `brine deploy` on the same commit skips `podman build` and `podman push` and hits the deploy engine's no-op path. `brine validate brine.toml --policy policy.toml` validates `[build]` and checks `build.repository` against `allowed_registries` offline without calling Git or Podman.
 
 4. Check the app and its logs:
 
@@ -189,7 +212,8 @@ Common cases:
 | Exit | Code | Meaning | What to do |
 | --- | --- | --- | --- |
 | 0 | | The release succeeded, or the plan was `no-op` and nothing was applied. | Nothing. |
-| 2 | `spec_invalid`, `invalid_usage` | `brine.toml` or the arguments are invalid. | Fix the field the error names. |
+| 2 | `spec_invalid`, `invalid_usage`, `build_context_dirty` | `brine.toml` or the arguments are invalid, or `[build]` inputs have uncommitted Git changes. | Fix the named field, or commit/clean changes under the build inputs. |
+| 1 | `build_failed` | Local `podman build` or `podman push` failed or returned an invalid digest. | Fix the Dockerfile, local Podman login or network and rerun. |
 | 4 | `policy_refused` | The operator policy does not allow the image registry or a domain. | [Allow your registry and domain](#allow-your-registry-and-domain). |
 | 5 | `conflict` | The plan is a conflict, the server changed after the review, or another `brine deploy` of the same file to the same target is running. | Read the review, fix the input or wait, and run the command again. |
 | 1 | `deploy_step_failed` | The data preparation or release ended `failed` or `rolled_back`. Credential delivery and schema initialization return their own typed errors instead. | Run `brine status --operation OPERATION_ID` and `brine logs` to find the cause, fix it, and run the same command again. A `host_recovery_pending` failure code means another operation needs `brine reconcile` first. |

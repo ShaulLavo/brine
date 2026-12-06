@@ -317,7 +317,7 @@ Flags:
 ### `brine deploy`
 
 ```text
-Review and run data preparation, initialization and release in order
+Review and run data preparation, initialization and release in order. When brine.toml declares [build] instead of image, deploy probes the host build first, reads the target platform, verifies a clean Git build context, reuses a cached digest or runs local podman build and push, and sends a digest-pinned wire spec without modifying brine.toml on disk.
 
 Usage:
   brine deploy <brine.toml> --target NAME [flags]

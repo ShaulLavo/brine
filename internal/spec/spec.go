@@ -147,7 +147,7 @@ func Parse(data []byte) (App, error) {
 	if err := toml.Unmarshal(data, &keys); err != nil {
 		return App{}, refusal("spec.invalid_toml", "$", "invalid TOML document")
 	}
-	if err := exactFields(keys, "$"); err != nil {
+	if err := exactFieldsWith(keys, "$", schemaFields); err != nil {
 		return App{}, err
 	}
 	app, err := validate(raw)
@@ -169,33 +169,51 @@ var schemaFields = map[string][]string{
 	"$.resources":            {"memory_mb", "pids_limit"},
 }
 
-func exactFields(fields map[string]any, prefix string) error {
+func exactFieldsWith(fields map[string]any, prefix string, allowed map[string][]string) error {
 	for _, key := range sortedKeys(fields) {
-		if !slices.Contains(schemaFields[prefix], key) {
+		if !slices.Contains(allowed[prefix], key) {
 			return refusal("spec.unknown_field", prefix+".[unknown]", "unsupported field")
 		}
 		nestedPrefix := prefix + "." + key
-		if _, ok := schemaFields[nestedPrefix]; ok {
-			switch nested := fields[key].(type) {
-			case map[string]any:
-				if err := exactFields(nested, nestedPrefix); err != nil {
-					return err
-				}
-			case []map[string]any:
-				for _, entry := range nested {
-					if err := exactFields(entry, nestedPrefix); err != nil {
-						return err
-					}
-				}
-			case []any:
-				for _, entry := range nested {
-					if fields, ok := entry.(map[string]any); ok {
-						if err := exactFields(fields, nestedPrefix); err != nil {
-							return err
-						}
-					}
-				}
-			}
+		if _, ok := allowed[nestedPrefix]; !ok {
+			continue
+		}
+		if err := exactNestedFields(fields[key], nestedPrefix, allowed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func exactNestedFields(value any, nestedPrefix string, allowed map[string][]string) error {
+	switch nested := value.(type) {
+	case map[string]any:
+		return exactFieldsWith(nested, nestedPrefix, allowed)
+	case []map[string]any:
+		return exactFieldMapList(nested, nestedPrefix, allowed)
+	case []any:
+		return exactAnyFieldList(nested, nestedPrefix, allowed)
+	}
+	return nil
+}
+
+func exactFieldMapList(entries []map[string]any, nestedPrefix string, allowed map[string][]string) error {
+	for _, entry := range entries {
+		if err := exactFieldsWith(entry, nestedPrefix, allowed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func exactAnyFieldList(entries []any, nestedPrefix string, allowed map[string][]string) error {
+	for _, entry := range entries {
+		entryMap, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if err := exactFieldsWith(entryMap, nestedPrefix, allowed); err != nil {
+			return err
 		}
 	}
 	return nil

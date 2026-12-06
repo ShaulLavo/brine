@@ -14,7 +14,8 @@ One file describes one app. `schema_version` is the only supported version, `1`.
 | --- | --- | --- | --- |
 | `schema_version` | integer | yes | Must be `1`. |
 | `name` | string | yes | Lowercase app name beginning with a letter, 1 to 63 bytes. It may contain lowercase letters, digits and hyphens inside, and must end with a lowercase letter or digit. |
-| `image` | string | yes | Explicit registry and repository, pinned with `@sha256:` and a 64-hex digest. A tag is allowed before the digest. |
+| `image` | string | yes (unless `[build]` is set) | Explicit registry and repository, pinned with `@sha256:` and a 64-hex digest. A tag is allowed before the digest. Mutually exclusive with `[build]`. |
+| `build` | table | no (client-only) | Build and push locally with Podman during `brine deploy`. Rejected by the host parser. See [`[build]`](#build). |
 | `container_port` | integer | yes | 1024 to 65535. |
 | `domains` | array of strings | yes | At least one. ASCII DNS names with two or more labels. No IP addresses, no `xn--` labels, no duplicates. Folded to lowercase. |
 | `udp` | table | no | Planning only. See [`[udp]`](#udp). |
@@ -27,6 +28,16 @@ One file describes one app. `schema_version` is the only supported version, `1`.
 | `databases` | array of tables | no | See [`[[databases]]`](#databases). |
 | `schema_compatibility` | array of tables | no | See [`[[schema_compatibility]]`](#schema_compatibility). |
 | `restore_invariants` | array of tables | no | See [`[[restore_invariants]]`](#restore_invariants). |
+
+### `[build]`
+
+Client-only table accepted by `brine deploy` and `brine validate`. Mutually exclusive with `image`. The host parser strictly rejects `[build]`; `brine deploy` builds and pushes on the client and sends wire TOML with `image` pinned by digest without modifying `brine.toml` on disk.
+
+| Key | Type | Default | Rule |
+| --- | --- | --- | --- |
+| `repository` | string | required | Lowercase OCI registry and repository (`host/path`), without tag, digest, scheme, credentials, whitespace or control characters. |
+| `context` | string | `.` | Clean relative directory path inside the `brine.toml` directory. No `..`, absolute path or control characters. |
+| `dockerfile` | string | `Dockerfile` | Clean relative file path inside the `brine.toml` directory. Not `.`, no `..`, absolute path or control characters. |
 
 ### `[udp]`
 

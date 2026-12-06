@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/ShaulLavo/brine/internal/buildimage"
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/hostupgrade"
 	"github.com/ShaulLavo/brine/internal/localexec"
@@ -66,6 +67,12 @@ type Dependencies struct {
 	HostDataInitialization dispatch.DataInitializationOperations
 	HostPermits            replication.LaunchReader
 	HostRestoreTests       dispatch.RestoreTestOperations
+	ImageBuilder           ImageBuilder // Optional; nil uses buildimage.Builder with localexec.
+}
+
+// ImageBuilder resolves a [build] declaration into a digest-pinned image reference.
+type ImageBuilder interface {
+	Resolve(context.Context, buildimage.Request) (buildimage.Result, error)
 }
 
 // NewRootCommand builds an independent command tree without executing it.
