@@ -256,7 +256,7 @@ func TestGHPathFindsUserInstalledCLIAndSkipsOlderCandidate(t *testing.T) {
 
 func TestDefaultGHCandidatesReadsPasswdAndIgnoresAmbientHOME(t *testing.T) {
 	t.Setenv("HOME", "/tmp/poisoned-ambient-home")
-	t.Setenv("USER", "poisoned")
+	t.Setenv("USER", "root")
 
 	passwd := filepath.Join(t.TempDir(), "passwd")
 	content := "# comment\nroot:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000:Alice:/home/alice:/bin/bash\nrel:x:1001:1001:Rel:relative/home:/bin/sh\n"
