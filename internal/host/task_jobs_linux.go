@@ -75,7 +75,10 @@ func restoreTaskHandler(state *store.Store, dir string) jobs.TaskHandler {
 func restoreTaskHandlerWithCheck(state *store.Store, check func(context.Context, dispatch.RestoreTestArgs, string) (restore.SQLiteReceipt, error)) jobs.TaskHandler {
 	return func(ctx context.Context, op ops.Operation) (json.RawMessage, error) {
 		input, err := state.LoadRestoreTaskInput(ctx, op.ID, op.Requester)
-		if err != nil || input.App != op.App {
+		if err != nil {
+			return nil, restoreInputFailure(err)
+		}
+		if input.App != op.App {
 			return nil, result.New(result.PolicyRefused, nil)
 		}
 		receipt, err := check(ctx, input, op.ID)
@@ -83,6 +86,20 @@ func restoreTaskHandlerWithCheck(state *store.Store, check func(context.Context,
 			return nil, err
 		}
 		return json.Marshal(receipt)
+	}
+}
+
+// restoreInputFailure keeps a task that belongs to another requester or a
+// retired app a policy denial. A stored input that cannot be read or decoded
+// is a source failure of the test itself.
+func restoreInputFailure(err error) error {
+	switch {
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrConflict):
+		return result.New(result.PolicyRefused, err)
+	case errors.Is(err, store.ErrInvalid), errors.As(err, new(*store.IntegrityError)):
+		return sourceFailure("task_input_invalid", err)
+	default:
+		return sourceFailure("control_store_unavailable", err)
 	}
 }
 

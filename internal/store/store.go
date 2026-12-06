@@ -45,6 +45,14 @@ var ErrNotFound = errors.New("control record not found")
 var ErrConflict = errors.New("conflicting control record")
 var ErrInvalid = errors.New("invalid control record")
 
+// Restore-point selection conflicts carry a specific cause joined with
+// ErrConflict so callers can tell selector errors apart from unreadiness.
+var (
+	ErrDatabaseAmbiguous = errors.New("restore database selector is ambiguous")
+	ErrPointOutOfScope   = errors.New("restore point is outside the requested scope")
+	ErrPointNotReady     = errors.New("restore point is not ready")
+)
+
 type IntegrityError struct{}
 
 func (*IntegrityError) Error() string { return "control record integrity check failed" }

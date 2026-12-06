@@ -101,7 +101,7 @@ func (r Runner) runTask(ctx context.Context, op ops.Operation) error {
 		if op.Kind == ops.RestoreTest {
 			to = ops.Failed
 		}
-		outcome = ops.TaskOutcome{Error: result.Classify(runErr).Code()}
+		outcome = ops.FailedTaskOutcome(op.Kind, runErr)
 	}
 	journal, cancel := context.WithTimeout(context.WithoutCancel(ctx), JournalTimeout)
 	defer cancel()

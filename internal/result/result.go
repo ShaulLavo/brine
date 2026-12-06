@@ -131,6 +131,7 @@ var descriptions = map[Code]description{
 	SpecInvalid:                    {Validation, "The app spec is invalid; error.details names the field and the problem.", false},
 	DependencyMissing:              {Dependency, "A required dependency is missing or incompatible.", false},
 	PolicyRefused:                  {Policy, "The operation was refused by policy.", false},
+	RestoreTestFailed:              {Operational, "The isolated restore test failed; error.details names the check and its reason.", false},
 	PolicyRegistryDenied:           {Policy, "The image registry or repository is not allowed by operator policy.", false},
 	RegistryCredentialsRequired:    {Dependency, "The image registry refused anonymous access or the stored login. Store a login with brine registry-login, then plan again.", false},
 	Conflict:                       {StateConflict, "The plan is stale or another operation holds the lock.", true},
@@ -151,6 +152,7 @@ type Error struct {
 	transport  *TransportDiagnostics
 	spec       *SpecDiagnostics
 	enrollment *EnrollmentDiagnostics
+	restore    *RestoreTestDiagnostics
 	upgrade    *UpgradeDiagnostics
 	version    *VersionDiagnostics
 }
@@ -210,6 +212,9 @@ func EnrollmentRefusal(cause error, diagnostics EnrollmentDiagnostics) *Error {
 }
 
 func (e *Error) Error() string {
+	if e.restore != nil {
+		return e.restore.message()
+	}
 	if e.spec != nil {
 		return "The app spec is invalid at " + e.spec.Field + ": " + e.spec.Problem + " (" + e.spec.Reason + ")."
 	}
@@ -262,10 +267,12 @@ func VersionMismatch(diagnostics VersionDiagnostics) *Error {
 }
 
 // Details returns the typed error details: *TransportDiagnostics,
-// *SpecDiagnostics, *EnrollmentDiagnostics, *UpgradeDiagnostics,
-// *VersionDiagnostics, or nil.
+// *SpecDiagnostics, *EnrollmentDiagnostics, *RestoreTestDiagnostics,
+// *UpgradeDiagnostics, *VersionDiagnostics, or nil.
 func (e *Error) Details() any {
 	switch {
+	case e.restore != nil:
+		return e.restore
 	case e.transport != nil:
 		return e.transport
 	case e.spec != nil:

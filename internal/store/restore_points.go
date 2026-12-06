@@ -184,15 +184,15 @@ func checkDirectPointScope(ctx context.Context, tx *sql.Tx, scope sqlitePointSco
 	if err != nil {
 		return err
 	}
-	if scope.database == "" && len(available) != 1 {
-		return ErrConflict
+	if scope.database == "" && len(available) > 1 {
+		return errors.Join(ErrConflict, ErrDatabaseAmbiguous)
 	}
 	for _, candidate := range available {
 		if candidate.Database == database {
 			return nil
 		}
 	}
-	return ErrConflict
+	return errors.Join(ErrConflict, ErrPointOutOfScope)
 }
 
 func readSQLitePointRow(ctx context.Context, q catalogQuery, id string) (sqlitePointRow, error) {
@@ -218,13 +218,13 @@ func readSQLitePointDatabase(ctx context.Context, tx *sql.Tx, row sqlitePointRow
 	}
 	db, replica := record.database, record.replica
 	if scope.app != record.app || scope.database != "" && scope.database != db.Name || record.retired != (scope.archive != "") || scope.archive != record.archive {
-		return selected, ErrConflict
+		return selected, errors.Join(ErrConflict, ErrPointOutOfScope)
 	}
 	if replica.BindingID != row.binding || replica.EpochID != row.epoch || replica.Destination.Validate() != nil {
 		return selected, &IntegrityError{}
 	}
 	if p := scope.permit; p != nil && (p.Database != db || p.Replica.BindingID != replica.BindingID || p.Replica.EpochID != replica.EpochID || p.Replica.RemotePrefix != replica.RemotePrefix || p.Replica.Destination != replica.Destination) {
-		return selected, ErrConflict
+		return selected, errors.Join(ErrConflict, ErrPointOutOfScope)
 	}
 	selected.app = record.app
 	selected.database = db
@@ -374,7 +374,7 @@ func (s *Store) ReadSQLiteRestoreSelection(ctx context.Context, app, database, s
 		return prepared, tx.Commit()
 	}
 	if !selected.replica.Committed || selected.fenceHeld {
-		return nil, ErrConflict
+		return nil, errors.Join(ErrConflict, ErrPointNotReady)
 	}
 	writer, err := s.readWriterSchemaTx(ctx, tx, selected.database.IncarnationID, "")
 	if err != nil {

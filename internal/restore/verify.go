@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/ShaulLavo/brine/internal/result"
 	_ "modernc.org/sqlite"
 )
 
@@ -64,8 +65,11 @@ func verify(ctx context.Context, path string, observer SQLiteSchemaObserver, r S
 		return SQLiteSchemaObservation{}, nil, refuse("foreign_key_check")
 	}
 	schema, err := observer.Observe(ctx, tx)
-	if err != nil || !validSchema(schema) || !(schema == r.ExpectedSchema || slices.Contains(r.AcceptedSchemas, schema)) {
-		return SQLiteSchemaObservation{}, nil, refuse("schema_state_unknown_or_mismatch")
+	if err != nil || !validSchema(schema) {
+		return SQLiteSchemaObservation{}, nil, refuse("schema_unobservable")
+	}
+	if schema != r.ExpectedSchema && !slices.Contains(r.AcceptedSchemas, schema) {
+		return SQLiteSchemaObservation{}, nil, schemaMismatch(r, schema)
 	}
 	for _, check := range r.Invariants {
 		if err := checkInvariant(ctx, tx, check); err != nil {
@@ -124,11 +128,34 @@ func checkInvariant(ctx context.Context, tx *sql.Tx, c Invariant) error {
 	default:
 		return refuse("invalid_invariant")
 	}
-	var result int64
-	if err := tx.QueryRowContext(ctx, query).Scan(&result); err != nil || result != expected {
-		return refuse("invariant_failed")
+	var actual int64
+	if err := tx.QueryRowContext(ctx, query).Scan(&actual); err != nil {
+		return refuse("invariant_query_failed")
+	}
+	if actual != expected {
+		return &Error{Code: "invariant_failed", Invariant: &result.InvariantMismatch{Kind: string(c.Kind), Table: c.Table, Column: c.Column, Expected: expected, Actual: actual}}
 	}
 	return nil
+}
+
+// schemaMismatch names the accepted markers and the restored one. A catalog
+// that differs under an accepted marker has nothing more specific to report
+// than the reason.
+func schemaMismatch(r SQLiteRequest, observed SQLiteSchemaObservation) error {
+	accepted := make([]string, 0, len(r.AcceptedSchemas)+1)
+	if r.ExpectedSchema != (SQLiteSchemaObservation{}) {
+		accepted = append(accepted, r.ExpectedSchema.Marker)
+	}
+	for _, schema := range r.AcceptedSchemas {
+		if !slices.Contains(accepted, schema.Marker) {
+			accepted = append(accepted, schema.Marker)
+		}
+	}
+	refusal := &Error{Code: "schema_mismatch"}
+	if !slices.Contains(accepted, observed.Marker) {
+		refusal.Schema = &result.SchemaMismatch{Accepted: accepted, Observed: observed.Marker}
+	}
+	return refusal
 }
 
 func requireColumns(ctx context.Context, tx *sql.Tx, table string, columns []string) (resultErr error) {
