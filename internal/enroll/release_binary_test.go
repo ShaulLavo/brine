@@ -196,3 +196,97 @@ func TestCheckReleaseFiles(t *testing.T) {
 		t.Fatal("accepted a binary stamped with another revision")
 	}
 }
+
+type pathKeyedGH struct {
+	versions map[string]string
+	checked  []string
+}
+
+func (p *pathKeyedGH) RunInput(_ context.Context, c localexec.Command) (localexec.Output, error) {
+	p.checked = append(p.checked, c.Path)
+	return localexec.Output{Stdout: []byte(p.versions[c.Path])}, nil
+}
+
+func TestGHPathFindsUserInstalledCLIAndSkipsOlderCandidate(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing-gh")
+	nonExec := filepath.Join(dir, "nonexec-gh")
+	oldGH := filepath.Join(dir, "old-gh")
+	miseGH := filepath.Join(dir, "mise-gh")
+	if err := os.WriteFile(nonExec, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{oldGH, miseGH} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0o700); err != nil { // #nosec G302 -- Executable test fixture.
+			t.Fatal(err)
+		}
+	}
+
+	runner := &pathKeyedGH{versions: map[string]string{
+		oldGH:  "gh version 2.90.0 (2026-01-01)\n",
+		miseGH: "gh version 2.106.1 (2026-12-04)\n",
+	}}
+	client := UpgradeClient{
+		Runner:        runner,
+		ghSearchPaths: []string{missing, nonExec, oldGH, miseGH},
+	}
+	got, err := client.gh(t.Context())
+	if err != nil || got != miseGH {
+		t.Fatalf("gh() = (%q, %v), want (%q, nil)", got, err, miseGH)
+	}
+	if !slices.Equal(runner.checked, []string{oldGH, miseGH}) {
+		t.Fatalf("checked = %v, want [%s %s]", runner.checked, oldGH, miseGH)
+	}
+
+	onlyOld := UpgradeClient{Runner: runner, ghSearchPaths: []string{oldGH}}
+	_, err = onlyOld.gh(t.Context())
+	if !result.HasCode(err, result.DependencyMissing) || errors.Unwrap(err) == nil || !strings.Contains(errors.Unwrap(err).Error(), "2.90.0") {
+		t.Fatalf("onlyOld err = %v (cause %v), want dependency_missing naming 2.90.0", err, errors.Unwrap(err))
+	}
+
+	none := UpgradeClient{Runner: runner, ghSearchPaths: []string{missing, nonExec}}
+	_, err = none.gh(t.Context())
+	if !result.HasCode(err, result.DependencyMissing) || errors.Unwrap(err) == nil || !strings.Contains(errors.Unwrap(err).Error(), "GitHub CLI") {
+		t.Fatalf("none err = %v (cause %v), want dependency_missing naming GitHub CLI", err, errors.Unwrap(err))
+	}
+}
+
+func TestDefaultGHCandidatesReadsPasswdAndIgnoresAmbientHOME(t *testing.T) {
+	t.Setenv("HOME", "/tmp/poisoned-ambient-home")
+	t.Setenv("USER", "root")
+
+	passwd := filepath.Join(t.TempDir(), "passwd")
+	content := "# comment\nroot:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000:Alice:/home/alice:/bin/bash\nrel:x:1001:1001:Rel:relative/home:/bin/sh\n"
+	if err := os.WriteFile(passwd, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := defaultGHCandidatesFrom(passwd, 1000)
+	want := []string{
+		"/usr/bin/gh",
+		"/usr/local/bin/gh",
+		"/opt/homebrew/bin/gh",
+		"/home/alice/.local/bin/gh",
+		"/home/alice/.local/share/mise/shims/gh",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("known uid candidates = %v, want %v", got, want)
+	}
+
+	// Missing UID or relative home falls back to system candidates only, never HOME.
+	for _, uid := range []int{9999, 1001} {
+		gotFallback := defaultGHCandidatesFrom(passwd, uid)
+		if !slices.Equal(gotFallback, ghPaths) {
+			t.Fatalf("uid %d candidates = %v, want system-only %v", uid, gotFallback, ghPaths)
+		}
+	}
+
+	// Missing passwd file falls back to system candidates only, never HOME.
+	gotMissing := defaultGHCandidatesFrom(filepath.Join(t.TempDir(), "absent"), 1000)
+	if !slices.Equal(gotMissing, ghPaths) {
+		t.Fatalf("absent passwd candidates = %v, want system-only %v", gotMissing, ghPaths)
+	}
+}
