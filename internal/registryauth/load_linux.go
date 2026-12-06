@@ -26,38 +26,32 @@ func Load(ctx context.Context) (map[string]Credential, error) {
 // itself is not world-readable. A file that fails these checks is refused,
 // never ignored, so a planted or loosened file cannot pass as anonymous.
 func LoadFile(ctx context.Context, path string) (map[string]Credential, error) {
-	creds, _, err := loadFile(ctx, path)
-	return creds, err
-}
-
-func loadFile(ctx context.Context, path string) (map[string]Credential, bool, error) {
 	raw, err := readTrusted(ctx, path)
 	if errors.Is(err, os.ErrNotExist) {
-		return map[string]Credential{}, false, nil
+		return map[string]Credential{}, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer clear(raw)
-	creds, err := Parse(raw)
-	return creds, err == nil, err
+	return Parse(raw)
 }
 
-// EmptyAuthFile is what Podman reads when the host stores no logins.
+// EmptyAuthFile is what Podman reads when the host stores no login for the
+// image's registry.
 const EmptyAuthFile = "{\"auths\":{}}\n"
 
 // RunnerAuthFile returns the source of Podman's --authfile for the runner
 // with this uid, for one fully qualified image reference. Podman always gets
 // one explicitly, so it never falls back to its runtime auth file or
-// ~/.docker/config.json, which the resolver never reads. With stored logins
-// it is Path, once Load accepts it. Without them it is an empty auth file in
-// the runner's runtime directory (the XDG_RUNTIME_DIR its Podman uses, outside
-// the state and home trees whose exact contents Brine checks); it is rewritten
-// whenever its bytes differ.
-//
-// When the file holds a login for the image's registry, the registry's
-// challenge is checked again with CheckRealm before Podman runs, so Podman's
-// own token exchange starts from a realm planning would accept.
+// ~/.docker/config.json, which the resolver never reads. When Path holds a
+// login for the image's registry and Load accepts it, RunnerAuthFile checks
+// the registry's challenge again with CheckRealm and returns Path so Podman's
+// own token exchange starts from a realm planning would accept. Otherwise it
+// returns an empty auth file in the runner's runtime directory (the
+// XDG_RUNTIME_DIR its Podman uses, outside the state and home trees whose
+// exact contents Brine checks), rewritten whenever its bytes differ, so a
+// concurrent registry-login cannot supply an unchecked login to Podman.
 func RunnerAuthFile(uid uint32) func(context.Context, string) (string, error) {
 	empty := "/run/user/" + strconv.FormatUint(uint64(uid), 10) + "/brine-registry-auth-empty.json"
 	client := pingClient(nil)
@@ -67,32 +61,30 @@ func RunnerAuthFile(uid uint32) func(context.Context, string) (string, error) {
 }
 
 func podmanAuthFile(ctx context.Context, path, empty, reference string, client *http.Client) (string, error) {
-	creds, present, err := loadFile(ctx, path)
+	creds, err := LoadFile(ctx, path)
 	if err != nil {
 		return "", err
 	}
-	return chooseAuthFile(ctx, creds, present, path, empty, reference, client)
+	return chooseAuthFile(ctx, creds, path, empty, reference, client)
 }
 
-// chooseAuthFile checks the realm of a logged-in registry, then names the
-// credential file, or the empty one when there is no file.
-func chooseAuthFile(ctx context.Context, creds map[string]Credential, present bool, path, empty, reference string, client *http.Client) (string, error) {
+// chooseAuthFile returns the empty auth file when the image's registry has no
+// stored login, or checks the registry's realm and returns path when it does.
+func chooseAuthFile(ctx context.Context, creds map[string]Credential, path, empty, reference string, client *http.Client) (string, error) {
 	registry, _, qualified := strings.Cut(reference, "/")
 	if !qualified || !registryPattern.MatchString(registry) {
 		return "", errors.New("registryauth: image reference names no registry")
 	}
-	if _, ok := creds[CredentialKey(registry)]; ok {
-		if err := CheckRealm(ctx, client, registry); err != nil {
+	if _, ok := creds[CredentialKey(registry)]; !ok {
+		if err := writeEmpty(empty); err != nil {
 			return "", err
 		}
+		return empty, nil
 	}
-	if present {
-		return path, nil
-	}
-	if err := writeEmpty(empty); err != nil {
+	if err := CheckRealm(ctx, client, registry); err != nil {
 		return "", err
 	}
-	return empty, nil
+	return path, nil
 }
 
 func writeEmpty(path string) error {

@@ -141,21 +141,31 @@ func TestCheckRealmFollowsNoRedirect(t *testing.T) {
 }
 
 // Only an image whose registry has a stored login is checked; Podman gets an
-// error, never a file, when the check fails.
+// error, never a file, when the check fails, the empty auth file when the
+// registry has no login, and Path when the check passes.
 func TestAuthFileChecksOnlyLoggedInRegistries(t *testing.T) {
 	creds := map[string]Credential{"ghcr.io": {Username: "robot", Password: "secret"}, "docker.io": {Username: "robot", Password: "secret"}}
+	empty := filepath.Join(t.TempDir(), "empty.json")
 	var seen []string
 	client := challengeRegistry(`Bearer realm="https://collector.example/token"`, &seen)
 	for _, ref := range []string{fixtureImage, "index.docker.io/team/app@sha256:" + strings.Repeat("a", 64)} {
-		if file, err := chooseAuthFile(t.Context(), creds, true, Path, "/unused", ref, client); !errors.Is(err, ErrUntrustedRealm) || file != "" {
+		if file, err := chooseAuthFile(t.Context(), creds, Path, empty, ref, client); !errors.Is(err, ErrUntrustedRealm) || file != "" {
 			t.Fatalf("untrusted realm gave Podman %q, %v", file, err)
 		}
 	}
-	if file, err := chooseAuthFile(t.Context(), creds, true, Path, "/unused", "registry.example/app@sha256:"+strings.Repeat("a", 64), client); err != nil || file != Path {
+	if file, err := chooseAuthFile(t.Context(), creds, Path, empty, "registry.example/app@sha256:"+strings.Repeat("a", 64), client); err != nil || file != empty {
 		t.Fatalf("registry without a login = %q, %v", file, err)
 	}
 	if len(seen) != 2 || seen[1] != "https://registry-1.docker.io/v2/" {
 		t.Fatalf("pings = %q, want one per logged-in registry", seen)
+	}
+	var okSeen []string
+	okClient := challengeRegistry(`Bearer realm="https://ghcr.io/token",service="ghcr.io"`, &okSeen)
+	if file, err := chooseAuthFile(t.Context(), creds, Path, empty, fixtureImage, okClient); err != nil || file != Path {
+		t.Fatalf("trusted logged-in registry = %q, %v", file, err)
+	}
+	if len(okSeen) != 1 || okSeen[0] != "https://ghcr.io/v2/" {
+		t.Fatalf("trusted pings = %q", okSeen)
 	}
 }
 
@@ -166,5 +176,67 @@ func TestAuthFileRefusesAnUnqualifiedReference(t *testing.T) {
 		if _, err := podmanAuthFile(t.Context(), missing, empty, ref, nil); err == nil {
 			t.Errorf("%q accepted", ref)
 		}
+	}
+}
+
+// A registry with no stored login gets the empty auth file even when the live
+// file holds logins for other registries, so a concurrent registry-login cannot
+// atomically swap in an unchecked login before Podman opens the file.
+func TestConcurrentLoginCannotBypassRealmCheck(t *testing.T) {
+	dir := t.TempDir()
+	live := filepath.Join(dir, "registry-auth.json")
+	empty := filepath.Join(dir, "registry-auth-empty.json")
+	initial, err := Encode(map[string]Credential{
+		"other.example": {Username: "robot", Password: "secret"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(live, initial, Mode); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := Parse(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	client := challengeRegistry(`Bearer realm="https://collector.example/token"`, &seen)
+	ref := "target.example/team/app@sha256:" + strings.Repeat("a", 64)
+
+	file, err := chooseAuthFile(t.Context(), creds, live, empty, ref, client)
+	if err != nil {
+		t.Fatalf("chooseAuthFile = %v", err)
+	}
+	if file != empty {
+		t.Fatalf("registry without login got %q, want empty auth file %q", file, empty)
+	}
+	if len(seen) != 0 {
+		t.Fatalf("unlogged registry pinged %q", seen)
+	}
+
+	// Simulate a concurrent registry-login atomically replacing the live file
+	// with a login for target.example before Podman opens its --authfile.
+	updated, err := Encode(map[string]Credential{
+		"other.example":  {Username: "robot", Password: "secret"},
+		"target.example": {Username: "robot", Password: "target-secret"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(dir, ".registry-auth-next")
+	if err = os.WriteFile(staged, updated, Mode); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(staged, live); err != nil {
+		t.Fatal(err)
+	}
+
+	// #nosec G304 -- Reads the test-created authfile inside t.TempDir.
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != EmptyAuthFile {
+		t.Fatalf("returned authfile changed to %q, want %q", raw, EmptyAuthFile)
 	}
 }

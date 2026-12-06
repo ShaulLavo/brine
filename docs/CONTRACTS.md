@@ -663,9 +663,10 @@ This file is the only registry credential source on the host. The planning
 resolver reads it for manifest and config fetches. Every runner Podman command
 that reaches a registry always receives an explicit `--authfile`: `podman pull`
 and `podman manifest inspect` at apply, inventory's running-image check, and
-the data preparation mapping image pull. The file is this one, or, when it is
-missing, an empty `{"auths":{}}` file in the runner's runtime directory
-(`/run/user/UID`). Generated Quadlets set `Pull=never`, so starting a unit never
+the data preparation mapping image pull. The file is this one when it holds a
+login for the image's registry, or an empty `{"auths":{}}` file in the runner's
+runtime directory (`/run/user/UID`) when the file is missing or has no login for
+that registry. Generated Quadlets set `Pull=never`, so starting a unit never
 pulls; apply has already pulled and verified the image. Podman therefore never
 reads its own default auth files, which the resolver never sees. A missing file means anonymous
 access, as before. A file that is not a root-owned

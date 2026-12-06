@@ -97,7 +97,7 @@ Registry credentials (slice E):
     redirect to the same host or a subdomain, on any port, including https to http.
   - A static, pre-exchanged token cannot be handed to Podman 5.4: auth.json has no field for it
     (containers/image v5.34), and `identitytoken` still makes Podman exchange the token at its own realm.
-- Guidance, not enforcement: store read-only scoped tokens (a GHCR fine-grained token with
+- Guidance, not enforcement: store read-only scoped tokens (a GHCR classic PAT with
   `read:packages`, a Docker Hub read-only access token), never account passwords.
 - If registry-origin compromise ever enters scope: Brine exchanges the token itself and pulls with
   `skopeo copy --src-registry-token`, so Podman never sees the long-lived secret. That adds a
