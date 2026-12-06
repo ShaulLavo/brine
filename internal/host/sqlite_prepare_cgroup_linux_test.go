@@ -33,12 +33,17 @@ func TestWriterOwnershipFollowsTheUnitCgroup(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			g := &sqliteHostGuard{host: sqlitePreparationHost{procRoot: procWithCgroup(t, tt.cgroup)}}
-			unit := unitState{Load: "loaded", Active: "active", Sub: "running", MainPID: 7508, ControlGroup: notesUnitCgroup}
-			if got := g.processInUnit(unit, "notes.service"); got != tt.owned {
-				t.Fatalf("processInUnit = %v, want %v", got, tt.owned)
-			}
+			assertWriterOwnership(t, tt.cgroup, tt.owned)
 		})
+	}
+}
+
+func assertWriterOwnership(t *testing.T, cgroup string, owned bool) {
+	t.Helper()
+	g := &sqliteHostGuard{host: sqlitePreparationHost{procRoot: procWithCgroup(t, cgroup)}}
+	unit := unitState{Load: "loaded", Active: "active", Sub: "running", MainPID: 7508, ControlGroup: notesUnitCgroup}
+	if got := g.processInUnit(unit, "notes.service"); got != owned {
+		t.Fatalf("processInUnit = %v, want %v", got, owned)
 	}
 }
 

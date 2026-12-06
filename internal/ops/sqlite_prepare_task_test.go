@@ -94,6 +94,9 @@ func TestSQLitePreparationReceiptOverTheWire(t *testing.T) {
 	if _, err := DecodeTaskOutcome(op, outcome); err == nil {
 		t.Fatal("a stored operation with a blank requester accepted a receipt")
 	}
+	if _, err := DecodeTaskReceipt(op, raw); err == nil {
+		t.Fatal("a stored operation with a blank requester accepted a receipt")
+	}
 	if (TaskOutcome{Receipt: raw}).Valid(op) {
 		t.Fatal("a stored operation with a blank requester accepted a receipt")
 	}

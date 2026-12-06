@@ -98,7 +98,11 @@ func (o TaskOutcome) valid(op Operation, wire bool) bool {
 	if op.State != Succeeded {
 		return false
 	}
-	_, err := decodeTaskReceipt(op, o.Receipt, wire)
+	if wire {
+		_, err := DecodeWireTaskReceipt(op, o.Receipt)
+		return err == nil
+	}
+	_, err := DecodeTaskReceipt(op, o.Receipt)
 	return err == nil
 }
 
