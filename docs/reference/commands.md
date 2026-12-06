@@ -544,6 +544,22 @@ Flags:
       --target string       Pinned target name
 ```
 
+### `brine registry-login`
+
+```text
+Store a registry login on the host through operator admin SSH. The host's image resolver and Podman pulls use it for REGISTRY, an exact host[:port] such as ghcr.io. The password or token is read from stdin, never from flags, and is never printed. Run it again to rotate the login. Store a read-only scoped token, not an account password: a GHCR classic PAT with read:packages, or a Docker Hub read-only access token.
+
+Usage:
+  brine registry-login REGISTRY --username USER --target NAME --admin DEST [flags]
+
+Flags:
+      --admin string        Operator admin SSH destination; never the restricted deploy credential
+      --config-dir string   Private client target directory
+  -h, --help                help for registry-login
+      --target string       Pinned enrolled target
+      --username string     Registry username (not secret)
+```
+
 ### `brine remove`
 
 ```text
@@ -788,6 +804,23 @@ Flags:
       --target string       Pinned target name
 ```
 
+### `brine upgrade`
+
+```text
+Upload a host binary over the operator's admin SSH and let it upgrade the host as root: drain admission, migrate a copy of the control store, swap the binary and store together, verify them through the restricted dispatcher, and roll both back on failure. Apps keep running. Rerun the same command after an error, a lost connection or a reboot; it finishes or rolls back the recorded upgrade.
+
+Usage:
+  brine upgrade --target NAME --admin DEST --host-binary PATH [flags]
+
+Flags:
+      --admin string         Operator admin SSH destination; never the restricted deploy credential
+      --config-dir string    Private client target directory
+  -h, --help                 help for upgrade
+      --host-binary string   Linux host binary built from a clean checkout for the host's architecture
+      --reconcile            Run the installed host build's own reconcile instead of upgrading, to settle the operations a refused upgrade names
+      --target string        Pinned target name
+```
+
 ### `brine validate`
 
 ```text
@@ -804,7 +837,7 @@ Flags:
 ### `brine version`
 
 ```text
-Show the CLI version
+Show the CLI version and its source identity: the version plus the Git revision it was built from. A build without a revision stamp or from a modified tree claims no source.
 
 Usage:
   brine version [flags]
