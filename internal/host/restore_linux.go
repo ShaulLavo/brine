@@ -45,7 +45,7 @@ func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, ope
 	if a.Point != "" {
 		selection, err := state.ReadSQLiteRestoreSelection(ctx, a.App, a.Database, a.Point)
 		if err != nil {
-			return restore.SQLiteReceipt{}, lookupFailure("point_not_found", "point_not_ready", err)
+			return restore.SQLiteReceipt{}, pointLookupFailure(err)
 		}
 		switch source := selection.(type) {
 		case store.SQLitePreparedSource:
@@ -256,6 +256,22 @@ func sourceFailure(reason string, cause error) error {
 
 func credentialFailure(cause error) error {
 	return result.RestoreTestError(cause, result.RestoreTestDiagnostics{Check: result.RestoreCheckCredentials, Reason: "credentials_unavailable"})
+}
+
+// pointLookupFailure keeps out-of-scope point IDs indistinguishable from
+// missing ones, reports omitted --database on multi-DB apps as ambiguous, and
+// reserves point_not_ready for an in-scope point that is genuinely unready.
+func pointLookupFailure(err error) error {
+	switch {
+	case errors.Is(err, store.ErrDatabaseAmbiguous):
+		return sourceFailure("database_ambiguous", err)
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrPointOutOfScope):
+		return sourceFailure("point_not_found", err)
+	case errors.Is(err, store.ErrPointNotReady), errors.Is(err, store.ErrConflict):
+		return sourceFailure("point_not_ready", err)
+	default:
+		return lookupFailure("point_not_found", "point_not_ready", err)
+	}
 }
 
 // lookupFailure separates a missing or unready source from a control store
