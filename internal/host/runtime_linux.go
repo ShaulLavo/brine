@@ -24,7 +24,9 @@ import (
 	"github.com/ShaulLavo/brine/internal/podman"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/quadlet"
+	"github.com/ShaulLavo/brine/internal/registryauth"
 	"github.com/ShaulLavo/brine/internal/replication"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/secrets"
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
@@ -51,6 +53,9 @@ func Open(ctx context.Context, authenticated string) (_ *Runtime, err error) {
 	stateDir := runner.stateDir
 	gated, err := openState(ctx, stateDir, stateMutating)
 	if err != nil {
+		if result.HasCode(err, result.HostVersionMismatch) {
+			return nil, err
+		}
 		return nil, refuseStart(ops.StartControlStore, err)
 	}
 	state := gated.Store
@@ -87,8 +92,8 @@ func Open(ctx context.Context, authenticated string) (_ *Runtime, err error) {
 		return nil, err
 	}
 	closers = append(closers, permits.Close)
-	preparation := DataPreparation{Runner: localexec.ExecRunner{}, State: state, StateRoot: stateDir, Home: runner.home, Permits: permits.Reader, Publisher: replication.ArtifactPublisher{StateRoot: stateDir, UnitRoot: filepath.Join(runner.home, ".config/systemd/user")}, Services: replication.NewServices(session), Units: runtimeSystemd}
-	engine := apply.Executor{UDPReservations: state, UDPChecks: udpProof{store: state, inventory: collector}, PersistentData: preparation, WriterStarts: DataWriterStarts{Store: state}, Compatibility: DataCompatibility{Store: state}, Journal: state, Releases: releases{state}, Plans: state, Podman: podman.NewWithPullSession(session, pullSession), Systemd: runtimeSystemd, Units: units, Files: appfiles.Store{Home: runner.home}, Health: policyHealth{loader}, Routes: apply.GenerationRoutes{
+	preparation := DataPreparation{Runner: localexec.ExecRunner{}, State: state, StateRoot: stateDir, Home: runner.home, Permits: permits.Reader, Publisher: replication.ArtifactPublisher{StateRoot: stateDir, UnitRoot: filepath.Join(runner.home, ".config/systemd/user")}, Services: replication.NewServices(session).WithStateRoot(stateDir), Units: runtimeSystemd, RegistryAuth: registryauth.RunnerAuthFile(runner.uid)}
+	engine := apply.Executor{UDPReservations: state, UDPChecks: udpProof{store: state, inventory: collector}, PersistentData: preparation, WriterStarts: DataWriterStarts{Store: state}, Compatibility: DataCompatibility{Store: state}, Journal: state, Releases: releases{state}, Plans: state, Podman: podman.NewWithPullSession(session, pullSession).WithRegistryAuth(registryauth.RunnerAuthFile(runner.uid)), Systemd: runtimeSystemd, Units: units, Files: appfiles.Store{Home: runner.home}, Health: policyHealth{loader}, Routes: apply.GenerationRoutes{
 		Manager: manager,
 		Main:    func(ctx context.Context) ([]byte, error) { return trustedRead(ctx, "/etc/caddy/Caddyfile", 1<<20) },
 		Site: func(d policy.Desired, port target.Port) (caddy.Site, error) {
@@ -103,7 +108,7 @@ func Open(ctx context.Context, authenticated string) (_ *Runtime, err error) {
 	logReader := logs.Reader{Inventory: collector, Executor: localexec.ExecRunner{}}
 	appService := apps.Service{Data: service.Data, Store: state, Inventory: collector, Probe: apps.HTTPProbe{}, LoadPolicy: loader.Load}
 	secretService := secrets.Service{Store: state, Podman: podman.New(session), LoadPolicy: loader.Load, Requester: requester}
-	rotation := backupcredentials.Rotator{Journal: rotationJournal{state: state}, Host: replicaRotation{state: state, stateRoot: stateDir, home: runner.home, services: replication.NewServices(session), units: runtimeSystemd, permits: permits.Reader}}
+	rotation := backupcredentials.Rotator{Journal: rotationJournal{state: state}, Host: replicaRotation{state: state, stateRoot: stateDir, home: runner.home, services: replication.NewServices(session).WithStateRoot(stateDir), units: runtimeSystemd, permits: permits.Reader}}
 	taskJobs := jobs.Service{Store: state, Launcher: systemd.NewJobLauncher(session, runner.uid), Requester: requester}
 	r := &Runtime{BackupCredentials: credentialOperations{service: service, stateRoot: stateDir, jobs: taskJobs}, Config: appService, Secrets: secretService, Reconciler: reconciler, Inventory: collector, Planner: service, Jobs: jobs.Service{Store: state, Launcher: systemd.NewJobLauncher(session, runner.uid), Requester: requester}, Runner: jobs.Runner{Recovery: recoveryJob(reconciler), Reconciler: runnerReconciler{reconciler}, Store: state, Executor: Executor{Service: service, Engine: engine}, TaskHandlers: map[ops.Kind]jobs.TaskHandler{ops.CredentialActivation: credentialTaskHandler(service, stateDir, rotation), ops.RestoreTest: restoreTaskHandler(state, stateDir)}}, Apps: appService, Logs: logReader, Diagnose: diagnose.Reader{Inventory: collector, Store: state, Logs: logReader, Runner: localexec.ExecRunner{}, FS: inventory.HostFS{}, MinimumFreeDiskBytes: func(ctx context.Context) (uint64, error) {
 		p, err := loader.Load(ctx)

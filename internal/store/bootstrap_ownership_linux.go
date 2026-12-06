@@ -86,7 +86,7 @@ func inspectBootstrapSnapshot(ctx context.Context, dir string) (int, uint64, uin
 	if version == 0 {
 		return 0, 0, 0, db.Close()
 	}
-	if version != SchemaVersion {
+	if version != schemaVersion {
 		return version, 0, 0, errors.Join(&SchemaError{Version: version}, db.Close())
 	}
 	var generation, revision uint64

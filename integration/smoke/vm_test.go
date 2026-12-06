@@ -120,7 +120,7 @@ func (v *vm) serveSeed(t *testing.T, g guestConfig) int {
 		fmt.Fprintf(&user, "    - |\n%s", indent(string(ca.certPEM), 6))
 	}
 	user.WriteString("bootcmd:\n")
-	for _, name := range []string{registryName, objectStoreName} {
+	for _, name := range []string{registryName, backupName} {
 		fmt.Fprintf(&user, "  - [sh, -c, 'grep -q %[1]s /etc/hosts || echo \"10.0.2.2 %[1]s\" >> /etc/hosts']\n", name)
 	}
 	files := map[string]string{
@@ -193,11 +193,11 @@ func (v *vm) mustRoot(t *testing.T, command string) string {
 	return string(out)
 }
 
-// mustRootInput feeds input on stdin and reports failures by label, so the
-// input, a secret or a whole file, never reaches the command line or the log.
-func (v *vm) mustRootInput(t *testing.T, label, command string, input []byte) {
+// mustRootSecret feeds input on stdin and reports failures by label, so a
+// secret or whole file never reaches the command line or the test log.
+func (v *vm) mustRootSecret(t *testing.T, label, command string, secret []byte) {
 	t.Helper()
-	if out, err := v.rootInput(2*time.Minute, command, input); err != nil {
+	if out, err := v.rootInput(2*time.Minute, command, secret); err != nil {
 		t.Fatalf("%s: %s: %v\n%s", v.name, label, err, out)
 	}
 }

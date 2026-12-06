@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/ShaulLavo/brine/internal/inventory"
 	"github.com/ShaulLavo/brine/internal/localexec"
@@ -21,8 +22,13 @@ type Prober struct {
 	CheckAuthorization func(context.Context) error
 }
 
+// probeTimeout bounds each enrollment probe command. Enrollment runs once,
+// often right after package installation on a cold host, where a first
+// podman or caddy start takes seconds.
+const probeTimeout = 30 * time.Second
+
 func (p Prober) Collect(ctx context.Context) (Facts, error) {
-	s, err := (inventory.Collector{FS: p.FS, Runner: p.Runner, IdentityKey: p.IdentityKey}).Collect(ctx)
+	s, err := (inventory.Collector{FS: p.FS, Runner: p.Runner, IdentityKey: p.IdentityKey, ProbeTimeout: probeTimeout}).Collect(ctx)
 	if err != nil {
 		return Facts{}, err
 	}
@@ -53,15 +59,7 @@ func (p Prober) Collect(ctx context.Context) (Facts, error) {
 		}
 	}
 	if len(missing) > 0 {
-		args := append([]string{"--simulate", "--no-remove", "--no-install-recommends", "install"}, missing...)
-		out, err := p.Runner.RunStdout(ctx, "apt-get", args...)
-		if err != nil {
-			return f, errors.New("cannot preview apt transaction")
-		}
-		f.PackageInstall, err = aptInstalls(out)
-		if len(f.PackageInstall) == 0 {
-			return f, errors.New("apt preview did not bind the missing packages")
-		}
+		f.PackageInstall, err = p.previewInstall(ctx, missing)
 		if err != nil {
 			return f, err
 		}
@@ -74,7 +72,7 @@ func (p Prober) Collect(ctx context.Context) (Facts, error) {
 		if err != nil {
 			return f, err
 		}
-		if err := checkGlobalSSH(out); err != nil {
+		if err := checkProbedSSH(out); err != nil {
 			return f, err
 		}
 	}
@@ -86,24 +84,9 @@ func (p Prober) Collect(ctx context.Context) (Facts, error) {
 		return f, err
 	}
 	f.SSHAuthorizationChecked = true
-	entries, err := p.FS.ReadDir(ctx, "/etc/pam.d")
+	f.PAMUserEnvironment, err = p.pamUserEnvironment(ctx)
 	if err != nil {
-		return f, errors.New("PAM settings unavailable")
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			return f, errors.New("PAM configuration directories unsupported")
-		}
-		data, err := p.FS.ReadFile(ctx, "/etc/pam.d/"+entry.Name())
-		if err != nil {
-			return f, errors.New("PAM settings unavailable")
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.SplitN(line, "#", 2)[0]
-			if strings.Contains(line, "pam_env.so") && regexp.MustCompile(`\buser_readenv\s*=\s*1\b`).MatchString(line) {
-				f.PAMUserEnvironment = true
-			}
-		}
+		return f, err
 	}
 	f.PAMChecked = true
 	if p.OwnedRunner != nil {
@@ -147,4 +130,98 @@ func (p Prober) sshConfig(ctx context.Context, path string, _ map[string]bool, d
 		}
 	}
 	return p.sshEnvironmentSources(ctx, path)
+}
+
+// previewInstall binds the exact apt transaction for the missing packages.
+// When apt cannot preview it, each package's candidate is checked, so a
+// package apt cannot install is reported as package_install.<name>.
+func (p Prober) previewInstall(ctx context.Context, missing []string) ([]Package, error) {
+	args := append([]string{"--simulate", "--no-remove", "--no-install-recommends", "install"}, missing...)
+	out, err := p.Runner.RunStdout(ctx, "apt-get", args...)
+	if err != nil {
+		return nil, p.uninstallable(ctx, missing)
+	}
+	installs, err := aptInstalls(out)
+	if len(installs) == 0 {
+		return nil, errors.New("apt preview did not bind the missing packages")
+	}
+	return installs, err
+}
+
+func (p Prober) uninstallable(ctx context.Context, missing []string) error {
+	var r refusals
+	for _, name := range missing {
+		out, err := p.Runner.RunStdout(ctx, "apt-cache", "policy", name)
+		switch {
+		case err != nil:
+			r.add("package_install."+name, refusedUnknown)
+		case !aptCandidate(out):
+			r.add("package_install."+name, refusedMissing)
+		}
+	}
+	if err := r.err(); err != nil {
+		return err
+	}
+	return errors.New("cannot preview apt transaction")
+}
+
+// aptCandidate reports whether apt-cache policy names an install candidate.
+// An unknown package prints no policy, and an unavailable one "(none)".
+func aptCandidate(policy string) bool {
+	for _, line := range strings.Split(policy, "\n") {
+		value, found := strings.CutPrefix(strings.TrimSpace(line), "Candidate:")
+		if found {
+			return strings.TrimSpace(value) != "(none)"
+		}
+	}
+	return false
+}
+
+// checkProbedSSH refuses an effective PermitUserEnvironment other than no as a
+// named fact. Unsafe AcceptEnv and SetEnv keep their specific errors.
+func checkProbedSSH(out string) error {
+	if checkSSHValues(out, map[string]string{"permituserenvironment": "no"}) != nil {
+		var r refusals
+		r.add("permit_user_environment", refusedUnsupported)
+		return r.err()
+	}
+	return checkSSHEnvironment(out)
+}
+
+// pamUserEnvironment reports whether any PAM service reads per-user
+// environment files. Unreadable PAM settings refuse as unknown, and PAM
+// configuration directories as unsupported.
+func (p Prober) pamUserEnvironment(ctx context.Context) (bool, error) {
+	var r refusals
+	entries, err := p.FS.ReadDir(ctx, "/etc/pam.d")
+	if err != nil {
+		r.add("pam_user_environment", refusedUnknown)
+		return false, r.err()
+	}
+	userEnvironment := false
+	for _, entry := range entries {
+		if entry.IsDir() {
+			r.add("pam_user_environment", refusedUnsupported)
+			return false, r.err()
+		}
+		data, err := p.FS.ReadFile(ctx, "/etc/pam.d/"+entry.Name())
+		if err != nil {
+			r.add("pam_user_environment", refusedUnknown)
+			return false, r.err()
+		}
+		userEnvironment = userEnvironment || readsUserEnvironment(string(data))
+	}
+	return userEnvironment, nil
+}
+
+var pamUserReadEnv = regexp.MustCompile(`\buser_readenv\s*=\s*1\b`)
+
+func readsUserEnvironment(service string) bool {
+	for _, line := range strings.Split(service, "\n") {
+		line = strings.SplitN(line, "#", 2)[0]
+		if strings.Contains(line, "pam_env.so") && pamUserReadEnv.MatchString(line) {
+			return true
+		}
+	}
+	return false
 }

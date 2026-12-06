@@ -163,7 +163,7 @@ func assertOperationRouting(t *testing.T, marker, op string, dryRunReconcile boo
 func verifyDryRunReconcile(t *testing.T, f *ServerFactory, op string) {
 	t.Helper()
 	raw, _ := json.Marshal(dispatch.ReconcileArgs{DryRun: true})
-	request, err := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: dispatch.SchemaVersion, Op: op, RequestID: "dry-check", Args: raw})
+	request, err := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: dispatch.SchemaVersion, Op: op, RequestID: "dry-check", Args: raw})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestFactoryRequiresRuntimeAuthorizationForEveryWriterOperation(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			request, err := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: 1, Op: op, RequestID: "fixture", Args: raw})
+			request, err := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: op, RequestID: "fixture", Args: raw})
 			if err != nil {
 				t.Fatal(err)
 			}

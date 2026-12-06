@@ -13,6 +13,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/readiness"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/target"
 )
@@ -70,6 +71,9 @@ func (r readinessControl) Control(ctx context.Context) (_ readiness.Control, err
 func readinessControlError(ctx context.Context, value readiness.Control, err error) (readiness.Control, error) {
 	if ctx.Err() != nil {
 		return value, ctx.Err()
+	}
+	if result.HasCode(err, result.HostVersionMismatch) {
+		return value, err
 	}
 	var schema *store.SchemaError
 	switch {

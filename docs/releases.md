@@ -21,8 +21,9 @@ change the version.
 | `brine-linux-arm64` | Linux arm64 client and enrolled host binary |
 | `brine-darwin-amd64` | macOS Intel client only |
 | `brine-darwin-arm64` | macOS Apple Silicon client only |
+| `THIRD_PARTY_NOTICES.txt` | Licence and notice texts of the Go standard library, every module the binaries link, and code ported into Brine (`third_party/`) |
 | `receipt.json` | Source commit and tree, version, tag, Go version, and each binary's SHA-256 and size |
-| `SHA256SUMS` | Checksums of the four binaries and the receipt |
+| `SHA256SUMS` | Checksums of the four binaries, the notices and the receipt |
 
 macOS binaries do not provide the Linux host runtime. They have no Apple
 signing or notarization. Cross-compilation is not runtime support evidence.
@@ -33,6 +34,12 @@ modules and required VCS stamping, from a clean checkout including ignored
 files. It checks each binary's format, architecture, toolchain, source commit,
 clean VCS flag and commit time. The native Linux binary must report the
 checked-out version and `source` `<version>+<commit>` from `brine version --json`.
+
+`THIRD_PARTY_NOTICES.txt` is the checked-in file at the repository root, copied
+byte for byte. `go test ./tools/ci` regenerates it from `go list -deps` for all
+four targets and fails when it is stale, so every release commit has passed
+that check. After a dependency change, regenerate it with
+`BRINE_UPDATE_NOTICES=1 go test ./tools/ci -run TestThirdPartyNotices`.
 
 ## Source identity
 
@@ -55,7 +62,7 @@ release assets instead.
    version already has a published release, it stops. If a draft release with
    that tag name exists, a `v<version>` tag exists at another commit, or a
    lookup fails, it refuses.
-4. Otherwise it builds once with `scripts/build-release.sh`, attests the six
+4. Otherwise it builds once with `scripts/build-release.sh`, attests the seven
    files with GitHub build provenance, and runs `release.ts publish`. That
    verifies the files against the clean checkout, rechecks the bump, the
    releases and the tag, and runs `gh release create v<version> --target <commit>`
@@ -129,34 +136,36 @@ Download a binary with its receipt and checksums, and verify the attestations
 before trusting the checksums. For Linux amd64:
 
 ```sh
-gh release download v0.1.77 --repo ShaulLavo/brine --pattern brine-linux-amd64 --pattern receipt.json --pattern SHA256SUMS
-commit=$(gh api repos/ShaulLavo/brine/commits/v0.1.77 --jq .sha)
+gh release download v0.1.77 --repo github.com/ShaulLavo/brine --pattern brine-linux-amd64 --pattern receipt.json --pattern SHA256SUMS
+commit=$(gh api --hostname github.com repos/ShaulLavo/brine/commits/refs/tags/v0.1.77 --jq .sha)
 for file in brine-linux-amd64 receipt.json SHA256SUMS; do
-  gh attestation verify "$file" --repo ShaulLavo/brine \
-    --signer-workflow ShaulLavo/brine/.github/workflows/ci.yml \
-    --source-ref refs/heads/main --source-digest "$commit"
+  gh attestation verify "$file" --repo ShaulLavo/brine --hostname github.com \
+    --cert-identity https://github.com/ShaulLavo/brine/.github/workflows/ci.yml@refs/heads/main \
+    --deny-self-hosted-runners --source-ref refs/heads/main --source-digest "$commit"
 done
 sha256sum --ignore-missing -c SHA256SUMS
 chmod +x brine-linux-amd64 && ./brine-linux-amd64 version
 ```
 
-The flags require the provenance to name the `ci.yml` workflow, a build of
-`main`, and the commit the tag points to. Check that `receipt.json` records that
+Use `gh` 2.102.0 or later: older releases could match `--signer-workflow`
+against another workflow of the same repository, and the exact
+`--cert-identity` above avoids that flag altogether. The flags require the
+provenance to name the `ci.yml` workflow, a build of `main` on a GitHub-hosted
+runner, and the commit the tag points to. Check that `receipt.json` records that
 same commit, the version and the binary hash, and that `brine version` prints
 `source <version>+<commit>`. Attestations use GitHub OIDC, not a held signing
 key. A matching checksum alone does not prove who built the file.
 
-## Upgrade and downgrade limits
+## Upgrade a host
 
-A verified artifact is not permission to replace an enrolled host binary or
-restart a service. Releases do not install schema changes. Current protected
-enrollment records bind installed artifact hashes, so copying a new binary over
-an installation is not a supported update procedure.
+`brine upgrade --target NAME --admin DEST` installs the client's own release on
+the host and migrates the control store in place, with automatic rollback if
+the upgrade fails before it commits. It downloads and verifies the host binary
+the same way as above, so it needs a logged-in `gh`. `--host-binary PATH` uses a
+local build from a clean checkout instead. See the
+[in-place host upgrade contract](CONTRACTS.md#in-place-host-upgrade). Connected
+commands refuse a host that runs another build and print that command.
 
-Brine opens only the control-store schema supported by its binary. Readiness
-and reconcile previews report other schemas as `schema_unsupported`. Use the
-enrolled release that matches the existing store to keep operating the target.
-To start on the current schema, enroll a fresh target and keep the existing
-store with its matching release for access to its history. Operator updates and
-control-store recovery remain planned work. Application rollback changes the
-app release only. It leaves application data and the control store intact.
+There is no downgrade. Once an upgraded host has accepted writes, fix forward
+with a newer release. Application rollback changes the app release only. It
+leaves application data and the control store intact.

@@ -74,7 +74,7 @@ func TestRemoteReconcileCLI(t *testing.T) {
 			if err := json.Unmarshal(request.Args, &args); err != nil || args.DryRun != dry {
 				t.Fatalf("wrong preview arguments %s", request.Args)
 			}
-			if _, err := dispatch.EncodeRequest(request); err != nil {
+			if _, err := dispatch.EncodeRequest(boundRequest(request)); err != nil {
 				t.Fatal(err)
 			}
 			if !dry {

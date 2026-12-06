@@ -31,7 +31,7 @@ Brine uses two kinds of SSH access, and they never mix.
 | --- | --- | --- |
 | Who holds it | The operator, with their own SSH login (`root` or a user with `sudo`) | You, or an agent, through the key you passed to `enroll` |
 | Server account | The operator's account | The `brine` runner account, forced into `brine host serve` |
-| What it can do | Set up and undo enrollment, and change the registry and domain allow lists | Plan and apply what the operator policy allows, then check status, logs and recovery |
+| What it can do | Set up and undo enrollment, change the registry and domain allow lists, and store registry logins | Plan and apply what the operator policy allows, then check status, logs and recovery |
 | Commands | `brine enroll`, `brine permissions` (both take an admin destination) | Every other connected command, through `--target NAME` |
 | Can edit the policy | Yes: `permissions` for registries and domains, a root edit of the file for everything else | No |
 

@@ -21,7 +21,7 @@ func TestReadinessDispatcherClassificationAndExactEmptyPayload(t *testing.T) {
 		t.Fatal(class, ok)
 	}
 	for _, raw := range []string{`{}`, `null`, `[]`, `{"host":"unrelated.example.com"}`, `{"path":"/private"}`, `{"argv":[]}`, `{"target":"fixture","target":"fixture"}`} {
-		request := Request{SchemaVersion: 1, Op: "readiness", RequestID: "fixture", Args: json.RawMessage(raw)}
+		request := Request{Source: "fixture+test", SchemaVersion: 1, Op: "readiness", RequestID: "fixture", Args: json.RawMessage(raw)}
 		data, _ := json.Marshal(request)
 		_, err := DecodeRequest(data)
 		if (err == nil) != (raw == `{}`) {
@@ -35,7 +35,7 @@ func TestReadinessDispatcherClassificationAndExactEmptyPayload(t *testing.T) {
 		return nil
 	})
 	server.Readiness = readinessFixture{}
-	request := `{"schema_version":1,"op":"readiness","request_id":"fixture","args":{}}`
+	request := `{"schema_version":1,"op":"readiness","request_id":"fixture","source":"fixture+test","args":{}}`
 	response, err := server.Handle(t.Context(), strings.NewReader(request))
 	if err != nil || !response.OK {
 		t.Fatal(response, err)

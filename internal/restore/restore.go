@@ -58,6 +58,12 @@ func (e *SQLiteEngine) test(ctx context.Context, r SQLiteRequest, metadataOnly b
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.Budget)
 	defer cancel()
+	// Registered before the workspace cleanup, so it sees the joined error.
+	defer func() {
+		if resultErr != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			resultErr = &timedOut{err: resultErr}
+		}
+	}()
 	binding, err := e.Bindings.ReadBinding(ctx, id, epoch)
 	if err != nil {
 		return SQLiteReceipt{}, refuse("binding_unavailable")

@@ -12,15 +12,18 @@ import (
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
-func (r Reader) currentApp(ctx context.Context, snapshot target.Snapshot, udpState *plan.UDPState, current ops.Release, unit string, a *App) {
-	stored := fact(ctx, func(ctx context.Context) (releasePlan, error) {
+func (r Reader) currentApp(ctx context.Context, snapshot target.Snapshot, udpState *plan.UDPState, current ops.Release, unit string, a *App) error {
+	stored, err := factOrMismatch(ctx, func(ctx context.Context) (releasePlan, error) {
 		p, d, err := r.Store.LoadPlan(ctx, current.PlanID)
 		return releasePlan{Plan: p, Desired: d}, err
 	})
+	if err != nil {
+		return err
+	}
 	if stored.Value == nil {
 		a.Health = unknown[bool](stored.Reason)
 		a.Drift = drift(snapshot, a.Name, current, unknown[policy.Desired](stored.Reason), nil)
-		return
+		return nil
 	}
 	p := stored.Value.Plan
 	desired := stored.Value.Desired
@@ -34,9 +37,10 @@ func (r Reader) currentApp(ctx context.Context, snapshot target.Snapshot, udpSta
 	}
 	a.Drift = drift(snapshot, a.Name, current, Known(desired), allocation)
 	if unit == "" {
-		return
+		return nil
 	}
 	a.Health = fact(ctx, func(ctx context.Context) (bool, error) { return committedHealth(ctx, current, desired) })
+	return nil
 }
 
 func committedHealth(ctx context.Context, current ops.Release, desired policy.Desired) (bool, error) {

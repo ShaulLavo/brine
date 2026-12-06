@@ -13,7 +13,7 @@ This guide changes a real server. Enrollment installs packages and an SSH restri
 You need:
 
 - A Debian 13 server (amd64 or arm64), because enrollment requires systemd 257, cgroup v2 and Debian's Podman 5.4 packages. You must be able to reach it by SSH as root, or as a user with non-interactive sudo.
-- A digest-pinned image in a registry that needs no login. Brine reads only anonymous registry tokens.
+- A digest-pinned image. A registry that needs a login also needs `brine registry-login` once, as shown under [Allow your registry and domain](#allow-your-registry-and-domain).
 - A DNS name for the app that points at the server.
 - A built `brine` binary. See [Getting started](../getting-started.md#build-the-cli).
 - `ssh` and `scp` on your machine, because enrollment connects and copies the binary with them. `ssh-keygen` makes the deploy key, `openssl` makes the permission change key, and `jq` reads the JSON output.
@@ -67,8 +67,9 @@ Nothing in the list is applied until you type the target name exactly. To get th
 
 The server never downloads `brine`. There are no release binaries yet. Enrollment copies the binary that is running on your machine to the server with `scp`, and later keeps it at `/usr/local/bin/brine`. That copy is what the forced command runs on every deploy, so the server only works if the binary matches it.
 
-- The binary must be a Linux ELF for the server's architecture. Enrollment reads `uname -m` over SSH and checks the ELF header, and refuses with `host binary architecture mismatch` or `a matching Linux ELF binary is required` otherwise.
-- On a Linux laptop of the same architecture, the `./brine` you built works as is.
+- The binary must be a Linux ELF for the server's architecture. Enrollment reads `uname -m` over SSH and checks the ELF header, and refuses with `host binary architecture does not match the host` or `a Linux ELF host binary is required` otherwise.
+- The binary must be built from a clean Git checkout, so it carries the commit it was built from. The server refuses every request but `ping` from a client of another build, and enrollment checks this before it changes the server.
+- On a Linux laptop of the same architecture, the `./brine` you built from a clean checkout works as is.
 - On macOS, or on a different architecture, cross-build a server binary and pass it with `--host-binary`. Step 2 below shows the command.
 
 Use an admin destination that is `root@host`, or a user with non-interactive `sudo`. Enrollment runs `sudo -n` for a non-root user.
@@ -134,6 +135,15 @@ KEY=$(openssl rand -hex 16)
 ```
 
 If the connection drops, run `permissions status` with the same key. Never invent a second key for the same change. This command edits registries, domains, UDP grants and exact per-app secret-reference grants. To allow a secret reference, use a separate reviewed permission plan. See the [configuration reference](../reference/configuration.md#operator-policy).
+
+If the registry needs a login, store it on the server once. Use a read-only scoped token, not your account password: on GHCR a classic PAT with only `read:packages`, on Docker Hub a read-only access token. The token goes on stdin, never in a flag:
+
+```sh
+printf '%s\n' "$GHCR_TOKEN" | ./brine registry-login ghcr.io --username USER \
+  --target mybox --admin root@server.example.com
+```
+
+Planning and pulls for `ghcr.io` then use it. Run the same command with a new token to rotate it. Without a stored login, a private image fails planning with `registry_credentials_required`.
 
 ## Deploy the app
 

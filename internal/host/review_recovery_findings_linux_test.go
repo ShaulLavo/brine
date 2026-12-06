@@ -589,7 +589,9 @@ func (l *noopJobLauncher) Launch(_ context.Context, id systemd.OperationID) erro
 }
 
 func TestSQLiteRetireResolveMetadataSubmissionDoesNotBlockOnHostLock(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	// A hang cap, not a speed limit: the host lock stays held for the whole
+	// submission, so a submission that waited on it could never succeed.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 
 	source := newUnclaimedRemovalHostRigSource(t, false, false)
@@ -616,9 +618,7 @@ func TestSQLiteRetireResolveMetadataSubmissionDoesNotBlockOnHostLock(t *testing.
 	}()
 
 	launcher := &noopJobLauncher{}
-	submitCtx, submitCancel := context.WithTimeout(ctx, 2*time.Second)
-	defer submitCancel()
-	rt, err := composeMetadataSubmitRuntime(submitCtx, "sqlite_retire_resolve", metadataSubmitDeps{
+	rt, err := composeMetadataSubmitRuntime(ctx, "sqlite_retire_resolve", metadataSubmitDeps{
 		runner:        enrolledRunner{uid: testRunnerUID(t), home: source.host.home, stateDir: source.prep.root},
 		authenticated: "deploy",
 		loader:        source.host.service.Policy,
@@ -633,7 +633,7 @@ func TestSQLiteRetireResolveMetadataSubmissionDoesNotBlockOnHostLock(t *testing.
 	}
 	defer func() { _ = rt.Close() }()
 
-	accepted, err := rt.SQLiteRetire.ResolveSQLiteArchive(submitCtx, dispatch.SQLiteRetireResolveArgs{
+	accepted, err := rt.SQLiteRetire.ResolveSQLiteArchive(ctx, dispatch.SQLiteRetireResolveArgs{
 		OperationID:    original.OperationID,
 		Disposition:    "abandon",
 		IdempotencyKey: source.prep.key(),

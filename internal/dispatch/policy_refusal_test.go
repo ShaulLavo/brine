@@ -38,7 +38,7 @@ func TestConnectedPolicyRefusalIsTypedAndPrivate(t *testing.T) {
 		} {
 			t.Run(op+"/"+tc.diagnostic, func(t *testing.T) {
 				args, _ := json.Marshal(PlanArgs{Spec: "schema_version=1\nname=\"fixture\"\nimage=\"ghcr.io/example/fixture@sha256:" + strings.Repeat("a", 64) + "\"\ncontainer_port=8080\ndomains=[\"fixture.example.test\"]\n"})
-				wire, err := EncodeRequest(Request{SchemaVersion: 1, Op: op, RequestID: "refused", Args: args})
+				wire, err := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: 1, Op: op, RequestID: "refused", Args: args})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -142,7 +142,7 @@ func TestOperationDispatchPreservesOperationalAndTypedErrors(t *testing.T) {
 				if op == "data_init_apply" {
 					args = `{"app":"fixture","plan_id":"` + hash + `"}`
 				}
-				wire, err := EncodeRequest(Request{SchemaVersion: 1, Op: op, RequestID: "failure", Args: json.RawMessage(args)})
+				wire, err := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: 1, Op: op, RequestID: "failure", Args: json.RawMessage(args)})
 				if err != nil {
 					t.Fatal(err)
 				}

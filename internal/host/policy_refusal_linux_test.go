@@ -106,7 +106,7 @@ func TestProductionAuthorizationPreservesPolicyLoaderRefusalsThroughDispatch(t *
 				if err != nil {
 					t.Fatal(err)
 				}
-				wire, err := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: 1, Op: op, RequestID: "refused", Args: args})
+				wire, err := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: op, RequestID: "refused", Args: args})
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -1,0 +1,1 @@
+github.com/containers/image v5.34.3: docker/wwwauthenticate.go, ported to internal/registryauth/challenge.go

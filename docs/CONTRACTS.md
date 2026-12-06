@@ -406,7 +406,9 @@ Human output identifies the local scope and shows each tool's requirement and ve
 | `spec_invalid` | 2 | false | The app spec is invalid; error.details names the field and the problem. |
 | `dependency_missing` | 3 | false | A required dependency is missing or incompatible. |
 | `policy_refused` | 4 | false | The operation was refused by policy. |
+| `restore_test_failed` | 1 | false | The isolated restore test failed; error.details names the check and its reason. |
 | `policy_registry_denied` | 4 | false | The image registry or repository is not allowed by operator policy. |
+| `registry_credentials_required` | 3 | false | The image registry refused anonymous access or the stored login. Store a login with brine registry-login, then plan again. |
 | `backup_admission_refresh_required` | 4 | false | Backup credential delivery refused: the operator policy changed. An explicit approved admission refresh is required before continuing. |
 | `conflict` | 5 | true | The plan is stale or another operation holds the lock. |
 | `recovery_required` | 6 | false | Manual recovery is required before continuing. |
@@ -423,6 +425,11 @@ Human output identifies the local scope and shows each tool's requirement and ve
 | `transport_invalid_target` | 2 | false | The SSH target configuration is invalid. |
 | `transport_failure` | 1 | false | The SSH transport failed; reconcile before retrying any mutation. |
 | `transport_invalid_response` | 1 | false | The SSH dispatcher response is invalid. |
+| `host_version_mismatch` | 3 | false | This client and the host run different Brine builds, so nothing ran. error.details names both builds and the brine upgrade command that installs this client's build on the host; or install the host's build here. |
+| `upgrade_refused` | 5 | false | The host upgrade changed nothing and reopened admission. error.details names the step and any unsettled operations with their reconcile commands; settle them, then run brine upgrade again. |
+| `upgrade_rolled_back` | 6 | false | The host upgrade failed at the step in error.details and restored the previous binary and control store. Admission is open again; fix the cause, then run brine upgrade again. |
+| `upgrade_unverified` | 6 | false | The host upgrade committed, but the step in error.details failed afterwards. Do not roll back: deploys may already use the new store. Run brine upgrade again to finish, then brine diagnose. |
+| `enrollment_refused` | 4 | false | Enrollment refused by host inventory; error.details names each refused host fact. |
 
 | Exit | Category |
 | --- | --- |
@@ -511,9 +518,17 @@ The dispatcher reads stdin through EOF, with a **2 MiB** bound including whitesp
 {"schema_version":1,"op":"ping","request_id":"example-1","args":{}}
 ~~~
 
+Every request except `ping` also carries a required `source`, the sending client's source identity (1-256 bytes, no spaces or control characters):
+
+~~~json
+{"schema_version":1,"op":"inventory","request_id":"example-2","args":{},"source":"0.1.78+<revision>"}
+~~~
+
+Only the `ping` request is frozen. It never carries `source`, so every host version accepts it unchanged; a ping with `source` is refused. The production dispatcher runs any other request only when its `source` equals the host binary's own source, and refuses it with `host_version_mismatch` before the runtime factory opens the store or takes any admission lease. A host binary that claims no source runs nothing but `ping`. A host that predates the field refuses the unknown key as an invalid request, so a client that pinged a matching build never reaches a host that has since changed build.
+
 Duplicate or unknown fields, case aliases, null fields, wrong types, missing fields, trailing data and a second request are refused before dispatch. `request_id` is caller-supplied correlation input, limited to 1-128 ASCII letters, digits, hyphens and underscores. It does not grant authority. For `secret_set` only, trusted host code scopes this ID with the authenticated requester as its idempotency key; other operations keep their own contracts. The result envelope is unchanged and does not echo this ID. Each SSH call carries one request and its one response.
 
-The immutable operation registry declares `ping`, `inventory`, `logs` and app `status` as `read_only`. Rollback planning is `mutating` because it saves a plan in the control store, but it changes no app, unit, route or data. `ping` and `inventory` have separate typed empty argument decoders. Both require `args: {}`. `ping` returns `data: {"server_version":"<binary version>","protocol_versions":[1]}`. `inventory` calls `dispatch.Inventory.Collect(context.Context) (target.Snapshot, error)` and returns the validated snapshot. Without that provider it returns `dependency_missing`; live collection is a separate task. Connected `plan` is `mutating` because it saves verified intent. Its only argument is `{"spec":"<strict app TOML>"}`. It returns `plan_id`, `kind`, `diff` and `conflicts`, without literal environment values. `brine plan ./brine.toml --target NAME` sends this request; offline inputs and local policy flags cannot be mixed with connected planning. The registry also declares `apply` as `mutating` and `operation` as `read_only`, with the contracts below. `apply` remains refused without trusted host authorization and configured job dependencies. The production binary wires the store, executor and operator policy through `internal/host`. Missing dependencies or a missing trusted requester still refuse mutations.
+The immutable operation registry declares `ping`, `inventory`, `logs` and app `status` as `read_only`. Rollback planning is `mutating` because it saves a plan in the control store, but it changes no app, unit, route or data. `ping` and `inventory` have separate typed empty argument decoders. Both require `args: {}`. `ping` returns `data: {"server_version":"<binary version>","protocol_versions":[1],"source":"<version>+<revision>","build":"<sha256>"}`. The v1 ping request is frozen; it is the only request without `source`. `source` is the binary's source identity and is absent when the binary claims none; `build` is the SHA-256 of the running executable. Clients decode the ping response tolerantly: they ignore fields they do not know and accept a host that answers with `server_version` only, so a host of any version still names its version. `inventory` calls `dispatch.Inventory.Collect(context.Context) (target.Snapshot, error)` and returns the validated snapshot. Without that provider it returns `dependency_missing`; live collection is a separate task. Connected `plan` is `mutating` because it saves verified intent. Its only argument is `{"spec":"<strict app TOML>"}`. It returns `plan_id`, `kind`, `diff` and `conflicts`, without literal environment values. `brine plan ./brine.toml --target NAME` sends this request; offline inputs and local policy flags cannot be mixed with connected planning. The registry also declares `apply` as `mutating` and `operation` as `read_only`, with the contracts below. `apply` remains refused without trusted host authorization and configured job dependencies. The production binary wires the store, executor and operator policy through `internal/host`. Missing dependencies or a missing trusted requester still refuse mutations.
 
 Responses use the existing `result.Envelope`, with `command` equal to `brine host <operation>`. Pre-dispatch refusals use `brine host serve`. They have a **4 MiB** bound including the terminal newline. `logs` JSONL framing is a client presentation of the single bounded host response. These host operations are not streams. Future streaming operations must declare and test JSONL explicitly; callers cannot request a stream through argv. Wrong request schemas exit 3, unknown operations exit 4, malformed or oversized input exits 2, and root invocation exits 4. Other failures use the existing categories above.
 
@@ -623,6 +638,77 @@ If the admin connection disappears, inspect status using the same key. Resume th
 same reviewed apply only when its actual before-state is still known; never invent
 a second key to bypass an unresolved operation. These local journal tests are not
 evidence of a permissions change on a real enrolled server.
+
+### Registry logins
+
+`brine registry-login REGISTRY --username USER --target NAME --admin SSH_DESTINATION`
+stores one login for a private registry. It uses the same pinned operator-admin
+SSH channel and enrollment identity check as `permissions`, through the root-only
+fixed `host registry-login` helper. The restricted deployment key cannot select it.
+It is not a permissions action: the permissions path never carries secret values
+(D8), and a login grants no registry. Registries still need `permissions plan
+--allow-registry` before a deploy can use them.
+
+- `REGISTRY` is one exact registry host with an optional port, as it appears
+  before the first slash of an image reference: `ghcr.io`, `docker.io`,
+  `registry.example:5000`. Paths, schemes and uppercase are refused. Docker Hub
+  is always `docker.io`; its aliases `index.docker.io` and
+  `registry-1.docker.io` are refused, and images that name them use the
+  `docker.io` login, as Podman treats all three as one registry.
+- The password or token is read from piped stdin, bounded to 8 KiB, with one
+  trailing newline dropped. A terminal on stdin, an empty value, a control
+  character or a colon in the username is refused before connecting. The value
+  never appears in argv, environment, output or errors, and travels to the
+  helper inside its stdin request.
+- The helper merges the login into `/etc/brine/registry-auth.json`, Podman's auth
+  file format (`{"auths":{"REGISTRY":{"auth":"base64(user:password)"}}}`), and
+  keeps other registries' logins. It stages the new file root-only (mode 0600)
+  while writing it, hands it to the runner's group with mode 0640 only once it
+  is complete, then renames it into place. Each login first removes staging
+  copies an interrupted login left. The runner can read the file but not
+  change it or its directory.
+- The result is `{"registry","username","changed"}`. `changed` is false when the
+  same login was already stored. Running the command again with a new value
+  rotates the login; a lost response is settled by running it again.
+- Enrollment undo removes the file and any staging copies with `/etc/brine`.
+
+This file is the only registry credential source on the host. The planning
+resolver reads it for manifest and config fetches. Every runner Podman command
+that reaches a registry always receives an explicit `--authfile`: `podman pull`
+and `podman manifest inspect` at apply, inventory's running-image check, and
+the data preparation mapping image pull. The file is this one when it holds a
+login for the image's registry, or an empty `{"auths":{}}` file in the runner's
+runtime directory (`/run/user/UID`) when the file is missing or has no login for
+that registry. Generated Quadlets set `Pull=never`, so starting a unit never
+pulls; apply has already pulled and verified the image. Podman therefore never
+reads its own default auth files, which the resolver never sees. A missing file means anonymous
+access, as before. A file that is not a root-owned
+single-link mode-0640 regular file under root-owned, non-writable parents, or
+that holds anything but `auth` entries for exact registries, fails planning and
+pulls instead of falling back to anonymous access.
+
+The resolver authenticates as the runner's Podman does. It pings the
+registry's `/v2/`, reads its `WWW-Authenticate` headers with the same parser
+Podman uses (one challenge per header, scheme and parameter names in any case,
+parameters in any order, extra parameters ignored) and answers the first
+`basic` or `bearer` challenge for every later request. `basic` sends the login
+to the registry origin. `bearer` takes a token from the challenge's `realm`
+with the login, and the realm must be HTTPS on the registry origin, or Docker
+Hub's fixed `https://auth.docker.io/token` for Docker Hub. Any other realm
+fails planning before a request carries the login. The resolver follows no
+redirect except a blob redirect, and drops the login on one that leaves the
+registry origin.
+
+Podman pings and exchanges tokens itself, so right before it uses a stored
+login Brine pings the registry's `/v2/` again, with no redirects, and applies
+the same realm rule. A refusal fails the command before Podman runs. The
+registry origin is trusted with the login it issued, and two residuals are
+accepted (D8). The origin can change its realm between that check and Podman's
+own ping. And Podman's HTTP client forwards the login on a redirect to the same
+host or a subdomain, on any port and scheme. Store read-only scoped tokens, not
+account passwords.
+A registry that refuses anonymous access or the stored login returns
+`registry_credentials_required`. Digest verification is unchanged.
 
 ## App definition
 
@@ -801,7 +887,7 @@ A deployment writes intent and operation state durably *before* changing files, 
 
 `internal/store.Open(stateDir)` opens `control.db` in an existing private runner state directory. The Linux-only store refuses a symlink database or lock file. Before opening SQLite, the store securely opens or creates the database, WAL and shared-memory files without following symlinks, verifies effective-user ownership, and enforces mode 0600. It also verifies state-directory ownership and enforces mode 0700. Foreign-owned files or directories refuse. The pinned pure-Go driver is `modernc.org/sqlite` v1.60.1, so Linux amd64 and arm64 builds need no cgo. Each connection enables WAL, `synchronous=FULL`, foreign keys and a 5000-ms busy timeout. The pool holds one connection. Read-only opens wait the same 5000 ms for a SQLite lock, because the last connection to close holds the database's exclusive lock while it checkpoints the WAL: a status poll can meet it as the operation's worker finishes. Immediate transactions serialize local writes across processes; no transaction performs runtime, network or filesystem-adapter operations.
 
-The control store holds plans, typed operations, ordered events, immutable releases and current/previous release pointers. Planless reconciliation receipts have `kind=reconcile`, empty app/reference fields and a NULL plan reference. Secret assignments have `kind=secret_set`, app/reference identity and a NULL plan reference. SQLite enforces immutable operation identity. Brine opens only the schema version its binary supports. Plans store canonical plan bytes, their content digest, exact normalized desired bytes with literal app settings, and `DesiredHash`. Plans store immutable secret version references. Save/load mismatches return `store.IntegrityError`. An existing plan ID can only be reused with matching content.
+The control store holds plans, typed operations, ordered events, immutable releases and current/previous release pointers. Planless reconciliation receipts have `kind=reconcile`, empty app/reference fields and a NULL plan reference. Secret assignments have `kind=secret_set`, app/reference identity and a NULL plan reference. SQLite enforces immutable operation identity. Brine opens only the schema version its binary supports. A store from an older build moves forward only through `brine upgrade`, which applies the ordered Go migrations in `internal/store/migrate.go`, one transaction per step, each setting `PRAGMA user_version`. Migrations keep every row. Plans store canonical plan bytes, their content digest, exact normalized desired bytes with literal app settings, and `DesiredHash`. Plans store immutable secret version references. Save/load mismatches return `store.IntegrityError`. An existing plan ID can only be reused with matching content.
 
 The shared `internal/ops` package owns `State`, `Operation`, `Event` and `Release`; `internal/store` exports aliases. Every method takes `context.Context` first. `SavePlan(ctx, plan, desired)` returns a plan ID. `LoadPlan(ctx, id)` returns `plan.Plan`, verified `policy.Desired` and an error. `CreateOperation(ctx, ops.Intent, requester, idempotencyKey)` returns an operation, an existing flag and an error. The requester comes from trusted host code. An idempotency key is unique per requester and cannot be rebound to another operation kind, deployment plan or app-scoped secret reference.
 
@@ -1059,6 +1145,23 @@ Completed matching dispositions return their retained receipts without repeating
 
 `restore test` resolves a stored remote binding/epoch and renders a private structured config. Invoke typed `litestream restore -config <restore-config> -o <fresh-output> <config-db-path>`; the final DB path is a config selector, not a read of live DB bytes. Never omit `-o`, use `-force`, mount live data in the fixture, or substitute local metadata. Require new output and no WAL/SHM/journal siblings. Run `PRAGMA integrity_check`, require `PRAGMA foreign_key_check` to return no rows, and check fixture marker/invariants through a read-only checker; no application-supplied SQL. `RestoreTestResult` holds operation/database/binding/epoch IDs, source identity, tool version, requested restore point, recovered TXID/marker/commit time when known, observed time, integrity/invariant outcomes and an explicit known/unknown recovery-point bound. Generic production databases without a supported invariant return that check as unknown, not passed. No public listener is created.
 
+A restore test that does not pass fails with `restore_test_failed` (exit 1). Its `error.details` and the operation's terminal `outcome.details` both name the failed check:
+
+| `check` | Meaning |
+| --- | --- |
+| `source` | Nothing to restore from: an unreadable control store or record, an unknown app, database or point, an omitted `--database` for an app with several, a point or replica not yet ready, or an invalid binding or destination. |
+| `credentials` | The scoped backup credentials are missing, expired or refused. |
+| `restore_point` | No usable restore point: the remote backups are missing or incomplete, or Litestream or the snapshot download failed. |
+| `workspace` | The private restore directory, the isolated output directory or the restored file could not be prepared or opened. |
+| `integrity` | `PRAGMA integrity_check` failed on the restored copy. |
+| `foreign_keys` | `PRAGMA foreign_key_check` returned rows. |
+| `schema` | The schema could not be observed or is not one the test accepts; `schema` lists the `accepted_markers` and the `observed_marker` when the found marker is not accepted. A restore point accepts its recorded marker; the latest backup accepts every marker the release declares compatible. |
+| `invariant` | A declared invariant failed; `invariant` gives its kind, table, column and expected and actual counts. |
+| `timeout` | The test's deadline passed; `reason` names the step that failed. |
+| `internal` | An unclassified failure. |
+
+`reason` is a fixed engine token such as `ltx_plan_failed` or `invariant_failed`. Diagnostics never carry row values, object keys or credentials; only spec-declared identifiers, markers and counts appear. An invalid comparison is dropped and its check and reason kept. Clients decode diagnostics exactly at every level: unknown, duplicate or wrong-case keys and missing required fields are refused. A task that belongs to another requester or a retired app stays `policy_refused` (exit 4).
+
 Live restore separately journals its safety restore point, quiescence, verified isolated copy, original bundle preservation and swap. It creates a new epoch with empty local metadata before replication resumes; the pre-restore epoch remains recorded for recovery. Application rollback never rewinds data.
 ### Schema evidence and fenced backup preparation
 
@@ -1201,24 +1304,175 @@ The upstream manuals for [Quadlet](https://docs.podman.io/en/stable/markdown/pod
 
 ## Operator enrollment
 
-### Control store bootstrap and operator updates
+### Enrollment refusal
 
-Enrollment initializes a private v38 SQLite database and fixed mutation and
-launch lock files as the enrolled runner, before installing the restricted SSH
-key. The host's local `init-store` entry point uses the fixed runner state
-directory. The dispatcher has no bootstrap operation.
+When host inventory rules out enrollment, the probe, the verification before finishing, or the post-enrollment check returns `enrollment_refused` (exit 4). `error.details.facts` lists every refused fact in check order, each with a fixed `fact` name and a `reason`:
 
-Ordinary store openers require the initialized schema. An older control
-database is refused without migration. Enrollment undo removes a control store
-only when enrollment recorded its file identities and can still prove that
-the files match and both the committed generation and the store revision are
-zero.
+| Reason | Meaning |
+| --- | --- |
+| `missing` | The package, binary or apt install candidate is not there. |
+| `unknown` | The probe failed or timed out, so the fact could not be read. |
+| `unsupported` | The value is outside the qualified set, such as an unqualified version. |
+| `conflict` | Something already present blocks enrollment, such as another process on port 443 or an existing `brine` account that enrollment did not create. |
 
-The administrator closes the protected admission marker and drains the ordinary
-shared lease before swapping the binary. The administrator reopens admission
-after checking the artifact, store version, and restricted SSH command. A
-closed marker remains closed across process exit and reboot. See
-[Update the Brine host binary](runbooks/operator-update.md).
+Fact names are `os`, `arch`, `cgroup_v2`, `versions.<systemd|podman|caddy|passt>`, `runner.user`, `ssh_authorization`, `permit_user_environment`, `pam_user_environment`, `used_ports`, `port_owners` and `port_owners.<80|443>`, plus `packages.<name>` and `package_install.<name>` for the runtime packages `podman`, `passt`, `caddy`, `uidmap`, `fuse-overlayfs`, `dbus-user-session` and `polkitd`. Some facts are reported during collection, before the plan: a failed apt preview checks each missing package with `apt-cache policy` and refuses one without a candidate as `package_install.<name>` `missing`, an effective `PermitUserEnvironment` other than `no` refuses as `unsupported`, and unreadable PAM settings refuse `pam_user_environment` as `unknown`. Brine owns every name and reason, and host output never becomes refusal text. Human output prints the same pairs on the final error line, for example `error: Enrollment refused by host inventory: versions.podman unknown, packages.uidmap missing.`
+
+~~~json
+{"code":"enrollment_refused","message":"Enrollment refused by host inventory; error.details names each refused host fact.","retryable":false,"details":{"facts":[{"fact":"versions.podman","reason":"unknown"}]}}
+~~~
+
+The uploaded host binary runs `brine host enrollment --json`. The client restores the refusal only when that command exits with status 4 and its stdout is exactly one failure envelope with this code, message and shape, and with facts and reasons from the lists above. Any other failure, including bootstrap and upload failures, is the generic SSH failure. Its remote stderr is shown with control and formatting characters replaced by spaces. The client also refuses a host package transaction whose package names or versions fall outside Debian's grammar, before printing or binding it. Enrollment inventory gives each probe command 30 seconds, because a freshly installed host can take seconds to start podman or caddy for the first time. Request-bound inventory keeps its 3-second probe limit.
+
+### Control store bootstrap
+
+Enrollment initializes a private SQLite database at the current schema and
+fixed mutation and launch lock files as the enrolled runner, before installing
+the restricted SSH key. The host's local `init-store` entry point uses the
+fixed runner state directory. The dispatcher has no bootstrap operation.
+
+Ordinary store openers require the current schema. Enrollment undo removes a
+control store only when enrollment recorded its file identities and can still
+prove that the files match and both the committed generation and the store
+revision are zero.
+
+### Client and host builds match
+
+Every connected command pings the host before its first request and compares
+the host's `source` with its own. They match only when both are present and
+equal; a binary built from a modified tree or without a revision claims no
+source and never matches. A mismatch sends nothing else and fails with
+`host_version_mismatch`. Every later request carries the client's `source`, so
+a host that changed build after the ping refuses it; the client then pings
+again and reports the same error with the host's new build. Its `error.details` carries `client_source`,
+`host_source` (null for a host that predates the field), `host_version` and
+`command`, the `brine upgrade` command for the selected target, with the
+operator's `--config-dir` when one was given. A multi-request command pings
+once.
+
+### In-place host upgrade
+
+`brine upgrade --target NAME --admin DEST` upgrades an enrolled host's binary
+and control store together. It uses the operator's admin SSH with the target's
+pinned host key, as `brine permissions` does; the restricted deploy key cannot
+start an upgrade. By default the host binary is the client's own release for the
+host's `uname -m`. The client downloads it, its `receipt.json` and `SHA256SUMS`
+with the GitHub CLI (`gh` 2.102.0 or later, logged in, found only at
+`/usr/bin/gh`, `/usr/local/bin/gh` or `/opt/homebrew/bin/gh`). Every `gh` call
+names `github.com`, so a `gh` configured for another GitHub host never answers.
+It requires that `refs/tags/vVERSION` points at the client's own revision, and
+verifies all three files' build provenance with `gh attestation verify` for the
+exact certificate identity
+`https://github.com/ShaulLavo/brine/.github/workflows/ci.yml@refs/heads/main`
+on a GitHub-hosted runner at that commit. It then checks the checksums, the
+receipt and the binary's own source stamp. A client that is not a clean release
+build refuses the default. Any failure here, including a missing or older `gh`,
+reports step `release` with the command that uploads a local build instead.
+`--host-binary PATH` uploads a local build instead. Either way the client
+refuses a host binary without Go build information, without a VCS revision or
+built from a modified tree, and one whose ELF machine differs from the host's
+`uname -m`. It streams the binary to a fixed root script that writes it to a
+fresh `mktemp` file `/var/lib/brine/stage/brine.XXXXXXXXXX` (root-owned, mode
+0755), checks it against the expected SHA-256 and runs it as root with `host
+upgrade --json --sha256 HASH` (adding `--from-release` for the default release
+download). Each attempt has its own file: a retry after a
+dropped connection never rewrites a running attempt's binary, and each attempt
+removes only its own file on exit. An attempt that cannot take the enrollment
+lock exits at once, so the attempt that holds it removes every other upload
+first: files killed attempts left, and any still arriving, whose attempt then
+fails its checksum or hash check before it changes anything. The new binary
+drives the upgrade, so the installed one needs no upgrade support. The host exits nonzero with its failure envelope;
+the client reports that envelope's code and details whatever the exit status,
+and calls the outcome unknown only when no valid envelope arrives.
+
+The host keeps a durable record at `/var/lib/brine/upgrade.json` (root-owned,
+mode 0600, replaced through a synced temporary file, a rename and a synced
+directory; the parent of `/var/lib/brine` and `rollback/` are synced before
+the first record). Its `state` is `publishing`, `committed` or
+`rolled_back`. A record write that fails may still have reached the disk, so
+it fails with `recovery_required` and leaves admission closed with every
+backup in place; the rerun reconciles from whichever record the disk holds. A
+rerun of the same command after an
+error, a lost connection, a kill or a reboot reads the record first and finishes
+or rolls back that upgrade before anything else. It first writes the record it
+found again, durably, because a record can be visible only from the page cache
+after a failed directory sync. If that write fails it stops with
+`recovery_required` before acting on the record. A `committed` record is
+verified again, as in step 4, before admission reopens; a failure there is
+`upgrade_unverified` and leaves the record and backups. The steps, all under the
+enrollment lock:
+
+1. **Fence.** Close the admission marker, then take the exclusive admission
+   flock, waiting up to ten minutes for running workers, readers and launches
+   to release their shared leases.
+2. **Stage.** Root keeps the exclusive flock and runs the new binary as the
+   runner with that locked descriptor as its descriptor 3. The child refuses
+   unless descriptor 3 is the admission lock file (same device and inode) and
+   holds the exclusive flock, and admission is closed. The flock belongs to
+   the shared open file description, so it is never released while a stage
+   runs: a stage left running by a killed upgrade keeps it, and a retry
+   cannot finish its fence until that stage exits.
+   It refuses any operation that is not
+   terminal (`recovery_required` is terminal), checkpoints the live WAL with
+   `wal_checkpoint(TRUNCATE)`, copies the store with `VACUUM INTO` to
+   `.control.db.upgrade` beside it, migrates the copy, checkpoints and closes
+   it, and runs the open-time catalog, `quick_check` and foreign-key checks.
+   Root then copies the installed binary and the checkpointed store to
+   `/var/lib/brine/rollback/brine.prev` and `control.db.prev`, syncs them and
+   records their SHA-256s. A failure or kill before the record says
+   `publishing` changes nothing live: the staging is discarded and admission
+   reopens.
+3. **Publish.** Record `publishing`. Rename the staged binary over
+   `/usr/local/bin/brine` (root-owned, 0755) and the migrated store over
+   `control.db` (runner-owned, 0600) after removing its stale `-wal` and
+   `-shm` files, syncing each directory. Lock files keep their inodes.
+4. **Verify, still fenced.** Run `host init-store --check` as the runner, then
+   send `ping` to the installed binary as the runner through the forced
+   command's exact entry point (`/usr/bin/env BRINE_AUTHENTICATED=deploy
+   /usr/local/bin/brine host serve`). It must report the staged `source` and
+   `build`. Record `committed`.
+5. **Reopen.** Open the marker, release the flock, then send a store-backed
+   restricted read (`reconcile` with `dry_run`). Delete the backups, then the
+   record. From `committed` on nothing rolls back, because deploys may already
+   have written to the new store; a failure here is `upgrade_unverified`, and a
+   rerun repeats only the reopen and the read.
+
+A failure in `publishing`, or a rerun that finds `publishing`, restores copies
+of both backups, checks the restored binary's and store's SHA-256 against the
+record, and accepts a successful `ping` from the restored binary, including a
+version-only answer from a binary that predates `source` and `build`. It records
+`rolled_back` and only then reopens admission and fails with
+`upgrade_rolled_back` naming the step. A rerun that finds `rolled_back` only
+reopens admission and deletes the record; it never restores again, so writes
+made after the first reopen survive.
+
+Refusals before anything live changed fail with `upgrade_refused`. The host
+refuses at step `stage`, before the fence, a staged release whose version is
+older than the version the installed binary reports in `ping` (with `-dev`
+sorting before its matching `MAJOR.MINOR.PATCH` release), reporting
+`error.details.reason` as `downgrade`. For the default release download
+(`--from-release`), the host also refuses if `ping` fails or returns an
+unparseable version (`reason`: `installed_version_unknown`), or if the versions
+match while the installed `source` is absent or differs from the staged `source`
+(`reason`: `same_version_source_mismatch`). Explicit `--host-binary` upgrades
+still allow repairing an installed binary that does not answer `ping` and
+replacing a different build of the same version, so the client adds
+`brine upgrade --admin DEST --host-binary PATH ...` to `error.details.commands`
+for `installed_version_unknown` and `same_version_source_mismatch` (never for
+`downgrade`). Its `error.details` names the `step` (`fence`, `stage` or
+`backup`), any fixed `reason`, the unfinished `operations` and, from the
+client, the `commands` that settle them or pass `--host-binary`, keeping the
+operator's target selection. Without `--json`, the error line is followed by
+the step, any reason, any unfinished operations and each command on its own
+line. The host still runs its installed
+build, which a client of another build cannot reach through dispatch, so the
+first command is `brine upgrade --admin DEST --reconcile --target NAME`: it
+runs the installed binary's own `brine host reconcile --json` as the runner
+over admin SSH, the command every enrolled build's boot reconcile runs, and
+reports its result unchanged. Apps keep
+running throughout: no Podman unit or Caddy generation changes. An app or
+replica restart that needs a Brine permit during the pause fails until
+admission reopens. After the host reports success, the client pings through the
+restricted deploy key and requires the same `source` and `build`.
 
 ## Read-only diagnosis
 

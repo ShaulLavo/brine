@@ -85,6 +85,8 @@ New findings should be fixed. When a deliberate entry point or clone is necessar
 
 ## Update the docs
 
+Code ported from another project keeps its attribution comment and gets a `third_party/<name>/` directory with an `ORIGIN` line and the project's `LICENSE`. `THIRD_PARTY_NOTICES.txt` ships with every release; after a dependency or `third_party` change, regenerate it with `BRINE_UPDATE_NOTICES=1 go test ./tools/ci -run TestThirdPartyNotices`.
+
 `docs/reference/commands.md` comes from the CLI's `--help` text. After you add or change a command or flag, regenerate it with the command at the top of that file. `docs/CONTRACTS.md` holds the error-code table that `go test ./internal/result` checks row by row. The [docs index](docs/README.md) lists every public page.
 
 ## Limits

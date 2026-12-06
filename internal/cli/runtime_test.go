@@ -94,7 +94,8 @@ func TestRuntimeResponseFinalization(t *testing.T) {
 				lifecycle.Close = func() error { closes++; return errors.New("private close detail") }
 				if kind == "dispatch-primary" {
 					deps.HostServerFactory = func(context.Context, string) (*dispatch.Server, error) { return nil, primary }
-					deps.Stdin = strings.NewReader(`{"schema_version":1,"op":"inventory","request_id":"fixture","args":{}}`)
+					deps.Version, deps.BuildSettings = "fixture", clientBuild
+					deps.Stdin = strings.NewReader(`{"schema_version":1,"op":"inventory","request_id":"fixture","source":"` + clientSource + `","args":{}}`)
 				}
 			}
 			err := ExecuteWithRuntime(deps, args, lifecycle)

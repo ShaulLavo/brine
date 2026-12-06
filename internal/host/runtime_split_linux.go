@@ -23,6 +23,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/podman"
 	"github.com/ShaulLavo/brine/internal/quadlet"
 	"github.com/ShaulLavo/brine/internal/reconcile"
+	"github.com/ShaulLavo/brine/internal/registryauth"
 	"github.com/ShaulLavo/brine/internal/replicapermits"
 	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/result"
@@ -167,11 +168,11 @@ func composePreviewRuntime(ctx context.Context, deps previewDeps) (_ *Runtime, e
 	}
 	runtimePodman := deps.podman
 	if runtimePodman == nil {
-		runtimePodman = podman.New(session)
+		runtimePodman = podman.New(session).WithRegistryAuth(registryauth.RunnerAuthFile(deps.runner.uid))
 	}
 	replicaServices := deps.services
 	if replicaServices == nil {
-		replicaServices = replication.NewServices(session)
+		replicaServices = previewReplicaServices{services: replication.NewServices(session)}
 	}
 	images := deps.images
 	if images == nil {
@@ -210,6 +211,8 @@ func composePreviewRuntime(ctx context.Context, deps previewDeps) (_ *Runtime, e
 		Permits:   permits,
 		Services:  replicaServices,
 		Units:     runtimeSystemd,
+		// Same runner auth file as app pulls.
+		RegistryAuth: registryauth.RunnerAuthFile(deps.runner.uid),
 	}
 	engine := apply.Executor{
 		UDPReservations: state,
@@ -251,6 +254,23 @@ func buildPreviewInventory(ctx context.Context, deps previewDeps, state *store.S
 		StateInventory: state.InventoryState,
 		OperationState: state.OperationInventoryState,
 	}, nil
+}
+
+type previewReplicaServices struct {
+	services *replication.Services
+}
+
+func (previewReplicaServices) Start(context.Context, string) error {
+	return replication.ErrPermit
+}
+func (previewReplicaServices) Stop(context.Context, string) error {
+	return replication.ErrPermit
+}
+func (previewReplicaServices) ReplicaReady(context.Context, string) (bool, error) {
+	return false, replication.ErrPermit
+}
+func (s previewReplicaServices) ReplicaStopped(ctx context.Context, name string) (bool, error) {
+	return s.services.ReplicaStopped(ctx, name)
 }
 
 type previewUnits struct{ home string }
@@ -330,7 +350,7 @@ func composeReadOnlyRuntime(ctx context.Context, op string, deps readOnlyDeps) (
 func composeReadOnlyStatus(ctx context.Context, deps readOnlyDeps) (*Runtime, error) {
 	passive, err := openPassiveState(ctx, deps.runner.stateDir)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	collector, err := buildPassiveInventory(ctx, deps, passive)
 	if err != nil {
@@ -380,7 +400,7 @@ func composeReadOnlyDeployOperation(ctx context.Context, deps readOnlyDeps) (*Ru
 	}
 	state, err := openState(ctx, deps.runner.stateDir, stateReadOnly)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	service := Service{Store: state.Store, Requester: requester}
 	return &Runtime{
@@ -396,7 +416,7 @@ func composeReadOnlyDeployReview(ctx context.Context, deps readOnlyDeps) (*Runti
 	}
 	state, err := openState(ctx, deps.runner.stateDir, stateReadOnly)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	if _, err := deps.loader.Load(ctx); err != nil {
 		return nil, errors.Join(result.New(result.DependencyMissing, err), state.Close())
@@ -490,7 +510,7 @@ func openReadOnlyArchiveService(ctx context.Context, deps readOnlyDeps) (Service
 	}
 	state, err := openState(ctx, deps.runner.stateDir, stateReadOnly)
 	if err != nil {
-		return Service{}, localexec.Session{}, nil, result.New(result.DependencyMissing, err)
+		return Service{}, localexec.Session{}, nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	if _, err := deps.loader.Load(ctx); err != nil {
 		return Service{}, localexec.Session{}, nil, errors.Join(result.New(result.DependencyMissing, err), state.Close())
@@ -534,18 +554,22 @@ func buildReadOnlyInventory(ctx context.Context, deps readOnlyDeps, state *store
 // openMetadataPlanRuntime opens current-only read/write control metadata and
 // read-only inventory for saved-plan operations without storage probes, Caddy
 // mutator, or startup permits.
-func openMetadataPlanRuntime(ctx context.Context, _ string, authenticated string) (_ *Runtime, err error) {
+func openMetadataPlanRuntime(ctx context.Context, _ string, authenticated string) (*Runtime, error) {
 	runner, err := enrolledIdentity()
 	if err != nil {
 		return nil, err
 	}
+	return composeMetadataPlanRuntime(ctx, runner, authenticated)
+}
+
+func composeMetadataPlanRuntime(ctx context.Context, runner enrolledRunner, authenticated string) (_ *Runtime, err error) {
 	session, err := localexec.NewSession(localexec.ExecRunner{}, runner.uid, runner.home, time.Minute)
 	if err != nil {
 		return nil, result.New(result.DependencyMissing, err)
 	}
 	state, err := openState(ctx, runner.stateDir, stateMutating)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	defer func() {
 		if err != nil {
@@ -672,7 +696,7 @@ func composeMetadataSubmitRuntime(ctx context.Context, op string, deps metadataS
 	}
 	state, err := openState(ctx, deps.runner.stateDir, stateMutating)
 	if err != nil {
-		return nil, result.New(result.DependencyMissing, err)
+		return nil, wrapStateOpenError(err, result.DependencyMissing)
 	}
 	defer func() {
 		if err != nil {

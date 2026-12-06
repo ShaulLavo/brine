@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,7 +35,7 @@ func (r *preparationPullRunner) Run(_ context.Context, path string, args ...stri
 		return string(raw), err
 	}
 	r.calls++
-	if path != "podman" || len(args) != 2 || args[0] != "pull" || args[1] != data.MappingProbeImage {
+	if path != "podman" || !slices.Equal(args, []string{"pull", "--authfile", fixtureAuthPath, data.MappingProbeImage}) {
 		return "", data.ErrInvalid
 	}
 	if r.fail {
@@ -56,7 +57,7 @@ func allocationFixture(t *testing.T) (*store.Store, policy.Desired, DataFacts, D
 	}
 	planned := plan.Plan{App: string(desired.Name), Lifecycle: plan.PrepareData, MappingImage: data.MappingProbeImage, DataAllocations: []data.AllocationProposal{proposal}, PreparationRoots: []data.RootEvidence{root}}
 	runner := &preparationPullRunner{}
-	preparation := DataPreparation{State: state, Runner: runner, ProbeRoot: facts.ProbeRoot, ProbeMapping: func(ctx context.Context, r localexec.Runner, root data.RootEvidence, runtime data.RuntimeIdentity) (data.MappingEvidence, error) {
+	preparation := DataPreparation{RegistryAuth: fixtureRegistryAuth, State: state, Runner: runner, ProbeRoot: facts.ProbeRoot, ProbeMapping: func(ctx context.Context, r localexec.Runner, root data.RootEvidence, runtime data.RuntimeIdentity) (data.MappingEvidence, error) {
 		if !runner.pulled {
 			return data.MappingEvidence{}, errors.New("missing mapping image")
 		}
@@ -156,5 +157,30 @@ func TestAllocationFailuresCreateNoReservation(t *testing.T) {
 				t.Fatalf("failed preparation changed root: %v %v", entries, err)
 			}
 		})
+	}
+}
+
+const fixtureAuthPath = "/etc/brine/registry-auth.json"
+
+func fixtureRegistryAuth(context.Context, string) (string, error) { return fixtureAuthPath, nil }
+
+// The mapping image pull names the registry auth file like app pulls do, and
+// refuses to run Podman without one.
+func TestMappingPullNeverUsesPodmanDefaults(t *testing.T) {
+	for name, auth := range map[string]func(context.Context, string) (string, error){
+		"no wiring":  nil,
+		"empty path": func(context.Context, string) (string, error) { return "", nil },
+		"untrusted":  func(context.Context, string) (string, error) { return "", errors.New("untrusted") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			runner := &preparationPullRunner{}
+			if err := (DataPreparation{Runner: runner, RegistryAuth: auth}).pullMappingImage(t.Context()); err == nil || runner.calls != 0 {
+				t.Fatalf("pull ran without an explicit auth file: %v, %d calls", err, runner.calls)
+			}
+		})
+	}
+	runner := &preparationPullRunner{}
+	if err := (DataPreparation{Runner: runner, RegistryAuth: fixtureRegistryAuth}).pullMappingImage(t.Context()); err != nil || !runner.pulled {
+		t.Fatalf("pull with the auth file = %v", err)
 	}
 }

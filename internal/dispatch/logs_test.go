@@ -22,7 +22,7 @@ func TestLogsDispatch(t *testing.T) {
 	server := NewServer("test", nil)
 	fake := &logFake{}
 	server.Logs = fake
-	request := `{"schema_version":1,"op":"logs","request_id":"logs-test","args":{"app":"api","tail":5}}`
+	request := `{"schema_version":1,"op":"logs","request_id":"logs-test","source":"fixture+test","args":{"app":"api","tail":5}}`
 	response, err := server.Handle(context.Background(), strings.NewReader(request))
 	if err != nil || !response.OK || len(fake.requests) != 1 {
 		t.Fatalf("%+v %v", response, err)
@@ -67,7 +67,7 @@ func TestUnitJournalCollectionFailureTransport(t *testing.T) {
 	} {
 		server := NewServer("test", nil)
 		server.Logs = logs.JournalReader{Inventory: logInventory{}, Executor: logExecutionFailure{tt.kind}}
-		response, err := server.Handle(context.Background(), strings.NewReader(`{"schema_version":1,"op":"logs","request_id":"logs-test","args":{"app":"api","tail":5}}`))
+		response, err := server.Handle(context.Background(), strings.NewReader(`{"schema_version":1,"op":"logs","request_id":"logs-test","source":"fixture+test","args":{"app":"api","tail":5}}`))
 		if err == nil || response.OK || response.Error == nil || response.Error.Code != tt.code || response.Data != nil {
 			t.Fatalf("response=%+v error=%v", response, err)
 		}
@@ -93,7 +93,7 @@ func TestContainerLogFailureTransport(t *testing.T) {
 	} {
 		server := NewServer("test", nil)
 		server.Logs = logs.Reader{Inventory: logInventory{}, Executor: logExecutionFailure{tt.kind}}
-		response, err := server.Handle(context.Background(), strings.NewReader(`{"schema_version":1,"op":"logs","request_id":"logs-test","args":{"app":"api","tail":5}}`))
+		response, err := server.Handle(context.Background(), strings.NewReader(`{"schema_version":1,"op":"logs","request_id":"logs-test","source":"fixture+test","args":{"app":"api","tail":5}}`))
 		if err == nil || response.Error == nil || response.Error.Code != tt.code {
 			t.Fatalf("response=%+v error=%v", response, err)
 		}

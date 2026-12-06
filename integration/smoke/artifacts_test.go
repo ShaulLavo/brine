@@ -80,8 +80,8 @@ var guestEvidence = []struct{ name, command string }{
 	{"journal.txt", "journalctl --no-pager -o short-iso -n 3000"},
 	{"runner-journal.txt", "journalctl --no-pager -o short-iso -n 3000 _UID=$(id -u brine)"},
 	{"operator-policy.toml", "cat /etc/ssh/brine/operator-policy.toml"},
-	{"runner-units.txt", "systemctl --machine=brine@.host --user list-units --all --no-pager 'brine-*' '*.service'"},
-	{"data-root.txt", "ls -laR " + dataRoot},
+	{"runner-units.txt", `uid=$(id -u brine) && runuser -u brine -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" systemctl --user list-units --all --no-pager 'brine-*' '*.service'`},
+	{"data-root.txt", "ls -laR " + persistentRoot},
 }
 
 func (v *vm) saveEvidence(t *testing.T) {

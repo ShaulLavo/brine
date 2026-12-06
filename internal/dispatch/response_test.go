@@ -9,7 +9,7 @@ import (
 )
 
 func TestStrictResponseDecoding(t *testing.T) {
-	response := result.Success("brine host ping", PingData{"test", []int{1}})
+	response := result.Success("brine host ping", PingData{ServerVersion: "test", ProtocolVersions: []int{1}})
 	raw, err := json.Marshal(response)
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +26,6 @@ func TestStrictResponseDecoding(t *testing.T) {
 		strings.Replace(good, "server_version", "Server_Version", 1),
 		strings.Replace(good, `"protocol_versions":[1]`, `"protocol_versions":null`, 1),
 		strings.Replace(good, `"protocol_versions":[1]`, `"protocol_versions":[null]`, 1),
-		strings.Replace(good, `"protocol_versions":[1]`, `"protocol_versions":[2]`, 1),
 		strings.Replace(good, "brine host ping", "brine host inventory", 1),
 		good + good,
 		good + strings.Repeat(" ", ResponseLimit),
@@ -53,7 +52,7 @@ func TestStrictResponseDecoding(t *testing.T) {
 }
 
 func TestUnavailableAndInvalidInventory(t *testing.T) {
-	input := `{"schema_version":1,"op":"inventory","request_id":"test","args":{}}`
+	input := `{"schema_version":1,"op":"inventory","request_id":"test","source":"fixture+test","args":{}}`
 	for _, tt := range []struct {
 		provider Inventory
 		code     result.Code

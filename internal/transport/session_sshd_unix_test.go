@@ -359,27 +359,48 @@ func startDisposableSSHD(t *testing.T, restricted bool, authorizedPubKeys []stri
 		logFile:    logFile,
 		username:   username,
 	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
+	exited := make(chan struct{})
+	go func() {
 		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-exited
 		_ = logFile.Close()
 	})
-	// Wait for sshd to log "Server listening on" without creating a preauth TCP probe.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		// #nosec G304 -- Read test sshd log inside temporary test directory.
-		raw, _ := os.ReadFile(logPath)
-		if strings.Contains(string(raw), "Server listening on") {
-			return srv
+	// Wait for sshd to log "Server listening on" without creating a preauth TCP
+	// probe. An sshd that exits first fails now; one that neither listens nor
+	// exits fails at fixtureCap through t.Fatal, so cleanup still kills it.
+	waitSSHDListening(t, logPath, exited)
+	return srv
+}
+
+func waitSSHDListening(t *testing.T, logPath string, exited <-chan struct{}) {
+	t.Helper()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	limit := time.NewTimer(fixtureCap)
+	defer limit.Stop()
+	for !sshdListening(logPath) {
+		select {
+		case <-exited:
+			t.Fatalf("sshd exited before listening:\n%s", readSSHDLog(logPath))
+		case <-limit.C:
+			t.Fatalf("sshd did not listen within %v:\n%s", fixtureCap, readSSHDLog(logPath))
+		case <-ticker.C:
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func sshdListening(logPath string) bool {
+	return strings.Contains(readSSHDLog(logPath), "Server listening on")
+}
+
+func readSSHDLog(logPath string) string {
 	// #nosec G304 -- Read test sshd log inside temporary test directory.
 	raw, _ := os.ReadFile(logPath)
-	t.Fatalf("sshd did not start listening:\n%s", raw)
-	return nil
+	return string(raw)
 }
 
 func (s *disposableSSHD) counts(t *testing.T) (handshakes, channels, subprocesses int) {
@@ -727,7 +748,7 @@ func TestRealSSHDDeadMasterInvalidationAndLostApplyNoRetransmit(t *testing.T) {
 	planID := "sha256:" + strings.Repeat("a", 64)
 	idemKey := strings.Repeat("b", 32)
 	applyArgs, _ := json.Marshal(dispatch.ApplyArgs{PlanID: planID, IdempotencyKey: idemKey})
-	applyReq := dispatch.Request{SchemaVersion: 1, Op: "apply", RequestID: "apply-1", Args: applyArgs}
+	applyReq := dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "apply", RequestID: "apply-1", Args: applyArgs}
 
 	if _, err := sess.Call(context.Background(), target, applyReq); result.Classify(err).Code() != result.TransportFailure {
 		t.Fatalf("expected TransportFailure on lost apply ack, got %v", err)
@@ -745,7 +766,7 @@ func TestRealSSHDDeadMasterInvalidationAndLostApplyNoRetransmit(t *testing.T) {
 
 	// Caller explicitly recovers via deploy_operation lookup + operation status on a fresh master.
 	lookupArgs, _ := json.Marshal(dispatch.DeploymentOperationQuery{PlanID: planID, Kind: ops.Deploy, Key: idemKey})
-	lookupResp, err := sess.Call(context.Background(), target, dispatch.Request{SchemaVersion: 1, Op: "deploy_operation", RequestID: "lookup-1", Args: lookupArgs})
+	lookupResp, err := sess.Call(context.Background(), target, dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "deploy_operation", RequestID: "lookup-1", Args: lookupArgs})
 	if err != nil || !lookupResp.OK {
 		t.Fatalf("deploy_operation lookup failed: %+v %v", lookupResp, err)
 	}
@@ -754,7 +775,7 @@ func TestRealSSHDDeadMasterInvalidationAndLostApplyNoRetransmit(t *testing.T) {
 		t.Fatalf("recovered op = %+v, want %s", lookupResp.Data, recordedOpID)
 	}
 	statusArgs, _ := json.Marshal(dispatch.OperationArgs{OperationID: recordedOpID})
-	statusResp, err := sess.Call(context.Background(), target, dispatch.Request{SchemaVersion: 1, Op: "operation", RequestID: "status-1", Args: statusArgs})
+	statusResp, err := sess.Call(context.Background(), target, dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "operation", RequestID: "status-1", Args: statusArgs})
 	if err != nil || !statusResp.OK {
 		t.Fatalf("operation status failed: %+v %v", statusResp, err)
 	}

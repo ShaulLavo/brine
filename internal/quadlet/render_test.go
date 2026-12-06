@@ -325,6 +325,19 @@ func TestRenderOwnsBoundedAppLogs(t *testing.T) {
 	}
 }
 
+// Apply pulls the image with the registry auth file before it stages the
+// unit, so a start never pulls on its own with Podman's default auth files.
+func TestRenderNeverPullsOnStart(t *testing.T) {
+	d, p := fixture(t)
+	u, err := Render(d, p, manifest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(u.Bytes()), "\nPull=never\n") {
+		t.Fatal("unit may pull the image with Podman's default auth files")
+	}
+}
+
 func TestStopExitStatusDoesNotDisableCrashRestarts(t *testing.T) {
 	for _, persistent := range []bool{false, true} {
 		d, p := fixture(t)

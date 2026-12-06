@@ -28,6 +28,9 @@ func (s *replicaServices) Stop(_ context.Context, name string) error {
 	}
 	return s.stopErr
 }
+func (s *replicaServices) ReplicaReady(context.Context, string) (bool, error) {
+	return !s.stopped, nil
+}
 func (s *replicaServices) ReplicaStopped(context.Context, string) (bool, error) {
 	return s.stopped, nil
 }

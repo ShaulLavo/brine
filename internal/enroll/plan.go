@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 
 	"github.com/ShaulLavo/brine/internal/inventory"
@@ -40,81 +39,17 @@ type Plan struct {
 // qualified for enrollment.
 const enrollmentCaddyRuntimePattern = `^v?(?:2\.6(?:\.|$)|2\.10\.2(?:\s|$))`
 
+// MakePlan refuses enrollment with an enrollment_refused error naming every
+// refused host fact, or returns the fixed change list.
 func MakePlan(f Facts) (Plan, error) {
-	fail := func() (Plan, error) {
-		return Plan{}, errors.New("enrollment refused: unsupported, conflicting, or incomplete host inventory")
+	if err := refusedFacts(f).err(); err != nil {
+		return Plan{}, err
 	}
-	s := f.Snapshot
-	if s.OS.ID != "debian" || s.OS.Version != "13" || (s.Arch != "amd64" && s.Arch != "arm64") || s.CgroupV2.Value == nil || !*s.CgroupV2.Value || s.Versions.Systemd.Value == nil || !regexp.MustCompile(`^257(?:[.-]|$)`).MatchString(*s.Versions.Systemd.Value) {
-		return fail()
-	}
-	for _, version := range []struct {
-		name    string
-		value   *string
-		pattern string
-	}{{"podman", s.Versions.Podman.Value, `^5\.4(?:\.|$)`}, {"caddy", s.Versions.Caddy.Value, enrollmentCaddyRuntimePattern}, {"passt", s.Versions.Passt.Value, `^0\.0~git20250503\.`}} {
-		if f.Packages[version.name] != "" && (version.value == nil || !regexp.MustCompile(version.pattern).MatchString(*version.value)) {
-			return fail()
-		}
-	}
-	if version := f.Packages["fuse-overlayfs"]; version != "" && !regexp.MustCompile(`^(?:[0-9]+:)?1\.14(?:-|$)`).MatchString(version) {
-		return fail()
-	}
-	if version := f.Packages["polkitd"]; version != "" && !regexp.MustCompile(`^(?:[0-9]+:)?126(?:-|$)`).MatchString(version) {
-		return fail()
-	}
-	for _, candidate := range []struct{ name, pattern string }{
-		{"podman", `^(?:[0-9]+:)?5\.4(?:\.|-|$)`},
-		{"caddy", `^(?:[0-9]+:)?2\.6(?:\.|-|$)`},
-		{"passt", `^(?:[0-9]+:)?0\.0~git20250503\.`},
-		{"uidmap", `^(?:[0-9]+:)?4\.17\.4(?:-|$)`},
-		{"fuse-overlayfs", `^(?:[0-9]+:)?1\.14(?:-|$)`},
-		{"dbus-user-session", `^(?:[0-9]+:)?1\.16\.2(?:-|$)`},
-		{"polkitd", `^(?:[0-9]+:)?126(?:-|$)`},
-	} {
-		count := 0
-		for _, pkg := range f.PackageInstall {
-			if strings.Split(pkg.Name, ":")[0] == candidate.name {
-				count++
-				if !regexp.MustCompile(candidate.pattern).MatchString(pkg.Version) {
-					return fail()
-				}
-			}
-		}
-		if count > 1 || (f.Packages[candidate.name] == "" && count != 1) {
-			return fail()
-		}
-	}
-	if s.Runner.User.Status != target.Absent && !f.OwnedRunner {
-		return fail()
-	}
-	if !f.SSHAuthorizationChecked || s.UsedPorts.Value == nil || s.PortOwners.Value == nil || !f.PAMChecked || f.PAMUserEnvironment || f.PermitUserEnvironment != "no" {
-		return fail()
-	}
-	for _, p := range *s.UsedPorts.Value {
-		if p == 80 || p == 443 {
-			found := false
-			for _, o := range *s.PortOwners.Value {
-				if o.Port == p && o.Process == "caddy" {
-					found = true
-				}
-				if o.Port == p && o.Process != "caddy" {
-					return fail()
-				}
-			}
-			if !found {
-				return fail()
-			}
-		}
-	}
-	for _, o := range *s.PortOwners.Value {
-		if (o.Port == 80 || o.Port == 443) && o.Process != "caddy" {
-			return fail()
-		}
-	}
-	asset, err := LitestreamAsset(s.Arch)
+	asset, err := LitestreamAsset(f.Snapshot.Arch)
 	if err != nil {
-		return fail()
+		var r refusals
+		r.add("arch", refusedUnsupported)
+		return Plan{}, r.err()
 	}
 	p := Plan{Litestream: asset, Changes: []string{
 		"Install missing Debian podman, passt, caddy, uidmap, fuse-overlayfs, dbus-user-session and polkitd packages and their declared dependencies; never upgrade or remove existing packages during enrollment.",

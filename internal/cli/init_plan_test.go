@@ -17,6 +17,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/host"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
+	"github.com/ShaulLavo/brine/internal/registryauth"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/store"
@@ -42,6 +43,9 @@ type initRegistryTransport struct {
 
 func (r *initRegistryTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	r.calls++
+	if request.URL.Path == "/v2/" {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+	}
 	if request.Method != http.MethodGet || request.URL.Host != "registry.example.com:5000" || !strings.HasPrefix(request.URL.Path, "/v2/team/hello/") || request.Header.Get("Authorization") != "" {
 		r.t.Fatalf("unexpected registry request %v", request)
 	}
@@ -91,7 +95,7 @@ func TestInitGeneratedSpecPlans(t *testing.T) {
 	config := []byte(`{"os":"linux","architecture":"arm64"}`)
 	manifest := []byte(`{"schemaVersion":2,"config":{"digest":"` + initFixtureHash(config) + `"}}`)
 	registry := &initRegistryTransport{t: t, values: map[string][]byte{initFixtureHash(config): config, initFixtureHash(manifest): manifest}}
-	service := host.Service{Store: state, Inventory: initInventory{snapshot}, Policy: initPolicy{pol}, Images: host.Registry{Transport: registry}, Requester: "init-fixture"}
+	service := host.Service{Store: state, Inventory: initInventory{snapshot}, Policy: initPolicy{pol}, Images: host.Registry{Transport: registry, Credentials: noRegistryLogins}, Requester: "init-fixture"}
 	server := dispatch.NewServer("fixture", service.Inventory).WithJobs(nil, service.Authorize)
 	server.Planner = service
 	checkInitPlanner(t, service, server, registry, initFixtureHash(manifest))
@@ -127,7 +131,7 @@ func checkInitPlanner(t *testing.T, service host.Service, server *dispatch.Serve
 	var response struct {
 		Data dispatch.Planned `json:"data"`
 	}
-	if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.Data.Kind != plan.Create || len(response.Data.Conflicts) != 0 || response.Data.PlanID == "" || registry.calls != 2 {
+	if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.Data.Kind != plan.Create || len(response.Data.Conflicts) != 0 || response.Data.PlanID == "" || registry.calls != 3 {
 		t.Fatalf("plan = %s, %v, registry requests = %d", out.String(), err, registry.calls)
 	}
 	stored, _, err := service.Store.LoadPlan(t.Context(), store.PlanID(response.Data.PlanID))
@@ -148,7 +152,7 @@ func checkInitPlanner(t *testing.T, service host.Service, server *dispatch.Serve
 	if err := Execute(deps, []string{"plan", path, "--target", "fixture", "--json"}); result.ExitCode(err) != 4 {
 		t.Fatal("generated file bypassed host policy", err, out.String())
 	}
-	if registry.calls != 2 {
+	if registry.calls != 3 {
 		t.Fatal("policy refusal reached registry")
 	}
 	assertInitFiles(t, dir, []string{initFileName})
@@ -159,7 +163,7 @@ func initPlannerCall(ctx context.Context, t *testing.T, server *dispatch.Server,
 	if request.Op != "plan" {
 		t.Fatalf("unexpected host operation %s", request.Op)
 	}
-	raw, err := dispatch.EncodeRequest(request)
+	raw, err := dispatch.EncodeRequest(boundRequest(request))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,4 +176,8 @@ func initPlannerCall(ctx context.Context, t *testing.T, server *dispatch.Server,
 		t.Fatal(err)
 	}
 	return dispatch.DecodeResponse(encoded, request.Op)
+}
+
+func noRegistryLogins(context.Context) (map[string]registryauth.Credential, error) {
+	return map[string]registryauth.Credential{}, nil
 }

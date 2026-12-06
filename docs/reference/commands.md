@@ -544,6 +544,22 @@ Flags:
       --target string       Pinned target name
 ```
 
+### `brine registry-login`
+
+```text
+Store a registry login on the host through operator admin SSH. The host's image resolver and Podman pulls use it for REGISTRY, an exact host[:port] such as ghcr.io. The password or token is read from stdin, never from flags, and is never printed. Run it again to rotate the login. Store a read-only scoped token, not an account password: a GHCR classic PAT with read:packages, or a Docker Hub read-only access token.
+
+Usage:
+  brine registry-login REGISTRY --username USER --target NAME --admin DEST [flags]
+
+Flags:
+      --admin string        Operator admin SSH destination; never the restricted deploy credential
+      --config-dir string   Private client target directory
+  -h, --help                help for registry-login
+      --target string       Pinned enrolled target
+      --username string     Registry username (not secret)
+```
+
 ### `brine remove`
 
 ```text
@@ -786,6 +802,23 @@ Flags:
       --operation string    Existing operation ID to observe, even without a committed app
       --spec string         Local stateless HTTP app spec to plan and review
       --target string       Pinned target name
+```
+
+### `brine upgrade`
+
+```text
+Upload a host binary over the operator's admin SSH and run its upgrade as root. By default the binary is this client's own release for the host's architecture, downloaded with the GitHub CLI and checked against its build provenance, SHA256SUMS and receipt. The host drains admission, migrates a copy of the control store, swaps the binary and store together, verifies them through the restricted dispatcher, and rolls both back on failure. Apps keep running. Rerun the same command after an error, a lost connection or a reboot; it finishes or rolls back the recorded upgrade.
+
+Usage:
+  brine upgrade --target NAME --admin DEST [--host-binary PATH] [flags]
+
+Flags:
+      --admin string         Operator admin SSH destination; never the restricted deploy credential
+      --config-dir string    Private client target directory
+  -h, --help                 help for upgrade
+      --host-binary string   Local Linux host binary built from a clean checkout, instead of this client's release
+      --reconcile            Run the installed host build's own reconcile instead of upgrading, to settle the operations a refused upgrade names
+      --target string        Pinned target name
 ```
 
 ### `brine validate`

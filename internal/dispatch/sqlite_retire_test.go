@@ -32,7 +32,7 @@ func TestSQLiteRetireStrictCommands(t *testing.T) {
 }
 func checkSQLiteRetireRequest(t *testing.T, op, raw string) {
 	t.Helper()
-	b, err := json.Marshal(Request{SchemaVersion: 1, Op: op, RequestID: "fixture", Args: json.RawMessage(raw)})
+	b, err := json.Marshal(Request{Source: "fixture+test", SchemaVersion: 1, Op: op, RequestID: "fixture", Args: json.RawMessage(raw)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func checkSQLiteRetireRequest(t *testing.T, op, raw string) {
 }
 func rejectSQLiteRetireRequest(t *testing.T, op, raw string) {
 	t.Helper()
-	b, err := json.Marshal(Request{SchemaVersion: 1, Op: op, RequestID: "fixture", Args: json.RawMessage(raw)})
+	b, err := json.Marshal(Request{Source: "fixture+test", SchemaVersion: 1, Op: op, RequestID: "fixture", Args: json.RawMessage(raw)})
 	if err != nil {
 		t.Fatal(err)
 	}

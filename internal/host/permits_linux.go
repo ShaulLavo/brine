@@ -36,12 +36,18 @@ func OpenPermits(ctx context.Context) (*PermitRuntime, error) {
 	if err != nil || identity.Username != "brine" || identity.HomeDir != "/home/brine" {
 		return nil, replication.ErrPermit
 	}
-	state, err := openState(ctx, filepath.Join(identity.HomeDir, ".local/state/brine"), stateReadOnly)
+	evidence := writerEvidence{Operations: attemptOperation{uid: uint32(os.Geteuid()), home: identity.HomeDir}, Home: identity.HomeDir} //nolint:gosec // Linux UID/GID originate as unsigned 32-bit syscall identities.
+	return openPermits(ctx, filepath.Join(identity.HomeDir, ".local/state/brine"), evidence)
+}
+
+// openPermits reads the store through the admission gate, so a closed marker
+// (an upgrade fence) refuses every permit.
+func openPermits(ctx context.Context, dir string, writers replicapermits.WriterEvidence) (*PermitRuntime, error) {
+	state, err := openState(ctx, dir, stateReadOnly)
 	if err != nil {
 		return nil, replication.ErrPermit
 	}
-	evidence := writerEvidence{Operations: attemptOperation{uid: uint32(os.Geteuid()), home: identity.HomeDir}, Home: identity.HomeDir} //nolint:gosec // Linux UID/GID originate as unsigned 32-bit syscall identities.
-	reader := launchPermits{StorePermits: replicapermits.StorePermits{State: state.Store, Configs: replication.DiskConfigs{}, Writers: evidence}, State: state.Store, Files: backupcredentials.Files{Root: filepath.Join(identity.HomeDir, ".local/state/brine/credentials")}}
+	reader := launchPermits{StorePermits: replicapermits.StorePermits{State: state.Store, Configs: replication.DiskConfigs{}, Writers: writers}, State: state.Store, Files: backupcredentials.Files{Root: filepath.Join(dir, "credentials")}}
 	return &PermitRuntime{Reader: reader, state: state}, nil
 }
 

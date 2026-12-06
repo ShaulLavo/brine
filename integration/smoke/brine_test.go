@@ -72,16 +72,14 @@ func (c client) command(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// json runs a machine-mode command against the target and returns its data.
-func (c client) json(t *testing.T, timeout time.Duration, args ...string) map[string]any {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	data, failure := c.try(ctx, args...)
-	if failure != nil {
-		t.Fatalf("%s\n%s", failure.report, c.diagnose(t, failure.report))
-	}
-	return data
+// envelope is Brine's machine response.
+type envelope struct {
+	OK    bool           `json:"ok"`
+	Data  map[string]any `json:"data"`
+	Error *struct {
+		Code    string         `json:"code"`
+		Details map[string]any `json:"details"`
+	} `json:"error"`
 }
 
 // commandFailure is a machine-mode command that did not succeed. code and
@@ -93,42 +91,111 @@ type commandFailure struct {
 	report  string
 }
 
-// try runs a machine-mode command within ctx and returns its data, or why it
-// did not succeed.
-func (c client) try(ctx context.Context, args ...string) (map[string]any, *commandFailure) {
+// run runs a machine-mode command against the target with stdin, if any.
+func (c client) run(timeout time.Duration, stdin []byte, args ...string) (envelope, []byte, []byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return c.runContext(ctx, stdin, args...)
+}
+
+func (c client) runContext(ctx context.Context, stdin []byte, args ...string) (envelope, []byte, []byte, error) {
 	args = append(args, "--target", c.target, "--json", "--no-input")
 	cmd := c.command(ctx, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	err := cmd.Run()
-	var envelope struct {
-		OK    bool           `json:"ok"`
-		Data  map[string]any `json:"data"`
-		Error *struct {
-			Code    string         `json:"code"`
-			Details map[string]any `json:"details"`
-		} `json:"error"`
+	var result envelope
+	if decodeErr := json.Unmarshal(stdout.Bytes(), &result); err == nil {
+		err = decodeErr
 	}
-	parsed := json.Unmarshal(stdout.Bytes(), &envelope) == nil
-	if err == nil && parsed && envelope.OK {
-		return envelope.Data, nil
+	return result, stdout.Bytes(), stderr.Bytes(), err
+}
+
+// try runs a machine-mode command within ctx and returns its data, or why it
+// did not succeed.
+func (c client) try(ctx context.Context, args ...string) (map[string]any, *commandFailure) {
+	return c.tryInput(ctx, nil, args...)
+}
+
+func (c client) tryInput(ctx context.Context, stdin []byte, args ...string) (map[string]any, *commandFailure) {
+	fullArgs := append(append([]string(nil), args...), "--target", c.target, "--json", "--no-input")
+	cmd := c.command(ctx, fullArgs...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	failure := &commandFailure{report: fmt.Sprintf("brine %s: %v\nstdout: %s\nstderr: %s", strings.Join(args, " "), err, stdout.Bytes(), stderr.Bytes())}
+	err := cmd.Run()
+	var result envelope
+	parsed := json.Unmarshal(stdout.Bytes(), &result) == nil
+	if err == nil && parsed && result.OK {
+		return result.Data, nil
+	}
+	failure := &commandFailure{
+		report: fmt.Sprintf("brine %s: %v\nstdout: %s\nstderr: %s",
+			strings.Join(fullArgs, " "), err, redact(stdout.Bytes(), stdin), redact(stderr.Bytes(), stdin)),
+	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && ctx.Err() == nil && parsed && !envelope.OK && envelope.Error != nil {
-		failure.code, failure.details = envelope.Error.Code, envelope.Error.Details
+	if errors.As(err, &exit) && ctx.Err() == nil && parsed && !result.OK && result.Error != nil {
+		failure.code, failure.details = result.Error.Code, result.Error.Details
 	}
 	return nil, failure
+}
+
+// json runs a machine-mode command against the target and returns its data.
+func (c client) json(t *testing.T, timeout time.Duration, args ...string) map[string]any {
+	t.Helper()
+	return c.jsonInput(t, timeout, nil, args...)
+}
+
+// jsonInput is json with stdin. Callers that send a secret have the output
+// scrubbed before anything is logged.
+func (c client) jsonInput(t *testing.T, timeout time.Duration, stdin []byte, args ...string) map[string]any {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	data, failure := c.tryInput(ctx, stdin, args...)
+	if failure != nil {
+		t.Fatalf("%s\n%s", failure.report, c.diagnose(t, failure.report))
+	}
+	return data
+}
+
+// redact hides a secret sent on stdin, should Brine ever echo it.
+func redact(out, secret []byte) []byte {
+	if len(secret) == 0 {
+		return out
+	}
+	return bytes.ReplaceAll(out, bytes.TrimSpace(secret), []byte("[redacted]"))
+}
+
+// refusal runs a command that must fail and returns its error code.
+func (c client) refusal(t *testing.T, timeout time.Duration, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_, failure := c.try(ctx, args...)
+	if failure == nil || failure.code == "" {
+		report := "command succeeded"
+		if failure != nil {
+			report = failure.report
+		}
+		t.Fatalf("brine %s did not fail with an error envelope:\n%s", strings.Join(args, " "), report)
+	}
+	return failure.code
 }
 
 var unfinished = regexp.MustCompile(`(?:--operation |operation_id=)([0-9a-f]+)`)
 
 // diagnose gathers what a failed command points at: the unfinished
 // operation's events and the guest's recent journal.
-func (c client) diagnose(t *testing.T, stderr string) string {
+func (c client) diagnose(t *testing.T, text string) string {
 	t.Helper()
 	journal, _ := c.guest.root(t, time.Minute, "journalctl --no-pager -n 150 -o short-iso")
-	return fmt.Sprintf("%s%s journal:\n%s", c.operationReport(stderr), c.guest.name, journal)
+	return fmt.Sprintf("%s%s journal:\n%s", c.operationReport(text), c.guest.name, journal)
 }
 
 // operationReport shows the status, including the failure code, of the
@@ -163,22 +230,7 @@ func (c client) enroll(t *testing.T, extra ...string) string {
 	// The reader goroutine owns the transcript until done closes.
 	var transcript bytes.Buffer
 	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		buffer := make([]byte, 4096)
-		confirmed := false
-		for {
-			n, err := master.Read(buffer)
-			transcript.Write(buffer[:n])
-			if !confirmed && strings.Contains(transcript.String(), "to confirm: ") {
-				confirmed = true
-				_, _ = io.WriteString(master, c.target+"\n")
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	go readEnrollmentPTY(master, c.target, &transcript, done)
 	err := cmd.Wait()
 	<-done
 	out := transcript.String()
@@ -186,6 +238,23 @@ func (c client) enroll(t *testing.T, extra ...string) string {
 		t.Fatalf("brine %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return out
+}
+
+func readEnrollmentPTY(master *os.File, target string, transcript *bytes.Buffer, done chan struct{}) {
+	defer close(done)
+	buffer := make([]byte, 4096)
+	confirmed := false
+	for {
+		n, err := master.Read(buffer)
+		transcript.Write(buffer[:n])
+		if !confirmed && strings.Contains(transcript.String(), "to confirm: ") {
+			confirmed = true
+			_, _ = io.WriteString(master, target+"\n")
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 func openPTY(t *testing.T) (*os.File, *os.File) {

@@ -15,6 +15,9 @@ type ReplicaActivation struct {
 type ReplicaServices interface {
 	Start(context.Context, string) error
 	Stop(context.Context, string) error
+	// ReplicaReady proves that the running replica's control socket lists its
+	// database and has completed a local sync (WAL and read lock initialized).
+	ReplicaReady(context.Context, string) (bool, error)
 	// ReplicaStopped independently checks manager jobs, service PID and process
 	// state. An unknown process or pending manager job must return false/error.
 	ReplicaStopped(context.Context, string) (bool, error)

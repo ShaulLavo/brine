@@ -158,7 +158,7 @@ func newSQLitePrepRig(t *testing.T, accepts []string, marker string) *sqlitePrep
 		return systemd.Properties{ActiveState: "active", SubState: "running"}, nil
 	}}
 	permits := replicapermits.StorePermits{State: r.state, Configs: replication.DiskConfigs{}}
-	preparation := DataPreparation{Runner: &preparationPullRunner{}, ProbeRoot: facts.ProbeRoot, ProbeMapping: facts.ProbeMapping, State: r.state, StateRoot: r.root, Home: home, Permits: permits, Publisher: replication.ArtifactPublisher{StateRoot: r.root, UnitRoot: filepath.Join(home, ".config/systemd/user")}, Services: &preparedServices{}, Units: manager}
+	preparation := DataPreparation{RegistryAuth: fixtureRegistryAuth, Runner: &preparationPullRunner{}, ProbeRoot: facts.ProbeRoot, ProbeMapping: facts.ProbeMapping, State: r.state, StateRoot: r.root, Home: home, Permits: permits, Publisher: replication.ArtifactPublisher{StateRoot: r.root, UnitRoot: filepath.Join(home, ".config/systemd/user")}, Services: &preparedServices{}, Units: manager}
 	planned := plan.Plan{DataCredentials: []data.CredentialEvidence{{BindingID: record.BindingID, EpochID: record.EpochID, Destination: record.Destination, Reference: record.CredentialRef, Version: record.Version, PolicyHash: record.PolicyHash, ReceivedAt: record.ReceivedAt, ExpiresAt: record.ExpiresAt}}, DataMounts: []data.Mount{{Database: r.database, HostPath: r.path("-dir"), ContainerPath: r.database.MountPath, BindingID: r.database.ReplicaBindingID}}}
 	if err = preparation.PreparePersistent(ctx, "fixture", planned, desired); err != nil {
 		t.Fatal("replica commit", err)
@@ -174,7 +174,8 @@ func newSQLitePrepRig(t *testing.T, accepts []string, marker string) *sqlitePrep
 		t.Fatal(err)
 	}
 	r.exec = &sqlitePrepExecutor{home: r.home, units: map[string]string{"hello.service": "running", r.replicaUnit(): "stopped"}, dbPath: r.path("")}
-	r.writeProc(fmt.Sprintf("%d/cgroup", sqlitePrepWriterPID), "0::/user.slice/app.slice/hello.service\n")
+	// Podman runs conmon, the Quadlet unit's main process, in the unit's runtime child cgroup.
+	r.writeProc(fmt.Sprintf("%d/cgroup", sqlitePrepWriterPID), "0::/user.slice/app.slice/hello.service/runtime\n")
 	r.remote = newSQLitePrepRemote(t)
 	return r
 }

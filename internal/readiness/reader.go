@@ -8,6 +8,7 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/inventory"
 	"github.com/ShaulLavo/brine/internal/policy"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -77,6 +78,17 @@ func fact[T any](ctx context.Context, timeout time.Duration, fn func(context.Con
 	}
 	return Known(value)
 }
+
+func factOrMismatch[T any](ctx context.Context, timeout time.Duration, fn func(context.Context) (T, error)) (Fact[T], error) {
+	value, err := bounded(ctx, timeout, fn)
+	if result.HasCode(err, result.HostVersionMismatch) {
+		return Fact[T]{}, err
+	}
+	if err != nil {
+		return Unknown[T](probeReason(err)), nil
+	}
+	return Known(value), nil
+}
 func probeReason(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return "probe_timeout"
@@ -95,6 +107,9 @@ func (r Reader) Read(parent context.Context) (Report, error) {
 	snapshot := target.Snapshot{}
 	if r.Inventory != nil {
 		s, err := bounded(ctx, InventoryTimeout, r.Inventory.Collect)
+		if result.HasCode(err, result.HostVersionMismatch) {
+			return Report{}, err
+		}
 		// Collect returns already-measured partial facts when a later probe fails.
 		snapshot = s
 		attachInventory(&out.Facts, s)
@@ -109,11 +124,21 @@ func (r Reader) Read(parent context.Context) (Report, error) {
 		}
 	}
 	if r.Store != nil {
-		out.Facts.Control = fact(ctx, ProbeTimeout, r.Store.Control)
-		out.Backups = fact(ctx, ProbeTimeout, func(ctx context.Context) ([]Backup, error) { return r.Store.Backups(ctx, snapshot.Identity) })
+		control, err := factOrMismatch(ctx, ProbeTimeout, r.Store.Control)
+		if err != nil {
+			return Report{}, err
+		}
+		out.Facts.Control = control
+		backups, err := factOrMismatch(ctx, ProbeTimeout, func(ctx context.Context) ([]Backup, error) { return r.Store.Backups(ctx, snapshot.Identity) })
+		if err != nil {
+			return Report{}, err
+		}
+		out.Backups = backups
 	}
 	if r.Policy != nil {
-		r.policy(ctx, &out, snapshot)
+		if err := r.policy(ctx, &out, snapshot); err != nil {
+			return Report{}, err
+		}
 	}
 	if err := parent.Err(); err != nil {
 		return Report{}, err
@@ -163,17 +188,17 @@ func proxyConflict(o target.Observation[[]target.PortOwner]) Fact[bool] {
 	}
 	return Known(false)
 }
-func (r Reader) policy(ctx context.Context, out *Report, s target.Snapshot) {
+func (r Reader) policy(ctx context.Context, out *Report, s target.Snapshot) error {
 	p, err := bounded(ctx, ProbeTimeout, r.Policy.Load)
 	if err != nil {
 		var invalid *policy.Refusal
 		if errors.As(err, &invalid) {
 			out.Facts.Policy = Known(Policy{State: "invalid"})
 		}
-		return
+		return nil
 	}
 	if p.Hash() == "" {
-		return
+		return nil
 	}
 	permissions := p.Permissions()
 	hosts := []string{}
@@ -188,7 +213,11 @@ func (r Reader) policy(ctx context.Context, out *Report, s target.Snapshot) {
 	}
 	out.Facts.Policy = Known(Policy{State: state, MinimumFreeDiskBytes: p.MinimumFreeDiskBytes()})
 	if r.Store != nil {
-		out.Facts.CommittedDomains = fact(ctx, ProbeTimeout, func(ctx context.Context) ([]string, error) { return r.Store.Routes(ctx, s, p.Hash()) })
+		routes, err := factOrMismatch(ctx, ProbeTimeout, func(ctx context.Context) ([]string, error) { return r.Store.Routes(ctx, s, p.Hash()) })
+		if err != nil {
+			return err
+		}
+		out.Facts.CommittedDomains = routes
 	}
 	slices.Sort(hosts)
 	hosts = slices.Compact(hosts)
@@ -208,6 +237,7 @@ func (r Reader) policy(ctx context.Context, out *Report, s target.Snapshot) {
 	for _, domain := range domains[:min(len(domains), MaxItems)] {
 		out.Domains = append(out.Domains, r.domain(ctx, domain, s, out.Facts.CommittedDomains))
 	}
+	return nil
 }
 func (r Reader) registry(ctx context.Context, host string) Registry {
 	value := Registry{Host: host, Reachable: Unknown[bool]("probe_unavailable")}

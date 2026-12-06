@@ -34,19 +34,23 @@ func main() {
 		log.Fatal(err)
 	}
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		answer := reply{Version: version, Message: os.Getenv("FIXTURE_MESSAGE")}
-		if db != nil {
-			count, err := notes(r.Context(), db, r.Method == http.MethodPost)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			answer.Notes = &count
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(answer)
+		handleRequest(w, r, db)
 	})
 	log.Fatal(http.ListenAndServe(":8080", nil)) // #nosec G114 -- Disposable smoke fixture.
+}
+
+func handleRequest(w http.ResponseWriter, r *http.Request, db *sql.DB) {
+	answer := reply{Version: version, Message: os.Getenv("FIXTURE_MESSAGE")}
+	if db != nil {
+		count, err := notes(r.Context(), db, r.Method == http.MethodPost)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		answer.Notes = &count
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(answer)
 }
 
 // openDatabase returns nil for a stateless release. It refuses a missing file,

@@ -23,6 +23,8 @@ func UDPGrantHeld(context.Context, string) (bool, error) { return false, admissi
 
 func InitializeStore(context.Context, bool) error { return admission.ErrUnavailable }
 
+func StageUpgradeStore(context.Context) error { return admission.ErrUnavailable }
+
 func InspectInitializedStore(context.Context) (*store.BootstrapProof, error) {
 	return nil, admission.ErrUnavailable
 }

@@ -13,12 +13,14 @@ import (
 	"sync"
 
 	"github.com/ShaulLavo/brine/internal/admission"
+	"github.com/ShaulLavo/brine/internal/hostupgrade"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/store"
 	"github.com/ShaulLavo/brine/internal/target"
+	"golang.org/x/sys/unix"
 )
 
 const admissionRoot = "/var/lib/brine-admission"
@@ -85,7 +87,34 @@ func acquireStateLease(ctx context.Context) (*admission.Lease, error) {
 		}
 		return nil, errors.Join(err, closeErr)
 	}
+	if err := runsInstalledBinary(); err != nil {
+		return nil, errors.Join(err, lease.Close())
+	}
 	return lease, nil
+}
+
+// executables names the file this process runs and the file the forced
+// command runs now. Tests point both at files they control.
+var executables = struct{ running, installed string }{"/proc/self/exe", hostupgrade.Binary}
+
+// runsInstalledBinary refuses a dispatcher that outlived an upgrade. Its
+// request passed the source check against the old build, but the updater has
+// since renamed another build over the installed path and reopened admission.
+// Under the lease the installed file cannot change, so a match here holds for
+// every store access the lease covers.
+func runsInstalledBinary() error {
+	running, err := os.Stat(executables.running)
+	if err != nil {
+		return err
+	}
+	installed, err := os.Stat(executables.installed)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(running, installed) {
+		return result.New(result.HostVersionMismatch, nil)
+	}
+	return nil
 }
 
 func openState(ctx context.Context, dir string, mode stateMode) (*gatedStore, error) {
@@ -94,6 +123,13 @@ func openState(ctx context.Context, dir string, mode stateMode) (*gatedStore, er
 		return nil, err
 	}
 	return openLeasedState(ctx, dir, mode, lease)
+}
+
+func wrapStateOpenError(err error, fallback result.Code) error {
+	if result.HasCode(err, result.HostVersionMismatch) {
+		return err
+	}
+	return result.New(fallback, err)
 }
 
 func openPassiveState(ctx context.Context, dir string) (passiveControlStore, error) {
@@ -182,6 +218,50 @@ func InitializeStore(ctx context.Context, check bool) error {
 		return store.Initialize(ctx, dir)
 	}
 	return store.CheckInitialized(ctx, dir)
+}
+
+// ErrUpgradeUnfenced refuses store staging without the upgrade fence.
+var ErrUpgradeUnfenced = errors.New("store staging needs closed admission and the updater's exclusive admission lease")
+
+// UpgradeLeaseFD is the descriptor on which the root updater hands the
+// staging child its locked admission lease.
+const UpgradeLeaseFD = 3
+
+// StageUpgradeStore stages the migrated control store for a host upgrade. The
+// root updater closes admission, drains every lease, and runs it as the runner
+// with its own exclusive lease on UpgradeLeaseFD.
+func StageUpgradeStore(ctx context.Context) error {
+	dir, err := enrolledControlStateDir()
+	if err != nil {
+		return err
+	}
+	return stageUpgradeStore(ctx, dir, UpgradeLeaseFD)
+}
+
+// stageUpgradeStore refuses unless lease is a description of the admission
+// lock that holds the exclusive lease, and admission is closed. The updater
+// never releases that lease while a stage runs, so the stage it publishes was
+// written under its own lease: a stage left behind by a killed updater keeps
+// the inherited description, and the retry cannot take the lease until that
+// stage has exited. The descriptor stays open until this process exits.
+func stageUpgradeStore(ctx context.Context, dir string, lease int) error {
+	directory, err := admission.OpenDirectory(admissionRoot)
+	if err != nil {
+		return err
+	}
+	if err := directory.HoldsExclusive(ctx, lease); err != nil {
+		return errors.Join(ErrUpgradeUnfenced, err, directory.Close())
+	}
+	// Nothing this process starts may inherit the lease.
+	unix.CloseOnExec(lease)
+	state, err := directory.Read(ctx)
+	if err = errors.Join(err, directory.Close()); err != nil {
+		return err
+	}
+	if state.Open {
+		return ErrUpgradeUnfenced
+	}
+	return store.StageUpgrade(ctx, dir)
 }
 
 func InspectInitializedStore(ctx context.Context) (*store.BootstrapProof, error) {

@@ -15,14 +15,7 @@ import (
 	"time"
 )
 
-const (
-	domain      = "fixture.smoke.localhost"
-	notesDomain = "notes.smoke.localhost"
-	// dataRoot is the operator's persistent root for app databases.
-	dataRoot = "/srv/brine-data"
-	// notesWrites is how many rows the notes legs write and restore.
-	notesWrites = 3
-)
+const domain = "fixture.smoke.localhost"
 
 type leg struct {
 	name string
@@ -39,14 +32,10 @@ func runLegs(t *testing.T, legs []leg) {
 	}
 }
 
-// chain runs dependent legs as one group. A failed group does not stop its
-// independent siblings, so one run can report several separate failures.
-func chain(t *testing.T, name string, legs []leg) bool {
-	return t.Run(name, func(t *testing.T) { runLegs(t, legs) })
-}
-
 func TestSmoke(t *testing.T) {
 	binary := requireEnv(t, "BRINE_SMOKE_BINARY")
+	baseline := requireEnv(t, "BRINE_SMOKE_BASELINE")
+	fault := requireEnv(t, "BRINE_SMOKE_FAULT_BINARY")
 	image := requireEnv(t, "BRINE_SMOKE_IMAGE")
 	runID := os.Getenv("BRINE_SMOKE_RUN")
 	if runID == "" {
@@ -63,25 +52,29 @@ func TestSmoke(t *testing.T) {
 	}
 
 	registryCA := newAuthority(t, "brine smoke registry CA", registryName, 0)
+	backupCA := newAuthority(t, "brine smoke backup CA", backupName, 0)
 	// Caddy signs its own intermediate under this root for the .localhost sites.
 	caddyCA := newAuthority(t, "brine smoke Caddy local CA", "localhost", 1)
-	storeCA := newAuthority(t, "brine smoke object store CA", objectStoreName, 0)
-	reg := startRegistry(t, root, runID, registryCA)
-	store := startObjectStore(t, root, runID, storeCA)
-	v1 := reg.pushFixture(t, buildFixture(t, root, "v1"), "v1")
-	v2 := reg.pushFixture(t, buildFixture(t, root, "v2"), "v2")
+	publicReg := startRegistry(t, root, runID, "public", registryCA, false)
+	privateReg := startRegistry(t, root, runID, "private", registryCA, true)
+	backups := startBackupStore(t, backupCA)
+	v1 := publicReg.pushFixture(t, buildFixture(t, root, "v1"), "v1")
+	v2 := privateReg.pushFixture(t, buildFixture(t, root, "v2"), "v2")
 
 	deployVM, undoVM := newVM(t, root, "smoke-deploy"), newVM(t, root, "smoke-undo")
 	e := env{
-		binary:    binary,
-		sshConfig: writeSSHConfig(t, root, adminKey, deployVM, undoVM),
-		guest:     guestConfig{image: image, adminKey: strings.TrimSpace(string(adminPublic)), trusted: []authority{registryCA, caddyCA, storeCA}},
-		deployKey: filepath.Join(root, "deploy.pub"),
-		caddyCA:   caddyCA,
-		registry:  reg,
-		store:     store,
-		v1:        v1,
-		v2:        v2,
+		binary:          binary,
+		baseline:        baseline,
+		fault:           fault,
+		sshConfig:       writeSSHConfig(t, root, adminKey, deployVM, undoVM),
+		guest:           guestConfig{image: image, adminKey: strings.TrimSpace(string(adminPublic)), trusted: []authority{registryCA, backupCA, caddyCA}},
+		deployKey:       filepath.Join(root, "deploy.pub"),
+		caddyCA:         caddyCA,
+		publicRegistry:  publicReg,
+		privateRegistry: privateReg,
+		backups:         backups,
+		v1:              v1,
+		v2:              v2,
 	}
 	t.Run("vms", func(t *testing.T) {
 		t.Run("deploy", func(t *testing.T) { deployLegs(t, e, deployVM) })
@@ -91,53 +84,60 @@ func TestSmoke(t *testing.T) {
 
 // env is what every VM's legs share.
 type env struct {
-	binary, sshConfig, deployKey string
-	guest                        guestConfig
-	caddyCA                      authority
-	registry                     registry
-	store                        objectStore
-	v1, v2                       string
+	binary, baseline, fault, sshConfig, deployKey string
+	guest                                         guestConfig
+	caddyCA                                       authority
+	publicRegistry                                registry
+	privateRegistry                               registry
+	backups                                       backupStore
+	v1, v2                                        string
 }
 
-// deployLegs enrolls one VM and gives it the operator's data policy. The
-// persistent notes app then deploys, writes and passes a restore test, and
-// keeps running while the stateless fixture deploys, changes and rolls back.
-// Slice D enrolls with the release baseline here and adds the upgrade leg to
-// the PR binary right after the first deploy.
+// deployLegs enrolls one VM with the release baseline and deploys the
+// fixture anonymously, upgrades the host in place to the binary under test,
+// verifies private registry login, deploys, changes and rolls back the
+// stateless fixture, and then deploys a persistent SQLite app backed by
+// Litestream and checks its upgrade fence, live replication, restore prepare,
+// isolated restore test and lost-backup detection.
 func deployLegs(t *testing.T, e env, guest *vm) {
 	t.Parallel()
+	source := buildSource(t, e.binary)
+	baseline := newClient(t, e.baseline, e.sshConfig, guest)
 	c := newClient(t, e.binary, e.sshConfig, guest)
 	specs := filepath.Join(guest.dir, "specs")
-	if err := os.MkdirAll(filepath.Join(specs, "db"), 0o700); err != nil {
+	if err := os.Mkdir(specs, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	owner := t
+	persistentWant := fixtureReply{Version: "v2", Message: "persistent"}
+	var restorePoint string
 	runLegs(t, []leg{
 		{"boot", func(t *testing.T) { guest.boot(t, owner, e.guest) }},
-		{"enroll", func(t *testing.T) { enroll(t, c, e.deployKey) }},
+		{"enroll-baseline", func(t *testing.T) { enroll(t, baseline, e.deployKey) }},
 		{"trust-caddy-ca", func(t *testing.T) { seedCaddyCA(t, guest, e.caddyCA) }},
-		{"permissions", func(t *testing.T) { allow(t, c, e.registry) }},
-		{"data-policy", func(t *testing.T) { installDataPolicy(t, guest, e.store) }},
-	})
-	notes := chain(t, "notes", []leg{
-		{"deploy", func(t *testing.T) { deployNotes(t, c, e, specs) }},
-		{"write", func(t *testing.T) { writeNotes(t, guest) }},
-		{"restore-test", func(t *testing.T) { restoreNotes(t, c) }},
-	})
-	chain(t, "fixture", []leg{
-		deployLeg(c, specs, "deploy-v1", e.v1, fixtureReply{"v1", "first"}),
+		{"permissions", func(t *testing.T) { allow(t, baseline, e.publicRegistry, domain) }},
+		deployLeg(baseline, specs, "deploy-v1", e.v1, fixtureReply{"v1", "first"}),
+		{"refuse-baseline-host", func(t *testing.T) { refuseOtherBuild(t, c) }},
+		{"reconcile-installed", func(t *testing.T) { reconcileInstalled(t, c) }},
+		{"rollback-to-baseline", func(t *testing.T) { rollBackToBaseline(t, c, e.fault, fixtureReply{"v1", "first"}) }},
+		{"upgrade", func(t *testing.T) { upgradeWhileFenced(t, c, source, fixtureReply{"v1", "first"}) }},
+		{"upgrade-again", func(t *testing.T) { upgradeAgain(t, c, source) }},
+		{"permissions-private", func(t *testing.T) { allow(t, c, e.privateRegistry, persistentDomain) }},
+		{"plan-without-login", func(t *testing.T) { planWithoutLogin(t, c, specs, e.v2) }},
+		{"registry-login", func(t *testing.T) { registryLogin(t, c, e.privateRegistry) }},
 		deployLeg(c, specs, "deploy-v2-image", e.v2, fixtureReply{"v2", "first"}),
 		deployLeg(c, specs, "deploy-v2-config", e.v2, fixtureReply{"v2", "second"}),
 		{"rollback", func(t *testing.T) { rollback(t, c, fixtureReply{"v2", "first"}) }},
-	})
-	if !notes {
-		return
-	}
-	var point string
-	chain(t, "notes-after", []leg{
-		{"survived", func(t *testing.T) { notesSurvived(t, guest) }},
-		{"quiesce", func(t *testing.T) { point = quiesceNotes(t, c) }},
-		{"restore-detects-lost-backup", func(t *testing.T) { restoreDetectsLoss(t, c, e.store, point) }},
+		{"persistent-policy", func(t *testing.T) { configurePersistentHost(t, guest, e.backups) }},
+		{"deploy-persistent", func(t *testing.T) { deployPersistent(t, c, specs, e.v2, e.backups, persistentWant) }},
+		{"write-persistent", func(t *testing.T) { writePersistentNotes(t, guest, persistentWant) }},
+		{"fence-persistent", func(t *testing.T) {
+			fencePersistentDuringUpgrade(t, c, e.fault, fixtureReply{"v2", "first"}, persistentWant)
+		}},
+		{"persistent-survived", func(t *testing.T) { verifyPersistentSurvived(t, guest, persistentWant) }},
+		{"restore-test", func(t *testing.T) { restoreTestPersistent(t, c) }},
+		{"restore-prepare", func(t *testing.T) { restorePoint = quiescePersistent(t, c) }},
+		{"restore-detects-lost-backup", func(t *testing.T) { restoreDetectsLostBackup(t, c, e.backups, restorePoint) }},
 	})
 }
 
@@ -149,15 +149,50 @@ func undoLegs(t *testing.T, e env, guest *vm) {
 	runLegs(t, []leg{
 		{"boot", func(t *testing.T) { guest.boot(t, owner, e.guest) }},
 		{"enroll", func(t *testing.T) { enroll(t, c, e.deployKey) }},
+		// Undo must also remove a stored login, which lives in /etc/brine.
+		{"registry-login", func(t *testing.T) { registryLogin(t, c, e.privateRegistry) }},
 		{"undo", func(t *testing.T) { undo(t, c) }},
 	})
 }
 
-func allow(t *testing.T, c client, reg registry) {
-	plan := c.json(t, 5*time.Minute, "permissions", "plan", "--admin", c.admin, "--allow-domain", domain, "--allow-domain", notesDomain, "--allow-registry", reg.repository())
+func allow(t *testing.T, c client, reg registry, domains ...string) {
+	args := []string{"permissions", "plan", "--admin", c.admin, "--allow-registry", reg.repository()}
+	for _, d := range domains {
+		args = append(args, "--allow-domain", d)
+	}
+	plan := c.json(t, 5*time.Minute, args...)
 	applied := c.json(t, 5*time.Minute, "permissions", "apply", "--admin", c.admin, "--plan-id", field(t, plan, "plan", "id"), "--idempotency-key", idempotencyKey(t))
 	if state := field(t, applied, "operation", "state"); state != "succeeded" {
 		t.Fatalf("permissions operation %s", state)
+	}
+}
+
+// planWithoutLogin proves the registry refuses anonymous reads through Brine
+// itself: planning a private image with no stored login names the remedy.
+func planWithoutLogin(t *testing.T, c client, specs, image string) {
+	path := filepath.Join(specs, "no-login.toml")
+	writeFile(t, path, fixtureSpec(image, "first"), 0o600)
+	if code := c.refusal(t, 5*time.Minute, "plan", path); code != "registry_credentials_required" {
+		t.Fatalf("plan without a registry login failed with %q, want registry_credentials_required", code)
+	}
+}
+
+// registryLogin stores the smoke registry's login on the guest. The password
+// goes on stdin and must not come back in any output.
+func registryLogin(t *testing.T, c client, reg registry) {
+	data := c.jsonInput(t, 5*time.Minute, []byte(reg.password+"\n"), "registry-login", reg.host(), "--username", reg.username, "--admin", c.admin)
+	if field(t, data, "registry") != reg.host() || data["changed"] != true {
+		t.Fatalf("registry login result %v", data)
+	}
+	stored := c.guest.mustRoot(t, "stat -c '%U:%G %a %h' /etc/brine/registry-auth.json")
+	if strings.TrimSpace(stored) != "root:brine 640 1" {
+		t.Fatalf("registry auth file is %q, want root:brine 640 1", stored)
+	}
+	if out, err := c.guest.root(t, time.Minute, "runuser -u brine -- cat /etc/brine/registry-auth.json > /dev/null"); err != nil {
+		t.Fatalf("runner cannot read the registry auth file: %v\n%s", err, out)
+	}
+	if out, err := c.guest.root(t, time.Minute, "runuser -u brine -- sh -c ': >> /etc/brine/registry-auth.json'"); err == nil {
+		t.Fatalf("runner can write the registry auth file\n%s", out)
 	}
 }
 
@@ -185,6 +220,9 @@ func undo(t *testing.T, c client) {
 	if !strings.Contains(out, "Enrollment removed and runner absence verified.") {
 		t.Fatalf("undo did not verify removal:\n%s", out)
 	}
+	if out, err := c.guest.root(t, time.Minute, "test ! -e /etc/brine"); err != nil {
+		t.Fatalf("undo left /etc/brine behind: %v\n%s", err, out)
+	}
 	if out, err := c.guest.root(t, time.Minute, "getent passwd brine"); err == nil {
 		t.Fatalf("runner account still present: %s", out)
 	}
@@ -209,8 +247,8 @@ func seedCaddyCA(t *testing.T, guest *vm, ca authority) {
 d=%s
 test ! -e "$d/root.crt" || { echo "Caddy already created its local CA" >&2; exit 1; }
 install -d -m 0700 "$d"`, dir))
-	guest.mustRootInput(t, "install the Caddy CA certificate", "umask 022 && cat > "+dir+"/root.crt", ca.certPEM)
-	guest.mustRootInput(t, "install the Caddy CA key", "umask 077 && cat > "+dir+"/root.key", ca.keyPEM)
+	guest.mustRootSecret(t, "install the Caddy CA certificate", "umask 022 && cat > "+dir+"/root.crt", ca.certPEM)
+	guest.mustRootSecret(t, "install the Caddy CA key", "umask 077 && cat > "+dir+"/root.key", ca.keyPEM)
 	guest.mustRoot(t, "chown -R caddy:caddy /var/lib/caddy/.local")
 }
 
@@ -219,14 +257,20 @@ type fixtureReply struct {
 	Message string `json:"message"`
 }
 
-// probe fetches the app through Caddy on the guest, verifying TLS against
-// the guest's trust store, and checks which image and configuration answer.
+// probe fetches the stateless fixture app through Caddy on the guest,
+// verifying TLS against the guest's trust store, and checks which image and
+// configuration answer.
 func probe(t *testing.T, guest *vm, want fixtureReply) {
 	t.Helper()
-	out := guest.mustRoot(t, "curl -fsS --max-time 10 --resolve "+domain+":443:127.0.0.1 https://"+domain+"/")
+	probeDomain(t, guest, domain, want)
+}
+
+func probeDomain(t *testing.T, guest *vm, host string, want fixtureReply) {
+	t.Helper()
+	out := guest.mustRoot(t, "curl -fsS --max-time 10 --resolve "+host+":443:127.0.0.1 https://"+host+"/")
 	var got fixtureReply
 	if err := json.Unmarshal([]byte(out), &got); err != nil || got != want {
-		t.Fatalf("app answered %q, want %+v", out, want)
+		t.Fatalf("app at %s answered %q, want %+v", host, out, want)
 	}
 }
 
