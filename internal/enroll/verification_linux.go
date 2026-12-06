@@ -69,8 +69,11 @@ func (h *host) verifyEnrollment(ctx context.Context, req HostRequest) error {
 		return err
 	}
 	plan, err := MakePlan(facts)
-	if err != nil || len(plan.MissingPackages) != 0 {
-		return errors.Join(err, errors.New("verification requires all runtime packages"))
+	if err != nil {
+		return err
+	}
+	if err := missingPackagesRefusal(plan.MissingPackages); err != nil {
+		return err
 	}
 	if err := h.qualifyRunnerStorage(ctx); err != nil {
 		return err

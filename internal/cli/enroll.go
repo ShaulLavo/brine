@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,9 +39,7 @@ func newEnrollCmd(deps Dependencies, noInput *bool, modes *machineModes) *cobra.
 		}
 		// --yes never bypasses the target-name confirmation.
 		err := (enroll.Client{Input: deps.Stdin, Output: deps.Stdout, Terminal: terminal}).Run(cmd.Context(), o)
-		if err != nil {
-			fmt.Fprintln(deps.Stderr, err)
-		}
+		printUnclassified(deps.Stderr, err)
 		return err
 	}}
 	cmd.Flags().StringVar(&o.Name, "target-name", "", "Name of the pinned client target")
@@ -65,9 +64,20 @@ func newHostEnrollmentCmd(deps Dependencies) *cobra.Command {
 		}
 		value, err := enroll.HostOperation(cmd.Context(), request)
 		if err != nil {
-			fmt.Fprintln(deps.Stderr, err)
+			printUnclassified(deps.Stderr, err)
 			return err
 		}
 		return json.NewEncoder(deps.Stdout).Encode(value)
 	}}
+}
+
+// printUnclassified keeps an enrollment failure's own text on stderr. A bare
+// domain error is skipped because the final error line already prints it; a
+// wrapped or joined one is printed so its other causes stay visible.
+func printUnclassified(w io.Writer, err error) {
+	var domain *result.Error
+	if err == nil || (errors.As(err, &domain) && errors.Is(domain, err)) {
+		return
+	}
+	_, _ = fmt.Fprintln(w, err)
 }

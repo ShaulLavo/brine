@@ -12,10 +12,12 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/ShaulLavo/brine/internal/strictjson"
 	"github.com/ShaulLavo/brine/internal/transport"
 )
 
@@ -50,9 +52,31 @@ func (c Client) execRaw(ctx context.Context, path string, args []string, input [
 
 func (c Client) failExec(stderr []byte) error {
 	if c.Output != nil {
-		_, _ = fmt.Fprint(c.Output, string(stderr))
+		_, _ = fmt.Fprint(c.Output, terminalSafe(stderr))
 	}
 	return errors.New("operator SSH command failed; inspect and reconcile the host before retrying")
+}
+
+// validPackageTransaction checks the host's apt preview against Debian package
+// name and version grammar before any of it is shown or bound.
+func validPackageTransaction(packages []Package) bool {
+	for _, pkg := range packages {
+		if !packageName.MatchString(pkg.Name) || !packageVersion.MatchString(pkg.Version) {
+			return false
+		}
+	}
+	return true
+}
+
+// terminalSafe keeps remote diagnostics readable while replacing control and
+// formatting characters, such as terminal escape sequences, with spaces.
+func terminalSafe(stderr []byte) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(string(stderr), "?"))
 }
 
 func (c Client) exec(ctx context.Context, path string, args []string, input []byte, timeout time.Duration) ([]byte, error) {
@@ -64,16 +88,78 @@ func (c Client) exec(ctx context.Context, path string, args []string, input []by
 }
 
 func (c Client) execWithForkFallback(ctx context.Context, path string, buildArgs func(bool) []string, input []byte, timeout time.Duration, includeFork *bool) ([]byte, error) {
+	out, err := c.runWithForkFallback(ctx, path, buildArgs, input, timeout, includeFork)
+	if err != nil {
+		return nil, c.failExec(out.Stderr)
+	}
+	return out.Stdout, nil
+}
+
+func (c Client) runWithForkFallback(ctx context.Context, path string, buildArgs func(bool) []string, input []byte, timeout time.Duration, includeFork *bool) (localexec.Output, error) {
 	useFork := *includeFork
 	out, err := c.execRaw(ctx, path, buildArgs(useFork), input, timeout)
 	if err != nil && useFork && transport.ConfirmUnsupportedForkAfterAuth(ctx, c.Runner, "ssh", err, out.Stderr) {
 		*includeFork = false
 		out, err = c.execRaw(ctx, path, buildArgs(false), input, timeout)
 	}
-	if err != nil {
-		return nil, c.failExec(out.Stderr)
+	return out, err
+}
+
+// callHostEnrollment runs the uploaded host enrollment command. A reply that
+// exited with the policy status and carries a well-formed refusal envelope
+// becomes the typed refusal; every other failure stays the generic SSH failure.
+func (c Client) callHostEnrollment(ctx context.Context, dest, remoteCommand string, input []byte, includeFork *bool) ([]byte, error) {
+	out, err := c.runWithForkFallback(ctx, "ssh", func(withFork bool) []string {
+		return append(adminArgs(dest, withFork), remoteCommand)
+	}, input, 10*time.Minute, includeFork)
+	if err == nil {
+		return out.Stdout, nil
 	}
-	return out.Stdout, nil
+	var exit interface{ ExitCode() int }
+	if errors.As(err, &exit) && exit.ExitCode() == int(result.Policy) {
+		if refusal := decodeHostRefusal(out.Stdout); refusal != nil {
+			return nil, refusal
+		}
+	}
+	return nil, c.failExec(out.Stderr)
+}
+
+// hostFailure is the exact failure envelope `brine host enrollment --json`
+// writes. Every field is required once, with no other field or trailing data.
+type hostFailure struct {
+	SchemaVersion int             `json:"schema_version"`
+	Command       string          `json:"command"`
+	OK            bool            `json:"ok"`
+	Data          json.RawMessage `json:"data"`
+	Error         *struct {
+		Code      result.Code                   `json:"code"`
+		Message   string                        `json:"message"`
+		Retryable bool                          `json:"retryable"`
+		Details   *result.EnrollmentDiagnostics `json:"details"`
+	} `json:"error"`
+}
+
+var refusalMessage = result.Failure("", result.EnrollmentRefusal(nil, result.EnrollmentDiagnostics{})).Error.Message
+
+func decodesExactly(data []byte, target any) bool {
+	return strictjson.DecodeExact(data, target) == nil
+}
+
+// decodeHostRefusal accepts only a complete enrollment_refused envelope whose
+// facts and reasons all belong to the planner's vocabulary.
+func decodeHostRefusal(stdout []byte) *result.Error {
+	var envelope hostFailure
+	if !decodesExactly(stdout, &envelope) {
+		return nil
+	}
+	e := envelope.Error
+	if envelope.SchemaVersion != result.SchemaVersion || envelope.Command != "brine host enrollment" || envelope.OK || string(envelope.Data) != "null" || e == nil {
+		return nil
+	}
+	if e.Code != result.EnrollmentRefused || e.Message != refusalMessage || e.Retryable || e.Details == nil || !knownRefusals(e.Details.Facts) {
+		return nil
+	}
+	return result.EnrollmentRefusal(errors.New("host enrollment refused"), *e.Details)
 }
 
 func (c Client) execAdminSSH(ctx context.Context, dest, remoteCommand string, input []byte, timeout time.Duration, includeFork *bool) ([]byte, error) {
@@ -210,14 +296,14 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	if facts[1] == "0" {
 		prefix = ""
 	}
-	remoteCmd := prefix + dir + "/brine host enrollment"
+	remoteCmd := prefix + dir + "/brine host enrollment --json"
 	confirmed := ""
 	call := func(action, key string, verifyOnly bool) ([]byte, error) {
 		data, err := json.Marshal(HostRequest{Action: action, IdentityKey: identityKey, DeployKey: key, Confirmed: confirmed, VerifyOnly: verifyOnly})
 		if err != nil {
 			return nil, err
 		}
-		return c.execAdminSSH(ctx, o.Destination, remoteCmd, data, 10*time.Minute, &includeFork)
+		return c.callHostEnrollment(ctx, o.Destination, remoteCmd, data, &includeFork)
 	}
 	probeAction := "probe"
 	if o.Undo {
@@ -228,7 +314,7 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 		return err
 	}
 	var f Facts
-	if err = json.Unmarshal(data, &f); err != nil {
+	if err = json.Unmarshal(data, &f); err != nil || !validPackageTransaction(f.PackageInstall) {
 		return errors.New("invalid remote enrollment inventory")
 	}
 	var deployKey string
@@ -251,8 +337,10 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 		if err != nil {
 			return err
 		}
-		if o.Finish && len(plan.MissingPackages) != 0 {
-			return errors.New("finish requires every runtime package to be installed")
+		if o.Finish {
+			if err := missingPackagesRefusal(plan.MissingPackages); err != nil {
+				return err
+			}
 		}
 		if o.Finish {
 			plan.Changes = []string{"Verify the original enrollment, installed assets and restricted deploy connection.", "Remove only journaled verification fixtures and record the verified empty runtime metadata.", "Write the private client target config after all checks pass."}
@@ -261,7 +349,7 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 			fmt.Fprintf(c.Output, "%d. %s\n", i+1, change)
 		}
 		for _, pkg := range f.PackageInstall {
-			fmt.Fprintf(c.Output, "Package transaction: install %s=%s\n", pkg.Name, pkg.Version)
+			_, _ = fmt.Fprintf(c.Output, "Package transaction: install %s=%s\n", terminalSafe([]byte(pkg.Name)), terminalSafe([]byte(pkg.Version)))
 		}
 		public, err := os.ReadFile(o.DeployKeyPath)
 		if err != nil || len(public) > 16<<10 {
@@ -365,11 +453,12 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	if err = json.Unmarshal(data, &verified); err != nil {
 		return err
 	}
-	if _, err = MakePlan(verified); err != nil {
+	plan, err := MakePlan(verified)
+	if err != nil {
 		return err
 	}
-	if len(verified.Packages) != len(requiredPackages) {
-		return errors.New("post-enrollment runtime packages are missing")
+	if err = missingPackagesRefusal(plan.MissingPackages); err != nil {
+		return err
 	}
 	if !verified.OwnedRunner || verified.Snapshot.Runner.Linger.Value == nil || !*verified.Snapshot.Runner.Linger.Value {
 		return errors.New("post-enrollment inventory did not verify the runner")
