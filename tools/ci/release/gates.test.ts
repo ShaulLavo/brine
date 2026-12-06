@@ -88,7 +88,7 @@ test("the release job runs after the complete gate on main pushes only, with sco
   const subjects = object(object(attest).with)["subject-path"];
   if (typeof subjects !== "string") throw new Error("missing attestation subjects");
   expect(subjects.trim().split("\n").map(line => line.split("/").at(-1))).toEqual([
-    "brine-linux-amd64", "brine-linux-arm64", "brine-darwin-amd64", "brine-darwin-arm64", "receipt.json", "SHA256SUMS",
+    "brine-linux-amd64", "brine-linux-arm64", "brine-darwin-amd64", "brine-darwin-arm64", "THIRD_PARTY_NOTICES.txt", "receipt.json", "SHA256SUMS",
   ]);
   expect(object(steps.at(-1)).run).toBe('bun scripts/release.ts publish "$RUNNER_TEMP/release"');
 });

@@ -11,8 +11,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
-// slowRunner answers one command only after delay, as a cold or loaded host
-// does when a large binary such as podman starts for the first time.
+// slowRunner answers one command only after delay, as a loaded host does.
 type slowRunner struct {
 	fakeRunner
 	command string
@@ -52,17 +51,17 @@ func (tt probeTimeoutCase) run(t *testing.T) {
 }
 
 func (tt probeTimeoutCase) verify(t *testing.T) {
-	podman := collectPodmanVersion(t, tt.timeout, 4*time.Second)
-	if podman.Status != tt.want {
-		t.Fatalf("podman version = %+v, want %s", podman, tt.want)
+	disk := collectFreeDisk(t, tt.timeout, 4*time.Second)
+	if disk.Status != tt.want {
+		t.Fatalf("free disk = %+v, want %s", disk, tt.want)
 	}
 }
 
-func collectPodmanVersion(t *testing.T, timeout, delay time.Duration) target.Observation[string] {
+func collectFreeDisk(t *testing.T, timeout, delay time.Duration) target.Observation[uint64] {
 	t.Helper()
 	runner := slowRunner{
-		fakeRunner: fakeRunner{"uname -m": "aarch64\n", "ss -H -ltnpe": "", "ss -H -lunpe": "", "df -B1 --output=avail /home": "Avail\n42\n", "podman version --format json": `{"Client":{"Version":"5.4.2"}}`},
-		command:    "podman version --format json",
+		fakeRunner: fakeRunner{"uname -m": "aarch64\n", "ss -H -ltnpe": "", "ss -H -lunpe": "", "df -B1 --output=avail /home": "Avail\n42\n"},
+		command:    "df -B1 --output=avail /home",
 		delay:      delay,
 	}
 	collector := Collector{FS: baseFixture(), Runner: runner, IdentityKey: []byte("fixture-only-key"), ProbeTimeout: timeout}
@@ -70,5 +69,5 @@ func collectPodmanVersion(t *testing.T, timeout, delay time.Duration) target.Obs
 	if err != nil {
 		t.Fatal(err)
 	}
-	return snapshot.Versions.Podman
+	return snapshot.FreeDiskBytes
 }

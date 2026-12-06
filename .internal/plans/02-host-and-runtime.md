@@ -126,3 +126,18 @@ Private evidence references, retained outside this public repository:
 **Boundary:** preserve all runtime, policy and DNS state. No raw network overrides, including host networking, custom container-network flags, host-gateway or hosts-file aliases, or routing, NAT, firewall or DNS workarounds. Any later work requires a separately reviewed supported Brine workflow. Do not weaken authentication, target scope or Origin checks.
 
 Relay proceeds separately with its sole reviewed target changed to `example.com:80` in a new signing-v3 run. That is the owner's next step, not a result claimed by this recording. Reopen this deferred item only when the owner schedules it. Existing runtime acceptance checkboxes remain unchanged.
+
+### Perf lead: serial inventory collection under added exec latency (2026-12-05, Idea)
+
+This is a lead, not a bug. It needs extra process-start latency to trigger. Inventory runs its probes one after another; on the measured host, a collection runs 27. Status and inventory requests must finish within the 15-second `RequestTimeout`. Planning gets 60 seconds of work.
+
+The measurements below ran the real collector as the runner account on an enrolled, idle Debian 13 arm64 host with four Cortex-A72 cores. Per-probe caps were lifted so every probe's full time was recorded, and strace added a fixed delay to each `execve`:
+
+| Condition | Total collection | Slowest probe |
+| --- | --- | --- |
+| Warm | 3.9 s | `caddy adapt`, 0.16 s |
+| Cold page cache | 8.0 s | `podman version`, 2.64 s |
+| Cold + 0.5 s per exec | 22.9 s | `podman version`, 2.0 s; the others about 0.8 s each |
+| Cold + 1 s per exec | 36.4 s | `podman version`, 2.6 s; the others about 1.3 s each |
+
+With 0.5 s or more of added exec latency, a status collection passes its 15-second request deadline even though every probe stays under its 3-second cap, so raising probe caps would not help. The likely fix is bounded concurrency for independent probes, such as the per-file `caddy adapt` runs and the podman inspections. It needs before and after benchmarks on the real collection and must keep probe output ordering deterministic. The four runtime version probes already run concurrently alongside the remaining serial probes, with up to a 10-second cap when the caller deadline leaves headroom.

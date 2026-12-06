@@ -8,6 +8,7 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/podman"
+	"github.com/ShaulLavo/brine/internal/registryauth"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -73,7 +74,8 @@ func (c Collector) liveImage(ctx context.Context, home string, units []target.Un
 	}
 	// Index inspection can require a registry read, unlike local host probes.
 	// Collection's one-minute deadline still bounds all apps together.
-	session, err := localexec.NewSession(executor, uint32(os.Getuid()), home, 30*time.Second)
+	uid := uint32(os.Getuid()) // #nosec G115 -- Linux uids are 32-bit.
+	session, err := localexec.NewSession(executor, uid, home, 30*time.Second)
 	if err != nil {
 		return unknownImage
 	}
@@ -82,7 +84,11 @@ func (c Collector) liveImage(ctx context.Context, home string, units []target.Un
 	if err != nil {
 		return unknownImage
 	}
-	client := podman.New(session)
+	auth := c.RegistryAuth
+	if auth == nil {
+		auth = registryauth.RunnerAuthFile(uid)
+	}
+	client := podman.New(session).WithRegistryAuth(auth)
 	var info podman.ImageInfo
 	if inactive {
 		info, err = client.StoppedContainerImage(ctx, name, stem+".service", indexPin, pin)
