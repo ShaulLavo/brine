@@ -25,7 +25,20 @@ type TaskOutcome struct {
 	Error   result.Code     `json:"error,omitempty"`
 }
 
+// DecodeTaskReceipt checks a receipt against the stored operation it
+// completed, requester included.
 func DecodeTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
+	return decodeTaskReceipt(op, raw, false)
+}
+
+// DecodeWireTaskReceipt checks a receipt against an operation read over the
+// wire. That form never carries a requester; the host compared it before
+// answering, so every other task field must still match.
+func DecodeWireTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
+	return decodeTaskReceipt(op, raw, true)
+}
+
+func decodeTaskReceipt(op Operation, raw json.RawMessage, wire bool) (any, error) {
 	switch op.Kind {
 	case SQLiteRetire, SQLiteRetireResolve:
 		receipt, err := archive.DecodeRemovalReceipt(raw)
@@ -36,6 +49,9 @@ func DecodeTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
 	case SQLitePrepare, SQLitePrepareAbandon:
 		receipt, err := sqliteprep.DecodeReceipt(raw)
 		task := sqliteprep.Task{OperationID: op.ID, Kind: sqliteprep.TaskKind(op.Kind), Requester: op.Requester, App: op.App, InputSHA256: op.SecretRef}
+		if wire && op.Requester == "" {
+			task.Requester = receipt.Task.Requester
+		}
 		if err != nil || receipt.Task != task {
 			return nil, strictjson.ErrObject
 		}
@@ -66,7 +82,13 @@ func DecodeTaskReceipt(op Operation, raw json.RawMessage) (any, error) {
 	}
 }
 
-func (o TaskOutcome) Valid(op Operation) bool {
+// Valid checks an outcome against the stored operation it completed.
+func (o TaskOutcome) Valid(op Operation) bool { return o.valid(op, false) }
+
+// ValidOnWire checks an outcome against an operation read over the wire.
+func (o TaskOutcome) ValidOnWire(op Operation) bool { return o.valid(op, true) }
+
+func (o TaskOutcome) valid(op Operation, wire bool) bool {
 	if !op.Kind.IsTask() || !op.State.IsTerminal() {
 		return false
 	}
@@ -76,11 +98,25 @@ func (o TaskOutcome) Valid(op Operation) bool {
 	if op.State != Succeeded {
 		return false
 	}
+	if wire {
+		_, err := DecodeWireTaskReceipt(op, o.Receipt)
+		return err == nil
+	}
 	_, err := DecodeTaskReceipt(op, o.Receipt)
 	return err == nil
 }
 
+// DecodeTaskOutcome decodes an outcome for the stored operation it completed.
 func DecodeTaskOutcome(op Operation, raw []byte) (TaskOutcome, error) {
+	return decodeTaskOutcome(op, raw, false)
+}
+
+// DecodeWireTaskOutcome decodes an outcome for an operation read over the wire.
+func DecodeWireTaskOutcome(op Operation, raw []byte) (TaskOutcome, error) {
+	return decodeTaskOutcome(op, raw, true)
+}
+
+func decodeTaskOutcome(op Operation, raw []byte, wire bool) (TaskOutcome, error) {
 	if len(raw) == 0 || len(raw) > MaxTaskOutcomeBytes {
 		return TaskOutcome{}, strictjson.ErrObject
 	}
@@ -92,7 +128,7 @@ func DecodeTaskOutcome(op Operation, raw []byte) (TaskOutcome, error) {
 	if o.Error != "" {
 		field = "error"
 	}
-	if _, err := strictjson.Object(raw, field); err != nil || !o.Valid(op) {
+	if _, err := strictjson.Object(raw, field); err != nil || !o.valid(op, wire) {
 		return TaskOutcome{}, strictjson.ErrObject
 	}
 	return o, nil

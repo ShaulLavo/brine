@@ -174,7 +174,8 @@ func newSQLitePrepRig(t *testing.T, accepts []string, marker string) *sqlitePrep
 		t.Fatal(err)
 	}
 	r.exec = &sqlitePrepExecutor{home: r.home, units: map[string]string{"hello.service": "running", r.replicaUnit(): "stopped"}, dbPath: r.path("")}
-	r.writeProc(fmt.Sprintf("%d/cgroup", sqlitePrepWriterPID), "0::/user.slice/app.slice/hello.service\n")
+	// Podman runs conmon, the Quadlet unit's main process, in the unit's runtime child cgroup.
+	r.writeProc(fmt.Sprintf("%d/cgroup", sqlitePrepWriterPID), "0::/user.slice/app.slice/hello.service/runtime\n")
 	r.remote = newSQLitePrepRemote(t)
 	return r
 }
