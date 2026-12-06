@@ -125,6 +125,13 @@ func openState(ctx context.Context, dir string, mode stateMode) (*gatedStore, er
 	return openLeasedState(ctx, dir, mode, lease)
 }
 
+func wrapStateOpenError(err error, fallback result.Code) error {
+	if result.HasCode(err, result.HostVersionMismatch) {
+		return err
+	}
+	return result.New(fallback, err)
+}
+
 func openPassiveState(ctx context.Context, dir string) (passiveControlStore, error) {
 	lease, err := acquireStateLease(ctx)
 	if err != nil {

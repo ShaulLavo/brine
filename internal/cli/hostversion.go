@@ -41,22 +41,38 @@ func (c sourceCheckedClient) Call(ctx context.Context, t transport.Target, reque
 	}
 	request.Source = *c.source
 	envelope, err := c.inner.Call(ctx, t, request)
-	var domain *result.Error
-	if !errors.As(err, &domain) || domain.Code() != result.HostVersionMismatch {
+	code := mismatchRecheckCode(err)
+	if code == "" {
 		return envelope, err
 	}
-	// The host changed build since the ping and refused, so nothing ran.
-	// Ping again only to add the details; a failed ping keeps the refusal.
+	return result.Envelope{}, c.recheckAfterRefusal(ctx, t, code, err)
+}
+
+func mismatchRecheckCode(err error) result.Code {
+	var domain *result.Error
+	if !errors.As(err, &domain) {
+		return ""
+	}
+	if domain.Code() == result.HostVersionMismatch || domain.Code() == result.DispatchInvalidRequest {
+		return domain.Code()
+	}
+	return ""
+}
+
+// recheckAfterRefusal runs a diagnostic ping without replaying the refused
+// request. A host rolled back to a pre-binding build rejects the unknown
+// source field with dispatch_invalid_request; the ping identifies that build
+// so the caller still gets host_version_mismatch with the upgrade remedy.
+func (c sourceCheckedClient) recheckAfterRefusal(ctx context.Context, t transport.Target, code result.Code, original error) error {
 	c.matched.Delete(targetKey(t))
 	recheck := c.check(ctx, t)
-	var detailed *result.Error
-	if errors.As(recheck, &detailed) && detailed.Code() == result.HostVersionMismatch {
-		return result.Envelope{}, recheck
+	if result.HasCode(recheck, result.HostVersionMismatch) {
+		return recheck
 	}
-	if recheck != nil {
-		return result.Envelope{}, err
+	if recheck != nil || code != result.HostVersionMismatch {
+		return original
 	}
-	return result.Envelope{}, c.mismatch(t, dispatch.PingData{Source: c.source})
+	return c.mismatch(t, dispatch.PingData{Source: c.source})
 }
 
 func targetKey(t transport.Target) string {

@@ -115,6 +115,9 @@ func (r Reader) read(ctx context.Context, request Request, from source) ([]Line,
 	defer cancel()
 	snapshot, err := r.Inventory.Collect(ctx)
 	if err != nil {
+		if result.HasCode(err, result.HostVersionMismatch) {
+			return nil, err
+		}
 		return nil, collectionError(err, result.LogsInventoryFailed, result.LogsInventoryTimeout)
 	}
 	if err := ctx.Err(); err != nil {

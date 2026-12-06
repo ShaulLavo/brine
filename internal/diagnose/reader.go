@@ -99,6 +99,17 @@ func fact[T any](ctx context.Context, fn func(context.Context) (T, error)) Fact[
 	}
 	return Known(v)
 }
+
+func factOrMismatch[T any](ctx context.Context, fn func(context.Context) (T, error)) (Fact[T], error) {
+	v, err := bounded(ctx, ProbeTimeout, fn)
+	if result.HasCode(err, result.HostVersionMismatch) {
+		return Fact[T]{}, err
+	}
+	if err != nil {
+		return unknown[T](reason(err)), nil
+	}
+	return Known(v), nil
+}
 func (r Reader) Read(parent context.Context, request Request) (Report, error) {
 	if err := request.Validate(); err != nil {
 		return Report{}, err
@@ -114,6 +125,9 @@ func (r Reader) Read(parent context.Context, request Request) (Report, error) {
 	snapshot := target.Snapshot{}
 	if r.Inventory != nil {
 		s, err := bounded(ctx, 4*time.Second, r.Inventory.Collect)
+		if result.HasCode(err, result.HostVersionMismatch) {
+			return Report{}, err
+		}
 		if err == nil {
 			snapshot = s
 			if s.OS.ID != "" && s.OS.Version != "" {
@@ -162,7 +176,11 @@ func (r Reader) Read(parent context.Context, request Request) (Report, error) {
 	}
 	h.LiveGeneration = liveGeneration(snapshot)
 	if r.Store != nil {
-		h.Operations = fact(ctx, recentOperations(r.Store, ""))
+		operations, err := factOrMismatch(ctx, recentOperations(r.Store, ""))
+		if err != nil {
+			return Report{}, err
+		}
+		h.Operations = operations
 	}
 	report.Host = h
 	// Concrete log readers share this report's measured ownership snapshot.
@@ -194,7 +212,10 @@ func (r Reader) Read(parent context.Context, request Request) (Report, error) {
 		names = append(names, (*report.AppNames.Value)...)
 	}
 	if r.Store != nil && request.App == "" {
-		stored := fact(ctx, r.Store.AppNames)
+		stored, err := factOrMismatch(ctx, r.Store.AppNames)
+		if err != nil {
+			return Report{}, err
+		}
 		if stored.Value != nil {
 			storeNamesKnown = true
 			names = append(names, (*stored.Value)...)

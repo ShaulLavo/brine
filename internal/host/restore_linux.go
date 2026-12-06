@@ -37,7 +37,7 @@ func (o restoreTests) Check(ctx context.Context, a dispatch.RestoreTestArgs, ope
 	defer cancel()
 	state, err := openState(ctx, o.stateDir, stateReadOnly)
 	if err != nil {
-		return restore.SQLiteReceipt{}, result.New(result.PolicyRefused, nil)
+		return restore.SQLiteReceipt{}, wrapStateOpenError(err, result.PolicyRefused)
 	}
 	defer func() { _ = state.Close() }()
 	if a.Point != "" {

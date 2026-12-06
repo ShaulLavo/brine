@@ -94,6 +94,78 @@ func TestRefusedMutationStaysRefusedWhenTheDiagnosticPingFails(t *testing.T) {
 	}
 }
 
+// A host that rolled back to a pre-binding build (such as v0.1.77) rejects the
+// unknown source field with dispatch_invalid_request before anything runs. The
+// client runs one diagnostic ping without replaying the request and reports
+// host_version_mismatch with the restored version and upgrade remedy.
+func TestRolledBackLegacyHostReportsVersionMismatchWithoutReplaying(t *testing.T) {
+	host := &rollbackHost{version: "fixture", source: clientSource}
+	client := checkHostSource(Dependencies{Version: "fixture", BuildSettings: clientBuild}, "", host)
+	target := transport.Target{Name: "box"}
+	if _, err := client.Call(t.Context(), target, dispatch.Request{SchemaVersion: dispatch.SchemaVersion, Op: "inventory", RequestID: "first", Args: json.RawMessage(`{}`)}); errorCode(err) == result.HostVersionMismatch {
+		t.Fatal("matching host refused the first request", err)
+	}
+	host.legacy = true
+	host.version = "0.1.77"
+	_, err := client.Call(t.Context(), target, dispatch.Request{SchemaVersion: dispatch.SchemaVersion, Op: "reconcile", RequestID: "mutation", Args: json.RawMessage(`{"dry_run":false}`)})
+	var domain *result.Error
+	if !errors.As(err, &domain) || domain.Code() != result.HostVersionMismatch {
+		t.Fatal("rollback did not report version mismatch:", err)
+	}
+	details, ok := domain.Details().(*result.VersionDiagnostics)
+	if !ok || details.HostSource != nil || details.HostVersion != "0.1.77" || details.Command != "brine upgrade --admin DEST --host-binary PATH --target box" {
+		t.Fatalf("details %+v", domain.Details())
+	}
+	if strings.Join(host.ops, ",") != "ping,inventory,reconcile,ping" {
+		t.Fatal("unexpected request sequence (replayed?):", host.ops)
+	}
+}
+
+// When the host still runs the matching build and returns
+// dispatch_invalid_request, the diagnostic ping matches and the client keeps
+// the original invalid-request error without replaying.
+func TestMatchingHostKeepsInvalidRequestError(t *testing.T) {
+	host := &rollbackHost{version: "fixture", source: clientSource, rejectInvalid: true}
+	client := checkHostSource(Dependencies{Version: "fixture", BuildSettings: clientBuild}, "", host)
+	target := transport.Target{Name: "box"}
+	_, err := client.Call(t.Context(), target, dispatch.Request{SchemaVersion: dispatch.SchemaVersion, Op: "reconcile", RequestID: "bad", Args: json.RawMessage(`{"dry_run":false}`)})
+	if errorCode(err) != result.DispatchInvalidRequest {
+		t.Fatalf("got %v, want dispatch_invalid_request", err)
+	}
+	if strings.Join(host.ops, ",") != "ping,reconcile,ping" {
+		t.Fatal("unexpected request sequence:", host.ops)
+	}
+}
+
+type rollbackHost struct {
+	version       string
+	source        string
+	legacy        bool
+	rejectInvalid bool
+	ops           []string
+}
+
+func (h *rollbackHost) Call(_ context.Context, _ transport.Target, r dispatch.Request) (result.Envelope, error) {
+	h.ops = append(h.ops, r.Op)
+	if r.Op == "ping" {
+		var src *string
+		if !h.legacy {
+			s := h.source
+			src = &s
+		}
+		return result.Success("ping", dispatch.PingData{ServerVersion: h.version, Source: src}), nil
+	}
+	if h.legacy && r.Source != "" {
+		err := result.New(result.DispatchInvalidRequest, nil)
+		return result.Failure(r.Op, err), err
+	}
+	if h.rejectInvalid {
+		err := result.New(result.DispatchInvalidRequest, nil)
+		return result.Failure(r.Op, err), err
+	}
+	return result.Success(r.Op, nil), nil
+}
+
 func errorCode(err error) result.Code {
 	var domain *result.Error
 	if errors.As(err, &domain) {

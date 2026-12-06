@@ -360,6 +360,12 @@ func Classify(err error) *Error {
 	return New(InternalError, err)
 }
 
+// HasCode reports whether err carries a domain error with the given code.
+func HasCode(err error, code Code) bool {
+	var domain *Error
+	return errors.As(err, &domain) && domain.Code() == code
+}
+
 func ExitCode(err error) int {
 	if err == nil {
 		return 0
