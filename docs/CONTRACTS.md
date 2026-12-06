@@ -1345,7 +1345,8 @@ built from a modified tree, and one whose ELF machine differs from the host's
 `uname -m`. It streams the binary to a fixed root script that writes it to a
 fresh `mktemp` file `/var/lib/brine/stage/brine.XXXXXXXXXX` (root-owned, mode
 0755), checks it against the expected SHA-256 and runs it as root with `host
-upgrade --json --sha256 HASH`. Each attempt has its own file: a retry after a
+upgrade --json --sha256 HASH` (adding `--from-release` for the default release
+download). Each attempt has its own file: a retry after a
 dropped connection never rewrites a running attempt's binary, and each attempt
 removes only its own file on exit. An attempt that cannot take the enrollment
 lock exits at once, so the attempt that holds it removes every other upload
@@ -1417,11 +1418,14 @@ reopens admission and deletes the record; it never restores again, so writes
 made after the first reopen survive.
 
 Refusals before anything live changed fail with `upgrade_refused`. The host
-refuses at step `stage`, before the fence, a staged release whose
-`MAJOR.MINOR.PATCH` is older than the version the installed binary reports in
-`ping`. Equal versions go on to the build comparison, so the same release is
-a no-op. An installed binary that does not answer `ping` is not compared, so a
-broken install can still be replaced. Its
+refuses at step `stage`, before the fence, a staged release whose version is
+older than the version the installed binary reports in `ping` (with `-dev`
+sorting before its matching `MAJOR.MINOR.PATCH` release). For the default
+release download (`--from-release`), the host also refuses if `ping` fails or
+returns an unparseable version, or if the versions match while the installed
+`source` is absent or differs from the staged `source`. Explicit
+`--host-binary` upgrades still allow repairing an installed binary that does
+not answer `ping` and replacing a different build of the same version. Its
 `error.details` names the `step` (`fence`, `stage` or `backup`), the unfinished
 `operations` and, from the client, the `commands` that settle them and retry,
 keeping the operator's target selection. Without `--json`, the error line is
