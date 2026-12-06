@@ -6,8 +6,6 @@
 package smoke
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -41,9 +39,7 @@ func TestSmoke(t *testing.T) {
 	image := requireEnv(t, "BRINE_SMOKE_IMAGE")
 	runID := os.Getenv("BRINE_SMOKE_RUN")
 	if runID == "" {
-		b := make([]byte, 4)
-		_, _ = rand.Read(b)
-		runID = hex.EncodeToString(b)
+		runID = randomHex(t, 4)
 	}
 	root := t.TempDir()
 	adminKey := filepath.Join(root, "admin")
@@ -99,8 +95,10 @@ type env struct {
 
 // deployLegs enrolls one VM with the release baseline and deploys the
 // fixture anonymously, upgrades the host in place to the binary under test,
-// then verifies private registry login, deploys, changes and rolls back the
-// fixture with it.
+// verifies private registry login, deploys, changes and rolls back the
+// stateless fixture, and then deploys a persistent SQLite app backed by
+// Litestream and checks its upgrade fence, live replication, restore prepare,
+// isolated restore test and lost-backup detection.
 func deployLegs(t *testing.T, e env, guest *vm) {
 	t.Parallel()
 	source := buildSource(t, e.binary)
@@ -111,6 +109,8 @@ func deployLegs(t *testing.T, e env, guest *vm) {
 		t.Fatal(err)
 	}
 	owner := t
+	persistentWant := fixtureReply{Version: "v2", Message: "persistent"}
+	var restorePoint string
 	runLegs(t, []leg{
 		{"boot", func(t *testing.T) { guest.boot(t, owner, e.guest) }},
 		{"enroll-baseline", func(t *testing.T) { enroll(t, baseline, e.deployKey) }},
@@ -129,12 +129,15 @@ func deployLegs(t *testing.T, e env, guest *vm) {
 		deployLeg(c, specs, "deploy-v2-config", e.v2, fixtureReply{"v2", "second"}),
 		{"rollback", func(t *testing.T) { rollback(t, c, fixtureReply{"v2", "first"}) }},
 		{"persistent-policy", func(t *testing.T) { configurePersistentHost(t, guest, e.backups) }},
-		{"deploy-persistent", func(t *testing.T) {
-			deployPersistent(t, c, specs, e.v2, e.backups, fixtureReply{"v2", "persistent"})
-		}},
+		{"deploy-persistent", func(t *testing.T) { deployPersistent(t, c, specs, e.v2, e.backups, persistentWant) }},
+		{"write-persistent", func(t *testing.T) { writePersistentNotes(t, guest, persistentWant) }},
 		{"fence-persistent", func(t *testing.T) {
-			fencePersistentDuringUpgrade(t, c, e.fault, fixtureReply{"v2", "first"}, fixtureReply{"v2", "persistent"})
+			fencePersistentDuringUpgrade(t, c, e.fault, fixtureReply{"v2", "first"}, persistentWant)
 		}},
+		{"persistent-survived", func(t *testing.T) { verifyPersistentSurvived(t, guest, persistentWant) }},
+		{"restore-test", func(t *testing.T) { restoreTestPersistent(t, c) }},
+		{"restore-prepare", func(t *testing.T) { restorePoint = quiescePersistent(t, c) }},
+		{"restore-detects-lost-backup", func(t *testing.T) { restoreDetectsLostBackup(t, c, e.backups, restorePoint) }},
 	})
 }
 

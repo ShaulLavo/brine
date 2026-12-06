@@ -84,6 +84,9 @@ func (v *vm) boot(t, owner *testing.T, g guestConfig) {
 		close(v.exited)
 	}()
 	owner.Cleanup(func() {
+		if owner.Failed() {
+			v.saveEvidence(owner)
+		}
 		_ = v.cmd.Process.Kill()
 		<-v.exited
 		_ = log.Close()
@@ -116,7 +119,10 @@ func (v *vm) serveSeed(t *testing.T, g guestConfig) int {
 	for _, ca := range g.trusted {
 		fmt.Fprintf(&user, "    - |\n%s", indent(string(ca.certPEM), 6))
 	}
-	fmt.Fprintf(&user, "bootcmd:\n  - [sh, -c, 'grep -q %[1]s /etc/hosts || echo \"10.0.2.2 %[1]s\" >> /etc/hosts']\n  - [sh, -c, 'grep -q %[2]s /etc/hosts || echo \"10.0.2.2 %[2]s\" >> /etc/hosts']\n", registryName, backupName)
+	user.WriteString("bootcmd:\n")
+	for _, name := range []string{registryName, backupName} {
+		fmt.Fprintf(&user, "  - [sh, -c, 'grep -q %[1]s /etc/hosts || echo \"10.0.2.2 %[1]s\" >> /etc/hosts']\n", name)
+	}
 	files := map[string]string{
 		"/user-data":   user.String(),
 		"/meta-data":   fmt.Sprintf("instance-id: brine-smoke-%s\nlocal-hostname: %s\n", v.name, v.name),
@@ -187,8 +193,8 @@ func (v *vm) mustRoot(t *testing.T, command string) string {
 	return string(out)
 }
 
-// mustRootSecret feeds secret on stdin and reports failures by label, so the
-// secret never reaches the command line or the test log.
+// mustRootSecret feeds input on stdin and reports failures by label, so a
+// secret or whole file never reaches the command line or the test log.
 func (v *vm) mustRootSecret(t *testing.T, label, command string, secret []byte) {
 	t.Helper()
 	if out, err := v.rootInput(2*time.Minute, command, secret); err != nil {
@@ -210,15 +216,30 @@ func writeSSHConfig(t *testing.T, dir, adminKey string, vms ...*vm) string {
 	path := filepath.Join(dir, "ssh_config")
 	writeFile(t, path, []byte(config.String()), 0o600)
 	writeFile(t, knownHosts, []byte(known.String()), 0o600)
+	routes := make([]string, 0, len(vms))
 	for _, v := range vms {
 		v.sshConfig = path
+		routes = append(routes, path+" "+v.name)
 	}
+	// If the test hangs, the wrapper reads the same evidence over the same route.
+	appendState(t, "guests", routes)
+	commands := make([]string, 0, len(guestEvidence))
+	for _, e := range guestEvidence {
+		commands = append(commands, e.name+"\t"+e.command)
+	}
+	appendState(t, "evidence", commands)
 	return path
 }
 
 func keygen(t *testing.T, path, comment string) {
 	t.Helper()
 	run(t, time.Minute, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path)
+	// #nosec G304 -- Reads the private key this test just generated.
+	private, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordSecret(t, private)
 }
 
 func run(t *testing.T, timeout time.Duration, name string, args ...string) {

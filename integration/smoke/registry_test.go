@@ -6,10 +6,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -81,49 +80,80 @@ func startRegistry(t *testing.T, dir, run, label string, ca authority, requireAu
 		"-e", "REGISTRY_HTTP_DEBUG_ADDR="}
 	var username, password string
 	if requireAuth {
-		username, password = "smoke", randomSecret(t)
-		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// #nosec G306 -- The registry container reads the bcrypt hash as another user; it is not the password.
-		writeFile(t, filepath.Join(certs, "htpasswd"), fmt.Appendf(nil, "%s:%s\n", username, hash), 0o644)
+		username, password = configureRegistryAuth(t, certs)
 		args = append(args,
 			"-e", "REGISTRY_AUTH=htpasswd", "-e", "REGISTRY_AUTH_HTPASSWD_REALM=brine-smoke", "-e", "REGISTRY_AUTH_HTPASSWD_PATH=/certs/htpasswd")
 	}
 	args = append(args, registryImage)
 	docker(t, args...)
-	t.Cleanup(func() {
-		// A hang cap, so a stuck Docker CLI cannot block the rest of teardown.
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		// #nosec G204 G702 -- Removes the container this test started, by its generated name.
-		_ = exec.CommandContext(ctx, "docker", "rm", "-fv", container).Run()
-	})
+	t.Cleanup(func() { cleanupRegistryContainer(t, container, label) })
 	address := strings.TrimSpace(docker(t, "port", container, "5000/tcp"))
 	_, port, err := net.SplitHostPort(address)
 	if err != nil {
 		t.Fatalf("registry port %q: %v", address, err)
 	}
+	transport := loopbackTransport(address, ca)
+	r := registry{address: address, port: port, transport: transport, username: username, password: password}
+	r.waitReady(t)
+	if requireAuth {
+		r.verifyAuthRequired(t)
+	}
+	return r
+}
+
+func configureRegistryAuth(t *testing.T, certs string) (string, string) {
+	t.Helper()
+	username, password := "smoke", randomSecret(t)
+	// Brine stores registry credentials in Podman's auth.json as base64(user:pass).
+	recordSecret(t, []byte(base64.StdEncoding.EncodeToString([]byte(username+":"+password))))
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// #nosec G306 -- The registry container reads the bcrypt hash as another user; it is not the password.
+	writeFile(t, filepath.Join(certs, "htpasswd"), fmt.Appendf(nil, "%s:%s\n", username, hash), 0o644)
+	return username, password
+}
+
+func cleanupRegistryContainer(t *testing.T, container, label string) {
+	if t.Failed() {
+		saveArtifact(t, "registry-"+label+".log", containerLog(container))
+	}
+	// A hang cap, so a stuck Docker CLI cannot block the rest of teardown.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	// #nosec G204 G702 -- Removes the container this test started, by its generated name.
+	_ = exec.CommandContext(ctx, "docker", "rm", "-fv", container).Run()
+}
+
+func containerLog(container string) []byte {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	// #nosec G204 G702 -- Reads the log of a container this test started.
+	out, _ := exec.CommandContext(ctx, "docker", "logs", "--tail", "500", container).CombinedOutput()
+	return out
+}
+
+func loopbackTransport(address string, ca authority) *http.Transport {
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.cert)
-	// Requests name the registry as the guests do and dial the published port.
+	// Requests name the service as the guests do and dial the published port.
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	transport := &http.Transport{
+	return &http.Transport{
 		Proxy:           nil,
-		TLSClientConfig: &tls.Config{RootCAs: roots},
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return dialer.DialContext(ctx, network, address)
 		},
 	}
-	r := registry{address: address, port: port, transport: transport, username: username, password: password}
-	r.waitReady(t)
-	if requireAuth {
-		if status, err := r.ping(context.Background(), &http.Client{Transport: transport}, false); err != nil || status != http.StatusUnauthorized {
-			t.Fatalf("registry answered an anonymous read with %d (%v), want 401", status, err)
-		}
+}
+
+func (r registry) verifyAuthRequired(t *testing.T) {
+	t.Helper()
+	status, err := r.ping(context.Background(), &http.Client{Transport: r.transport}, false)
+	if err != nil || status != http.StatusUnauthorized {
+		t.Fatalf("registry answered an anonymous read with %d (%v), want 401", status, err)
 	}
-	return r
 }
 
 // waitReady polls /v2/ within one phase deadline and reports the last answer.
@@ -195,14 +225,13 @@ func (r registry) pushFixture(t *testing.T, binary, tag string) string {
 	return ref.Context().Digest(digest.String()).String()
 }
 
-// randomSecret is a fresh registry password for one run.
+// randomSecret returns a fresh secret for one run and registers it for the
+// evidence leak scan.
 func randomSecret(t *testing.T) string {
 	t.Helper()
-	b := make([]byte, 24)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(b)
+	secret := randomHex(t, 24)
+	recordSecret(t, []byte(secret))
+	return secret
 }
 
 func fixtureImage(binary string) (v1.Image, error) {
@@ -261,7 +290,7 @@ func buildFixture(t *testing.T, dir, version string) string {
 	t.Helper()
 	out := filepath.Join(dir, "fixture-"+version)
 	// #nosec G204 -- Builds the in-tree fixture with typed arguments.
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", fmt.Sprintf("-s -w -X main.version=%s", version), "-o", out, "./testdata/fixture")
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", fmt.Sprintf("-s -w -X main.version=%s", version), "-o", out, "./fixture")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build fixture: %v\n%s", err, output)

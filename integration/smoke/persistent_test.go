@@ -4,9 +4,12 @@ package smoke
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,11 +25,14 @@ import (
 )
 
 const (
-	backupName       = "smoke-backups.test"
-	backupBucket     = "smoke-backups"
-	persistentApp    = "persistent"
-	persistentDomain = "persistent.smoke.localhost"
-	persistentRoot   = "/srv/brine-data"
+	backupName            = "smoke-backups.test"
+	backupBucket          = "smoke-backups"
+	backupPrefix          = "brine"
+	persistentApp         = "persistent"
+	persistentDomain      = "persistent.smoke.localhost"
+	persistentRoot        = "/srv/brine-data"
+	persistentMarker      = "smoke-v1"
+	persistentNotesWrites = 3
 )
 
 type backupStore struct {
@@ -34,10 +40,42 @@ type backupStore struct {
 	accessKey string
 	secretKey string
 	bucket    string
+	store     *memoryS3
 }
 
 func (b backupStore) endpoint() string {
 	return "https://" + backupName + ":" + b.port
+}
+
+// backups lists the replicated objects under the destination's base prefix.
+func (b backupStore) backups() []string {
+	prefix := backupPrefix + "/"
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	keys := make([]string, 0, len(b.store.objects))
+	for key := range b.store.objects {
+		if strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// destroyBackups deletes every replicated object, as a lost bucket would.
+func (b backupStore) destroyBackups() int {
+	prefix := backupPrefix + "/"
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	removed := 0
+	for key := range b.store.objects {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		delete(b.store.objects, key)
+		removed++
+	}
+	return removed
 }
 
 type s3Object struct {
@@ -53,7 +91,8 @@ type memoryS3 struct {
 }
 
 // startBackupStore runs an in-process HTTPS S3-compatible object store on
-// loopback for persistent SQLite initialization and Litestream replication.
+// loopback for persistent SQLite initialization, Litestream replication and
+// restore verification.
 func startBackupStore(t *testing.T, ca authority) backupStore {
 	t.Helper()
 	leaf := ca.issue(t, backupName)
@@ -80,11 +119,14 @@ func startBackupStore(t *testing.T, ca authority) backupStore {
 	if err != nil {
 		t.Fatal(err)
 	}
+	accessKey := "smokeaccess" + randomSecret(t)[:12]
+	recordSecret(t, []byte(accessKey))
 	return backupStore{
 		port:      port,
-		accessKey: "smokeaccess" + randomSecret(t)[:12],
+		accessKey: accessKey,
 		secretKey: randomSecret(t),
 		bucket:    backupBucket,
+		store:     store,
 	}
 }
 
@@ -132,15 +174,36 @@ type listBucketEntry struct {
 	Size         int    `xml:"Size"`
 }
 
+func parseMaxKeys(raw string) int {
+	if raw == "" {
+		return 1000
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed < 0 {
+		return 1000
+	}
+	return parsed
+}
+
 func (s *memoryS3) handleList(w http.ResponseWriter, r *http.Request) {
 	prefix := r.URL.Query().Get("prefix")
-	maxKeys := 1000
-	if raw := r.URL.Query().Get("max-keys"); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
-			maxKeys = parsed
-		}
+	maxKeys := parseMaxKeys(r.URL.Query().Get("max-keys"))
+	entries := s.listEntries(prefix, maxKeys)
+	w.Header().Set("Content-Type", "application/xml")
+	result := listBucketResult{
+		Xmlns:    "http://s3.amazonaws.com/doc/2006-03-01/",
+		Name:     s.bucket,
+		Prefix:   prefix,
+		KeyCount: len(entries),
+		MaxKeys:  maxKeys,
+		Contents: entries,
 	}
+	_ = xml.NewEncoder(w).Encode(result)
+}
+
+func (s *memoryS3) listEntries(prefix string, maxKeys int) []listBucketEntry {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	keys := make([]string, 0, len(s.objects))
 	for k := range s.objects {
 		if strings.HasPrefix(k, prefix) {
@@ -161,17 +224,7 @@ func (s *memoryS3) handleList(w http.ResponseWriter, r *http.Request) {
 			Size:         len(obj.data),
 		})
 	}
-	s.mu.Unlock()
-	w.Header().Set("Content-Type", "application/xml")
-	result := listBucketResult{
-		Xmlns:    "http://s3.amazonaws.com/doc/2006-03-01/",
-		Name:     s.bucket,
-		Prefix:   prefix,
-		KeyCount: len(entries),
-		MaxKeys:  maxKeys,
-		Contents: entries,
-	}
-	_ = xml.NewEncoder(w).Encode(result)
+	return entries
 }
 
 func (s *memoryS3) handlePut(w http.ResponseWriter, r *http.Request, key string) {
@@ -231,9 +284,46 @@ func configurePersistentHost(t *testing.T, guest *vm, b backupStore) {
 	t.Helper()
 	guest.mustRoot(t, fmt.Sprintf("install -d -m 0700 -o brine -g brine %s", persistentRoot))
 	current := guest.mustRoot(t, "cat /etc/ssh/brine/operator-policy.toml")
+	kept, replacedRoot := replacePersistentRoot(current)
+	if !replacedRoot {
+		t.Fatalf("operator policy did not contain persistent_roots = []:\n%s", current)
+	}
+	// The guest clock may trail the runner's, so evidence is dated a minute back.
+	verifiedAt := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	updated := strings.Join(kept, "\n") + fmt.Sprintf(`
+[data_initialization]
+max_backup_age_seconds = 300
+max_restore_test_age_seconds = 300
+recovery_window_seconds = 86400
+
+[[backup_destinations]]
+reference = "primary"
+endpoint = %q
+region = "auto"
+bucket = %q
+base_prefix = %q
+path_style = true
+credential_ref = "primary"
+
+[[backup_retention]]
+destination = "primary"
+endpoint = %q
+bucket = %q
+base_prefix = %q
+verification_id = "11111111111111111111111111111111"
+verified_at = %q
+freshness_seconds = 86400
+no_object_expiration = true
+`, b.endpoint(), b.bucket, backupPrefix, b.endpoint(), b.bucket, backupPrefix, verifiedAt)
+	guest.mustRootSecret(t, "update operator policy for persistent app",
+		"umask 022 && cat > /etc/ssh/brine/operator-policy.toml.next && chown root:root /etc/ssh/brine/operator-policy.toml.next && chmod 0644 /etc/ssh/brine/operator-policy.toml.next && mv /etc/ssh/brine/operator-policy.toml.next /etc/ssh/brine/operator-policy.toml",
+		[]byte(updated))
+}
+
+func replacePersistentRoot(policy string) ([]string, bool) {
 	var kept []string
 	replacedRoot := false
-	for _, line := range strings.Split(current, "\n") {
+	for _, line := range strings.Split(policy, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "backup_destinations = []" || trimmed == "backup_retention = []" {
 			continue
@@ -245,41 +335,12 @@ func configurePersistentHost(t *testing.T, guest *vm, b backupStore) {
 		}
 		kept = append(kept, line)
 	}
-	if !replacedRoot {
-		t.Fatalf("operator policy did not contain persistent_roots = []:\n%s", current)
-	}
-	updated := strings.Join(kept, "\n") + fmt.Sprintf(`
-[data_initialization]
-max_backup_age_seconds = 300
-max_restore_test_age_seconds = 300
-recovery_window_seconds = 3600
-
-[[backup_destinations]]
-reference = "primary"
-endpoint = %q
-region = "auto"
-bucket = %q
-base_prefix = "brine"
-path_style = true
-credential_ref = "primary"
-
-[[backup_retention]]
-destination = "primary"
-endpoint = %q
-bucket = %q
-base_prefix = "brine"
-verification_id = "11111111111111111111111111111111"
-verified_at = %q
-freshness_seconds = 3600
-no_object_expiration = true
-`, b.endpoint(), b.bucket, b.endpoint(), b.bucket, time.Now().UTC().Format(time.RFC3339))
-	guest.mustRootSecret(t, "update operator policy for persistent app",
-		"umask 022 && cat > /etc/ssh/brine/operator-policy.toml.next && chown root:root /etc/ssh/brine/operator-policy.toml.next && chmod 0644 /etc/ssh/brine/operator-policy.toml.next && mv /etc/ssh/brine/operator-policy.toml.next /etc/ssh/brine/operator-policy.toml",
-		[]byte(updated))
+	return kept, replacedRoot
 }
 
 // deployPersistent deploys a real SQLite-backed app whose Quadlet unit carries
-// ExecStartPre writer-permit and writer-attempt gates.
+// ExecStartPre writer-permit and writer-attempt gates and replicates through
+// Litestream to the in-process S3 backup store.
 func deployPersistent(t *testing.T, c client, specs, image string, b backupStore, want fixtureReply) {
 	t.Helper()
 	appDir := filepath.Join(specs, persistentApp)
@@ -293,7 +354,7 @@ func deployPersistent(t *testing.T, c client, specs, image string, b backupStore
 	creds := fmt.Sprintf(`{"access_key_id":%q,"secret_access_key":%q}`, b.accessKey, b.secretKey)
 	writeFile(t, credsPath, []byte(creds), 0o600)
 	c.json(t, 10*time.Minute, "deploy", specPath, "--backup-credentials", credsPath, "--yes")
-	probeDomain(t, c.guest, persistentDomain, want)
+	probePersistent(t, c.guest, want, 0)
 }
 
 func persistentFixtureSpec(image, message string) []byte {
@@ -326,9 +387,178 @@ persistent_root = %q
 mount_path = "/data"
 filename = "app.db"
 backup_destination = "primary"
+sync_interval = "10s"
 schema = "db/main.sql"
-marker = "smoke-v1"
-`, persistentApp, image, persistentDomain, message, persistentRoot)
+marker = %q
+
+[[restore_invariants]]
+kind = "row_count"
+database = "main"
+table = "notes"
+count = %d
+`, persistentApp, image, persistentDomain, message, persistentRoot, persistentMarker, persistentNotesWrites)
+}
+
+type persistentReply struct {
+	Version string `json:"version"`
+	Message string `json:"message"`
+	Notes   *int64 `json:"notes"`
+}
+
+func probePersistent(t *testing.T, guest *vm, want fixtureReply, wantNotes int64) {
+	t.Helper()
+	out := guest.mustRoot(t, "curl -fsS --max-time 10 --resolve "+persistentDomain+":443:127.0.0.1 https://"+persistentDomain+"/")
+	var got persistentReply
+	if err := json.Unmarshal([]byte(out), &got); err != nil || got.Version != want.Version || got.Message != want.Message || got.Notes == nil || *got.Notes != wantNotes {
+		t.Fatalf("persistent app at %s answered %q, want %+v with %d notes", persistentDomain, out, want, wantNotes)
+	}
+}
+
+// writePersistentNotes writes rows to the persistent SQLite app over HTTPS so
+// Litestream replicates real data to the backup store.
+func writePersistentNotes(t *testing.T, guest *vm, want fixtureReply) {
+	t.Helper()
+	for range persistentNotesWrites {
+		guest.mustRoot(t, "curl -fsS --max-time 10 -X POST --resolve "+persistentDomain+":443:127.0.0.1 https://"+persistentDomain+"/")
+	}
+	probePersistent(t, guest, want, persistentNotesWrites)
+}
+
+// verifyPersistentSurvived checks that the persistent app, its SQLite rows and
+// its Litestream replica survived the upgrade fence and restart.
+func verifyPersistentSurvived(t *testing.T, guest *vm, want fixtureReply) {
+	t.Helper()
+	probePersistent(t, guest, want, persistentNotesWrites)
+	units := activeReplicas(t, guest)
+	if len(units) != 1 || !strings.HasPrefix(units[0], "brine-litestream-") {
+		t.Fatalf("want one active replica unit, got %q", units)
+	}
+}
+
+// restoreTestPersistent runs Brine's isolated restore test until Litestream
+// has uploaded every written row. The declared row_count invariant fails until
+// then. Every attempt shares the phase's budget.
+func restoreTestPersistent(t *testing.T, c client) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	var receipt map[string]any
+	attempts := 0
+	err := within(ctx, 10*time.Second, func(ctx context.Context) error {
+		attempts++
+		data, failure := c.try(ctx, "restore", "test", persistentApp, "--database", "main")
+		if failure != nil {
+			return errors.New(failure.report)
+		}
+		receipt = data
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("restore test never passed:\n%v\n%s", err, c.diagnose(t, err.Error()))
+	}
+	t.Logf("restore test passed on attempt %d: %v", attempts, receipt)
+	checkRestoreReceipt(t, receipt)
+}
+
+func checkRestoreReceipt(t *testing.T, receipt map[string]any) {
+	t.Helper()
+	expected := map[string]string{
+		"integrity_check": "passed",
+		"invariant_check": "passed",
+		"schema.marker":   persistentMarker,
+	}
+	for path, want := range expected {
+		if got := field(t, receipt, strings.Split(path, ".")...); got != want {
+			t.Errorf("restore receipt %s = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// quiescePersistent stops the running persistent Podman app and its Litestream
+// replica through `brine restore prepare`, returning the prepared restore point
+// so no replica upload or app write can race the lost-backup check that follows.
+func quiescePersistent(t *testing.T, c client) string {
+	t.Helper()
+	receipt := c.json(t, 10*time.Minute, "restore", "prepare", persistentApp, "--database", "main")
+	if units := activeReplicas(t, c.guest); len(units) != 0 {
+		t.Fatalf("replica units still active after preparation: %q", units)
+	}
+	assertPersistentWriterStopped(t, c.guest)
+	return field(t, receipt, "preparation_id")
+}
+
+func assertPersistentWriterStopped(t *testing.T, g *vm) {
+	t.Helper()
+	out, err := runnerSystemctl(t, g, "show", "-p", "ActiveState,SubState,MainPID", persistentApp+".service")
+	if err != nil {
+		t.Fatalf("inspect %s.service after restore prepare: %v\n%s", persistentApp, err, out)
+	}
+	props := parseSystemdKeyValues(string(out))
+	if props["ActiveState"] == "active" || props["ActiveState"] == "activating" || props["MainPID"] != "0" {
+		t.Fatalf("persistent writer unit still running after restore prepare: %v\n%s", props, out)
+	}
+	cmd := fmt.Sprintf(`cd /home/brine && uid=$(id -u brine) && runuser -u brine -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" podman ps --filter name=systemd-%s --format '{{.ID}}'`, persistentApp)
+	running := strings.TrimSpace(g.mustRoot(t, cmd))
+	if running != "" {
+		t.Fatalf("persistent writer container still running after restore prepare: %q", running)
+	}
+}
+
+func parseSystemdKeyValues(raw string) map[string]string {
+	props := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if ok {
+			props[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		}
+	}
+	return props
+}
+
+// restoreDetectsLostBackup is the restore test's positive control. The restore
+// test of the prepared point passes, then every backup object is deleted from
+// the in-process S3 store, and the same test must fail closed with
+// restore_test_failed and a structured restore_point diagnostic cause.
+func restoreDetectsLostBackup(t *testing.T, c client, b backupStore, point string) {
+	t.Helper()
+	cmd := []string{"restore", "test", persistentApp, "--database", "main", "--point", point}
+	checkRestoreReceipt(t, c.json(t, 3*time.Minute, cmd...))
+	removed := b.destroyBackups()
+	if removed == 0 {
+		t.Fatal("the backup store held no backup objects to remove")
+	}
+	if left := b.backups(); len(left) != 0 {
+		t.Fatalf("%d backup objects remain after deletion: %q", len(left), left)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	_, failure := c.try(ctx, cmd...)
+	if failure == nil {
+		t.Fatal("restore test passed with every backup object deleted")
+	}
+	reason, _ := failure.details["reason"].(string)
+	if failure.code != "restore_test_failed" || failure.details["check"] != "restore_point" || reason == "" {
+		t.Fatalf("want restore_test_failed with check=restore_point and non-empty reason, got %q %v:\n%s\n%s",
+			failure.code, failure.details, failure.report, c.operationReport(failure.report))
+	}
+	t.Logf("with %d backup objects deleted, the restore test reported %v", removed, failure.details)
+}
+
+func activeReplicas(t *testing.T, g *vm) []string {
+	t.Helper()
+	out, err := runnerSystemctl(t, g, "list-units", "--state=active", "--no-legend", "--plain", "'brine-litestream-*'")
+	if err != nil {
+		t.Fatalf("list active replica units: %v\n%s", err, out)
+	}
+	var units []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		units = append(units, fields[0])
+	}
+	return units
 }
 
 // runnerSystemctl runs systemctl --user for the enrolled brine runner on guest.
