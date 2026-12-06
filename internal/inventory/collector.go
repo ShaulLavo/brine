@@ -60,7 +60,9 @@ type Collector struct {
 	// OperationState reads StateInventory as one accepted operation and plan see it.
 	OperationState func(context.Context, string, string) (target.ControlInventory, error)
 	// ProbeTimeout bounds each probe command. Zero keeps defaultProbeTimeout,
-	// which fits collections answering a bounded SSH request.
+	// which fits collections answering a bounded SSH request. Runtime version
+	// probes may extend up to versionProbeTimeout when the caller's deadline
+	// leaves headroom for a passt fallback and cleanup.
 	ProbeTimeout time.Duration
 }
 
@@ -82,21 +84,24 @@ func (c Collector) probeTimeout() time.Duration {
 	return defaultProbeTimeout
 }
 
-// probesAfterVersionJoin counts the probes that run after the version probes
-// join: the passt package fallback, which needs passt's probed version.
-const probesAfterVersionJoin = 1
+// versionProbeHeadroom reserves time for subprocess cancellation/reap,
+// snapshot encoding and the response before granting version probes more
+// than the collector's normal per-probe timeout.
+const versionProbeHeadroom = 2 * time.Second
 
-// versionProbeBudget bounds the version probes, which run alongside the serial
-// probes. They may use only time that the probes after their join cannot need
-// at their own caps, so they never end a collection that would otherwise fit
-// its deadline. The budget never drops below the collector's per-probe
-// timeout, and the caller's deadline still bounds every probe.
+// versionProbeBudget bounds each runtime version probe, which runs alongside
+// the serial probes. It grants up to versionProbeTimeout only when the
+// caller's deadline leaves enough room for a passt package fallback plus
+// cleanup and response headroom; otherwise it keeps the normal per-probe
+// timeout. The caller's deadline still bounds every probe.
 func (c Collector) versionProbeBudget(ctx context.Context) time.Duration {
+	base := c.probeTimeout()
 	budget := versionProbeTimeout
 	if deadline, ok := ctx.Deadline(); ok {
-		budget = min(budget, time.Until(deadline)-probesAfterVersionJoin*c.probeTimeout())
+		reserve := base + versionProbeHeadroom
+		budget = min(budget, time.Until(deadline)-reserve)
 	}
-	return max(budget, c.probeTimeout())
+	return max(budget, base)
 }
 
 func (c Collector) probe(ctx context.Context, limit int, p string, args ...string) (string, error) {
@@ -271,9 +276,6 @@ func (c Collector) collect(ctx context.Context, req collectionRequest) (target.S
 	}
 	s.Versions = versions.wait()
 	s.Versions.Litestream = litestream
-	if s.Versions.Passt.Status == target.Unknown {
-		s.Versions.Passt = c.passtPackageVersion(ctx)
-	}
 	if err := ctx.Err(); err != nil {
 		return s, err
 	}
@@ -312,7 +314,8 @@ var versionToken = regexp.MustCompile(`^[!-~]{1,128}$`)
 
 // startRuntimeVersions starts the systemd, podman, caddy and passt version
 // probes alongside the rest of collection, so a slow or hung one costs only
-// the time by which it outlasts the serial probes.
+// the time by which it outlasts the serial probes. passt's package fallback
+// runs inside the passt worker so unrelated slow probes cannot defer it.
 func (c Collector) startRuntimeVersions(ctx context.Context) *pendingVersions {
 	budget := c.versionProbeBudget(ctx)
 	ctx, cancel := context.WithCancel(ctx)
@@ -324,11 +327,17 @@ func (c Collector) startRuntimeVersions(ctx context.Context) *pendingVersions {
 	}{
 		{&p.versions.Systemd, "systemctl", []string{"--version"}},
 		{&p.versions.Podman, "podman", []string{"version", "--format", "json"}},
-		{&p.versions.Passt, "passt", []string{"--version"}},
 		{&p.versions.Caddy, "caddy", []string{"version"}},
 	} {
 		p.probes.Go(func() { *probe.observation = c.version(ctx, budget, probe.path, probe.args) })
 	}
+	p.probes.Go(func() {
+		v := c.version(ctx, budget, "passt", []string{"--version"})
+		if v.Status == target.Unknown && ctx.Err() == nil {
+			v = c.passtPackageVersion(ctx)
+		}
+		p.versions.Passt = v
+	})
 	return p
 }
 

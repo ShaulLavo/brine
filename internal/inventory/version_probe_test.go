@@ -24,9 +24,12 @@ const (
 
 // delayedRunner answers each command after its delay, as a cold or loaded host
 // does when large binaries start. A command without a delay answers at once.
+// When reap is non-zero, a cancelled command waits reap before returning to
+// model bounded subprocess teardown.
 type delayedRunner struct {
 	fakeRunner
 	delays map[string]time.Duration
+	reap   time.Duration
 }
 
 func (r delayedRunner) CaptureStdout(ctx context.Context, limit int, p string, args ...string) (localexec.Capture, error) {
@@ -34,6 +37,9 @@ func (r delayedRunner) CaptureStdout(ctx context.Context, limit int, p string, a
 	case <-time.After(r.delays[strings.Join(append([]string{p}, args...), " ")]):
 		return r.fakeRunner.CaptureStdout(ctx, limit, p, args...)
 	case <-ctx.Done():
+		if r.reap > 0 {
+			time.Sleep(r.reap)
+		}
 		return localexec.Capture{}, ctx.Err()
 	}
 }
@@ -126,51 +132,146 @@ func hungPodmanStatus(delay time.Duration) func(*testing.T) {
 	}
 }
 
-// For any probe delays under the per-probe timeout, a hung podman and any
-// request deadline, status keeps its snapshot whenever probing one after
-// another, each capped at the per-probe timeout, would have fit the deadline.
+// For any probe delays under the per-probe timeout (including prefix probes,
+// subprocess teardown, and a passt package fallback hitting its cap), a hung
+// podman and any request deadline, status keeps its snapshot whenever probing
+// one after another, each capped at the per-probe timeout, would have fit the
+// deadline.
 func TestStatusKeepsItsSnapshotWheneverSerialProbingFits(t *testing.T) {
 	rng := rand.New(rand.NewPCG(283, 15)) //nolint:gosec // A fixed seed keeps the generated hosts reproducible.
 	fitting := 0
 	for i := range 1000 {
 		deadline := time.Duration(5+rng.IntN(16)) * time.Second
-		delays, serial := randomStatusDelays(rng)
+		delays, reap, serial := randomStatusDelays(rng)
 		if serial >= deadline {
 			continue
 		}
 		fitting++
-		t.Run(fmt.Sprint(i), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				if _, elapsed, err := collectHungStatus(t, deadline, delays); err != nil {
-					t.Fatalf("delays %v fit a %v deadline in %v one after another, but status failed after %v: %v", delays, deadline, serial, elapsed, err)
-				}
-			})
-		})
+		t.Run(fmt.Sprint(i), runFittingStatus(deadline, serial, delays, reap))
 	}
 	if fitting < 100 {
 		t.Fatalf("only %d of 1000 generated hosts fit their deadline", fitting)
 	}
 }
 
-// randomStatusDelays draws a delay under the per-probe timeout for every probe
-// but podman's version, which hangs, and sometimes passt's, which then takes
-// the package fallback. It returns the delays and how long probing them one
-// after another, each capped at the per-probe timeout, takes.
-func randomStatusDelays(rng *rand.Rand) (map[string]time.Duration, time.Duration) {
+func runFittingStatus(deadline, serial time.Duration, delays map[string]time.Duration, reap time.Duration) func(*testing.T) {
+	return func(t *testing.T) { synctest.Test(t, checkFittingStatus(deadline, serial, delays, reap)) }
+}
+
+func checkFittingStatus(deadline, serial time.Duration, delays map[string]time.Duration, reap time.Duration) func(*testing.T) {
+	return func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), deadline)
+		defer cancel()
+		runner := versionHost(delays)
+		runner.reap = reap
+		runner.fakeRunner[dpkgQuery] = "0.0~git20250503.587980c-2\n"
+		start := time.Now()
+		if _, err := (Collector{FS: baseFixture(), Runner: runner, IdentityKey: []byte("fixture-only-key")}).CollectStatus(ctx, "app-01"); err != nil {
+			t.Fatalf("delays %v (reap %v) fit a %v deadline in %v one after another, but status failed after %v: %v", delays, reap, deadline, serial, time.Since(start), err)
+		}
+	}
+}
+
+// randomStatusDelays draws delays under the per-probe timeout for every probe
+// (including the uname prefix), a bounded subprocess teardown delay, a hung
+// podman version, and sometimes a passt fallback that answers slowly or hits
+// its cap. It returns the delays, teardown delay, and serial runtime.
+func randomStatusDelays(rng *rand.Rand) (map[string]time.Duration, time.Duration, time.Duration) {
 	// Half the probes answer at once, so short deadlines also see fitting hosts.
 	under := func() time.Duration { return time.Duration(rng.IntN(2)*rng.IntN(30)) * 100 * time.Millisecond }
-	delays := map[string]time.Duration{podmanVersion: hung, systemctlVersion: under(), caddyVersion: under(), passtVersion: under()}
-	serial := defaultProbeTimeout + delays[systemctlVersion] + delays[caddyVersion] + delays[passtVersion]
+	reap := time.Duration(rng.IntN(4)) * 25 * time.Millisecond
+	delays := map[string]time.Duration{
+		"uname -m":       under(),
+		podmanVersion:    hung,
+		systemctlVersion: under(),
+		caddyVersion:     under(),
+		passtVersion:     under(),
+	}
+	serial := delays["uname -m"] + defaultProbeTimeout + reap + delays[systemctlVersion] + delays[caddyVersion] + delays[passtVersion]
 	if rng.IntN(2) == 0 {
-		serial += defaultProbeTimeout - delays[passtVersion]
-		delays[passtVersion], delays[dpkgQuery] = hung, under()
-		serial += delays[dpkgQuery]
+		serial += defaultProbeTimeout + reap - delays[passtVersion]
+		delays[passtVersion] = hung
+		if rng.IntN(2) == 0 {
+			delays[dpkgQuery] = hung
+			serial += defaultProbeTimeout + reap
+		} else {
+			delays[dpkgQuery] = under()
+			serial += delays[dpkgQuery]
+		}
 	}
 	for _, probe := range serialProbes {
 		delays[probe] = under()
 		serial += delays[probe]
 	}
-	return delays, serial
+	return delays, reap, serial
+}
+
+// A prefix cost, hung podman with subprocess teardown, and an immediate or
+// hung passt fallback must not lose a status snapshot at the 15 s boundary.
+func TestStatusDeadlineBoundariesWithPasstFallback(t *testing.T) {
+	for _, tc := range []passtFallbackBoundaryCase{
+		{
+			name:          "unparseable passt with near-cap fallback",
+			versionStdout: "unparseable\n",
+			passtDelay:    0,
+			dpkgDelay:     2990 * time.Millisecond,
+			wantPasst:     target.KnownStatus,
+		},
+		{
+			name:          "unparseable passt with hung fallback",
+			versionStdout: "unparseable\n",
+			passtDelay:    0,
+			dpkgDelay:     hung,
+			wantPasst:     target.Unknown,
+		},
+		{
+			name:          "hung passt with hung fallback",
+			versionStdout: "passt 0.0~git20250503.587980c-2\n",
+			passtDelay:    hung,
+			dpkgDelay:     hung,
+			wantPasst:     target.Unknown,
+		},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+type passtFallbackBoundaryCase struct {
+	name          string
+	versionStdout string
+	passtDelay    time.Duration
+	dpkgDelay     time.Duration
+	wantPasst     target.Status
+}
+
+func (tc passtFallbackBoundaryCase) run(t *testing.T) {
+	synctest.Test(t, tc.verify)
+}
+
+func (tc passtFallbackBoundaryCase) verify(t *testing.T) {
+	delays := map[string]time.Duration{
+		"uname -m":    2600 * time.Millisecond,
+		podmanVersion: hung,
+		passtVersion:  tc.passtDelay,
+		dpkgQuery:     tc.dpkgDelay,
+	}
+	for _, probe := range serialProbes[:4] {
+		delays[probe] = time.Second
+	}
+	runner := versionHost(delays)
+	runner.reap = 25 * time.Millisecond
+	runner.fakeRunner[passtVersion] = tc.versionStdout
+	runner.fakeRunner[dpkgQuery] = "0.0~git20250503.587980c-2\n"
+	ctx, cancel := context.WithTimeout(t.Context(), statusRequestTimeout)
+	defer cancel()
+	start := time.Now()
+	s, err := (Collector{FS: baseFixture(), Runner: runner, IdentityKey: []byte("fixture-only-key")}).CollectStatus(ctx, "app-01")
+	if err != nil {
+		t.Fatalf("status collection failed after %v: %v", time.Since(start), err)
+	}
+	if s.Versions.Podman.Status != target.Unknown || s.Versions.Passt.Status != tc.wantPasst {
+		t.Fatalf("podman=%s passt=%s, want unknown and %s", s.Versions.Podman.Status, s.Versions.Passt.Status, tc.wantPasst)
+	}
 }
 
 // A collector with a raised per-probe timeout, such as enrollment's, keeps it
