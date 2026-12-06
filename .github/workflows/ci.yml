@@ -221,69 +221,18 @@ jobs:
         if: needs.changes.outputs.scope == 'docs'
         run: echo 'Normal Go tests, vet, format and documentation contracts still run in full.'
 
-  lint:
+  standards:
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    name: New-code static checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/go-ci
-        with:
-          role: lint
-      - name: Select the checked-out lint base
-        id: lint-base
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PUSH_BASE: ${{ github.event.before }}
-        run: |
-          sha=$(./scripts/lint-base.sh "$EVENT_NAME" "$PUSH_BASE")
-          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.14.0
-          skip-cache: true
-          # PR checkout is a synthetic merge; its first parent is the actual main baseline.
-          args: --new-from-merge-base= --new-from-rev=${{ steps.lint-base.outputs.sha }}
-      - name: Lint isolated protocol experiment
-        working-directory: tools/webtransport-experiment
-        run: golangci-lint run --config ../../.golangci.yml --new-from-merge-base= --new-from-rev= ./...
-      - name: Vet and lint the smoke harness module
-        working-directory: integration/smoke
-        run: |
-          go vet -tags smoke ./...
-          golangci-lint run --config ../../.golangci.yml --build-tags smoke --new-from-merge-base= --new-from-rev= ./...
-
-  structure:
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    name: Authority, dead code and clones
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/go-ci
-        with:
-          role: structure
-      - run: ./scripts/check.sh structure
-
-  vulnerability:
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    name: Vulnerability scan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/go-ci
-        with:
-          role: vulnerability
-      - run: ./scripts/check.sh vulnerability
+    name: Static checks, baselines and vulnerabilities
+    uses: ShaulLavo/standards/.github/workflows/check.yml@12a6ababd887088f7fb1a623ab0124f24f0e050f # v0.2.0
+    with:
+      toolchains: go
+      command: ./scripts/check.sh ci-static
 
   gate:
     name: Complete CI gate
     if: always()
-    needs: [changes, test, race, race-host-build, race-host, lint, structure, vulnerability, cli-pair, helpers, smoke]
+    needs: [changes, test, race, race-host-build, race-host, standards, cli-pair, helpers, smoke]
     runs-on: ubuntu-24.04
     steps:
       - name: Require a ready PR
@@ -300,9 +249,7 @@ jobs:
           RACE: ${{ needs.race.result }}
           RACE_HOST_BUILD: ${{ needs.race-host-build.result }}
           RACE_HOST: ${{ needs.race-host.result }}
-          LINT: ${{ needs.lint.result }}
-          STRUCTURE: ${{ needs.structure.result }}
-          VULNERABILITY: ${{ needs.vulnerability.result }}
+          STANDARDS: ${{ needs.standards.result }}
           CLI_PAIR: ${{ needs.cli-pair.result }}
           SMOKE_SCOPE: ${{ needs.changes.outputs.smoke }}
           SMOKE: ${{ needs.smoke.result }}
@@ -314,7 +261,7 @@ jobs:
           smoke_expected=success
           if [[ $SMOKE_SCOPE == skip ]]; then smoke_expected=skipped; fi
           [[ $SMOKE == "$smoke_expected" ]]
-          [[ $HELPERS == success && $TEST == success && $LINT == success && $STRUCTURE == success && $VULNERABILITY == success && $CLI_PAIR == success ]]
+          [[ $HELPERS == success && $TEST == success && $STANDARDS == success && $CLI_PAIR == success ]]
 
   # Publishes cli.Version as a release when this green main push bumps it and it has no release yet.
   # The switch is publishReleases in scripts/release.ts.

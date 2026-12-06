@@ -74,6 +74,8 @@ type job struct {
 	Permissions     map[string]string
 	Name            string
 	If              string
+	Uses            string
+	With            map[string]string
 	Needs           yaml.Node
 	Steps           []step
 	Timeout         int `yaml:"timeout-minutes"`
@@ -92,7 +94,7 @@ func TestCIWorkflow(t *testing.T) {
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"changes", "cli-pair", "helpers", "test", "race", "race-host-build", "race-host", "lint", "structure", "vulnerability", "smoke", "gate"} {
+	for _, id := range []string{"changes", "cli-pair", "helpers", "test", "race", "race-host-build", "race-host", "standards", "smoke", "gate"} {
 		if _, ok := workflow.Jobs[id]; !ok {
 			t.Errorf("required job %s is missing", id)
 		}
@@ -105,12 +107,13 @@ func TestCIWorkflow(t *testing.T) {
 		"test":            {"Tests, types and Mac client", "./scripts/check.sh test-normal", "test"},
 		"race":            {"Race tests (${{ matrix.shard }})", "./scripts/check.sh test-race-${{ matrix.shard }}", "race-${{ matrix.shard }}"},
 		"race-host-build": {"Race tests (host build)", `./scripts/check.sh test-race-host-build "$RUNNER_TEMP/host-race"`, "race-host"},
-		"lint":            {"New-code static checks", "golangci-lint run --config ../../.golangci.yml --new-from-merge-base= --new-from-rev= ./...", "lint"},
-		"structure":       {"Authority, dead code and clones", "./scripts/check.sh structure", "structure"},
-		"vulnerability":   {"Vulnerability scan", "./scripts/check.sh vulnerability", "vulnerability"},
 	}
 	for id, want := range expected {
 		checkJob(t, id, workflow.Jobs[id], want.name, want.run, want.role)
+	}
+	standardsJob := workflow.Jobs["standards"]
+	if standardsJob.Name != "Static checks, baselines and vulnerabilities" || standardsJob.If != readyPR || !strings.HasPrefix(standardsJob.Uses, "ShaulLavo/standards/.github/workflows/check.yml@") || standardsJob.With["toolchains"] != "go" || standardsJob.With["command"] != "./scripts/check.sh ci-static" {
+		t.Fatalf("standards reusable job changed: %+v", standardsJob)
 	}
 	testSteps := workflow.Jobs["test"].Steps
 	harness := workflowStepIndex(t, testSteps, step{Run: "bash scripts/test-ci.sh"})
@@ -138,16 +141,12 @@ func TestCIWorkflow(t *testing.T) {
 	if pair[0].With["ref"] != "${{ github.event.pull_request.head.sha || github.sha }}" || pair[3].With["name"] != "brine-cli-${{ github.event.pull_request.head.sha || github.sha }}" || pair[3].With["path"] != "${{ runner.temp }}/brine-cli-pair/" || pair[3].With["if-no-files-found"] != "error" {
 		t.Fatal("CLI artifact provenance interface changed")
 	}
-	lint := workflow.Jobs["lint"].Steps[3]
-	if lint.With["skip-cache"] != "true" || lint.With["version"] != "v2.14.0" || lint.With["args"] != "--new-from-merge-base= --new-from-rev=${{ steps.lint-base.outputs.sha }}" {
-		t.Fatal("lint command or analyzer cache ownership changed")
-	}
 	gate := workflow.Jobs["gate"]
 	var needs []string
 	if err := gate.Needs.Decode(&needs); err != nil {
 		t.Fatal(err)
 	}
-	if gate.Name != "Complete CI gate" || gate.If != "always()" || !reflect.DeepEqual(needs, []string{"changes", "test", "race", "race-host-build", "race-host", "lint", "structure", "vulnerability", "cli-pair", "helpers", "smoke"}) {
+	if gate.Name != "Complete CI gate" || gate.If != "always()" || !reflect.DeepEqual(needs, []string{"changes", "test", "race", "race-host-build", "race-host", "standards", "cli-pair", "helpers", "smoke"}) {
 		t.Fatal("complete blocking gate changed")
 	}
 	checkGateSteps(t, gate.Steps)
@@ -195,7 +194,7 @@ func checkGateSteps(t *testing.T, steps []step) {
 		t.Fatal("drafts must fail the required check before the complete result gate")
 	}
 	gate := steps[1]
-	for key, id := range map[string]string{"CHANGES": "changes", "TEST": "test", "RACE": "race", "RACE_HOST_BUILD": "race-host-build", "RACE_HOST": "race-host", "LINT": "lint", "STRUCTURE": "structure", "VULNERABILITY": "vulnerability", "CLI_PAIR": "cli-pair", "HELPERS": "helpers", "SMOKE": "smoke"} {
+	for key, id := range map[string]string{"CHANGES": "changes", "TEST": "test", "RACE": "race", "RACE_HOST_BUILD": "race-host-build", "RACE_HOST": "race-host", "STANDARDS": "standards", "CLI_PAIR": "cli-pair", "HELPERS": "helpers", "SMOKE": "smoke"} {
 		expected := "success"
 		if strings.HasPrefix(key, "RACE") {
 			expected = `"$expected"`

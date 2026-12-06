@@ -16,8 +16,12 @@ func TestCIRequiresEveryJobAndPinnedActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	workflow := string(data)
-	comparison := "--new-from-merge-base= --new-from-rev=${{ steps.lint-base.outputs.sha }}"
-	if !strings.Contains(workflow, comparison) || !strings.Contains(workflow, `sha=$(./scripts/lint-base.sh "$EVENT_NAME" "$PUSH_BASE")`) {
+	scriptData, err := os.ReadFile("../../scripts/check.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(scriptData)
+	if !strings.Contains(script, `--new-from-merge-base= --new-from-rev="$base"`) || !strings.Contains(script, `./scripts/lint-base.sh "$GITHUB_EVENT_NAME"`) {
 		t.Fatal("lint must select a base consistent with the checked-out synthetic merge")
 	}
 	parts := strings.SplitN(workflow, "\njobs:\n", 2)
@@ -59,10 +63,16 @@ func TestCIRequiresEveryJobAndPinnedActions(t *testing.T) {
 	pin := regexp.MustCompile(`^[^@ ]+@[0-9a-f]{40}$`)
 	for _, line := range strings.Split(workflow, "\n") {
 		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "- uses: ") {
+		var rest string
+		switch {
+		case strings.HasPrefix(line, "- uses: "):
+			rest = strings.TrimPrefix(line, "- uses: ")
+		case strings.HasPrefix(line, "uses: "):
+			rest = strings.TrimPrefix(line, "uses: ")
+		default:
 			continue
 		}
-		reference := strings.Fields(strings.TrimPrefix(line, "- uses: "))[0]
+		reference := strings.Fields(rest)[0]
 		if !strings.HasPrefix(reference, "./") && !pin.MatchString(reference) {
 			t.Errorf("action must use a full commit SHA: %s", reference)
 		}

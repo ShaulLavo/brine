@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+BRINE_ROOT=$PWD
 
 # Versioned cache paths cannot silently reuse an older installed analyzer.
 export BRINE_TOOLS="${BRINE_TOOLS:-${XDG_CACHE_HOME:-$HOME/.cache}/brine-tools}"
@@ -18,19 +19,7 @@ pinned_tool() {
 }
 
 golangci_bin() {
-  local bin="${GOLANGCI_LINT_BIN:-}" version
-  if [[ -z $bin ]]; then
-    if command -v golangci-lint > /dev/null && version=$(golangci-lint version 2>/dev/null) && [[ $version == *'version 2.14.0 '* ]]; then
-      bin=golangci-lint
-    else
-      bin=$(pinned_tool golangci-lint v2.14.0 github.com/golangci/golangci-lint/v2/cmd/golangci-lint)
-    fi
-  fi
-  if [[ $("$bin" version) != *'version 2.14.0 '* ]]; then
-    echo 'golangci-lint v2.14.0 is required. Run mise install.' >&2
-    return 1
-  fi
-  printf '%s\n' "$bin"
+  (cd "$BRINE_ROOT" && go run ./tools/checkgate golangci-bin)
 }
 
 golangci() {
@@ -53,7 +42,7 @@ golangci() {
 
 rules() {
   ./scripts/check-openers.sh
-  go run ./tools/checkgate rules --baseline tools/baselines/rules.json
+  go run ./tools/checkgate rules --baseline .baselines/rules.json
 }
 
 duplicates() {
@@ -62,7 +51,7 @@ duplicates() {
     --output.json.path="$BRINE_CHECK_OUTPUT/duplicates.json" \
     --output.text.path="$BRINE_CHECK_OUTPUT/duplicates.txt" ./...
   go run ./tools/checkgate duplicates --input "$BRINE_CHECK_OUTPUT/duplicates.json" \
-    --baseline tools/baselines/duplicates.json
+    --baseline .baselines/duplicates.json
 }
 
 deadcode() {
@@ -72,7 +61,7 @@ deadcode() {
   # supply reachability roots; tests never make unused production code appear live.
   GOOS=linux GOARCH=amd64 "$bin" -json ./... > "$BRINE_CHECK_OUTPUT/deadcode.json"
   go run ./tools/checkgate deadcode --input "$BRINE_CHECK_OUTPUT/deadcode.json" \
-    --allow tools/baselines/deadcode-allowlist.json --baseline tools/baselines/deadcode-linux.json
+    --allow tools/baselines/deadcode-allowlist.json --baseline .baselines/deadcode-linux.json
 }
 
 unused() {
@@ -86,7 +75,11 @@ unused() {
 lint() {
   local base="${BRINE_BASE:-}"
   if [[ -z $base ]]; then
-    base=$(git merge-base HEAD origin/main) || return
+    if [[ -n ${GITHUB_EVENT_NAME:-} ]]; then
+      base=$(./scripts/lint-base.sh "$GITHUB_EVENT_NAME" "${GITHUB_EVENT_BEFORE:-}") || return
+    else
+      base=$(git merge-base HEAD origin/main) || return
+    fi
   fi
   golangci run --new-from-merge-base= --new-from-rev="$base" ./...
   local config="$PWD/.golangci.yml"
@@ -266,7 +259,8 @@ case "${1:-all}" in
   unused) unused ;;
   structure) rules; deadcode; unused; duplicates ;;
   vulnerability) vulnerability ;;
+  ci-static) lint; rules; deadcode; unused; duplicates; vulnerability ;;
   fast) fast ;;
   format) format_check ;;
-  *) echo 'Usage: scripts/check.sh [all|test|test-helpers|test-normal|test-race|test-race-store|test-race-host|test-race-host-build DIR|test-race-host-shard INDEX DIR [TEST-FLAG...]|test-race-host-shards|test-race-rest|lint|unused|structure|vulnerability|fast|format]' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/check.sh [all|test|test-helpers|test-normal|test-race|test-race-store|test-race-host|test-race-host-build DIR|test-race-host-shard INDEX DIR [TEST-FLAG...]|test-race-host-shards|test-race-rest|lint|unused|structure|vulnerability|ci-static|fast|format]' >&2; exit 2 ;;
 esac

@@ -65,14 +65,14 @@ The linters add cancellation propagation, context-bearing network calls, nil-err
 
 ## Existing findings and deliberate entry points
 
-Do not repair unrelated packages just to make lint output empty. Static checks accept only findings that predate the comparison commit. The other checks use reviewed JSON files in `tools/baselines`:
+Do not repair unrelated packages just to make lint output empty. Static checks accept only findings that predate the comparison commit. The other checks use reviewed shared-schema JSON files in `.baselines` (with deliberate test-adapter allowlist entries in `tools/baselines/deadcode-allowlist.json`):
 
 - `rules.json` records existing authority findings by rule, file, function and syntax hash.
 - `deadcode-linux.json` records existing unreachable qualified symbols in the Linux call graph. Analysis loads `./...`, including packages not imported by the executable, without test roots. Only production main packages supply reachability roots, so tests cannot make unused production code appear live. Mac client compilation is checked by vet, not by interpreting Linux-only host operations as Mac dead code.
 - `deadcode-allowlist.json` gives a reason for each deliberately unreachable test adapter. It has no wildcard exemptions.
 - `duplicates.json` records directed clone fragments. Dupl checks production Go at 100 syntax nodes. The baseline keys include source tokens, the file and the counterpart file, not line numbers. Moving a clone does not fail; adding another copy or changing its tokens does.
 
-Counts matter. Copying an identical finding within the same file still exceeds the old allowance. Missing, malformed or null baseline/report data fails. Removed findings do not require a simultaneous baseline edit, so concurrent cleanup lanes can merge independently. Delete obsolete entries when the cleanup settles.
+Counts matter. Copying an identical finding within the same file still exceeds the old allowance. Missing, malformed or null baseline/report data fails. Baselines are strictly shrink-only: removing a finding makes its entry stale so `checkgate --shrink` deletes it cleanly.
 
 Reports from the structure tools go to `.tmp/checks`. For a complete static-check cleanup inventory, run:
 
@@ -81,7 +81,7 @@ golangci-lint run --new-from-merge-base= --new=false --issues-exit-code=0 \
   --output.json.path=.tmp/checks/lint-existing.json ./...
 ```
 
-New findings should be fixed. When a deliberate entry point or clone is necessary, edit its specific allowance in a reviewed change and explain why. `checkgate --write-baseline` exists for explicit initial capture and reviewed maintenance only. Neither CI nor the hook writes baselines.
+New findings should be fixed. Run `go run ./tools/checkgate <rules|deadcode|duplicates> --shrink --baseline .baselines/<file>.json ...` to remove stale entries after fixing debt; neither CI nor the hook writes baselines.
 
 ## Update the docs
 
