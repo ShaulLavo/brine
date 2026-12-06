@@ -22,7 +22,7 @@ func TestPullSessionDoesNotChangeOtherCommandBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := NewWithPullSession(session, pull)
+	c := NewWithPullSession(session, pull).WithRegistryAuth(fixtureAuthFile)
 	if err := c.Pull(t.Context(), image(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestPullSessionPreservesEarlierParentAndUnknownOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = NewWithPullSession(session, pull).Pull(parent, image(t))
+	err = NewWithPullSession(session, pull).WithRegistryAuth(fixtureAuthFile).Pull(parent, image(t))
 	var unknown *localexec.Error
 	if !errors.As(err, &unknown) || unknown.Kind != localexec.UnknownOutcome {
 		t.Fatalf("canceled pull = %v, want unknown outcome", err)
@@ -93,7 +93,7 @@ func TestDefaultPullKeepsExplicitCallerSessionBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := New(session).Pull(t.Context(), image(t)); err != nil {
+	if err := New(session).WithRegistryAuth(fixtureAuthFile).Pull(t.Context(), image(t)); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.commands) != 1 || r.commands[0].Timeout != 2*time.Minute {

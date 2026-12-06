@@ -64,3 +64,13 @@ test("extra files, symlinks, oversized receipt and altered checksums refuse", as
   writeFileSync(join(directory, "receipt.json"), " ".repeat(16385));
   await expect(verify(fixture, directory)).rejects.toThrow(/16 KiB/);
 });
+
+test("the release ships the source's licence notices, checksummed", async () => {
+  const fixture = releaseFixture();
+  const directory = await artifacts(fixture);
+  expect(await verify(fixture, directory)).toContain("  THIRD_PARTY_NOTICES.txt\n");
+  writeFileSync(join(directory, "THIRD_PARTY_NOTICES.txt"), "other notices\n");
+  await expect(verify(fixture, directory)).rejects.toThrow(/THIRD_PARTY_NOTICES.txt does not match the source/);
+  rmSync(join(directory, "THIRD_PARTY_NOTICES.txt"));
+  await expect(verify(fixture, directory)).rejects.toThrow(/unexpected release files/);
+});

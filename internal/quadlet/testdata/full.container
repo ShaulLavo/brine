@@ -8,6 +8,7 @@ Description=Brine app hello
 
 [Container]
 Image=registry.example.com/team/web@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+Pull=never
 PublishPort=127.0.0.1:20000:3000
 PidsLimit=64
 PodmanArgs=--memory=256m

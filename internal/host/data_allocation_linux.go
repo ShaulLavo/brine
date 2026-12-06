@@ -47,10 +47,7 @@ func (p DataPreparation) prepareAllocation(ctx context.Context, planned plan.Pla
 		}
 	}
 	// Provision the exact pinned prerequisite under approval, before any probe.
-	pull, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	_, err := p.Runner.Run(pull, "podman", "pull", data.MappingProbeImage)
-	cancel()
-	if err != nil {
+	if err := p.pullMappingImage(ctx); err != nil {
 		return err
 	}
 	probeRoot := p.ProbeRoot
@@ -267,4 +264,23 @@ func (p DataPreparation) verifyApprovedMapping(ctx context.Context, planned plan
 		}
 	}
 	return nil
+}
+
+// pullMappingImage always names the registry auth file, so Podman never falls
+// back to its own default auth files.
+func (p DataPreparation) pullMappingImage(ctx context.Context) error {
+	if p.RegistryAuth == nil {
+		return data.ErrInvalid
+	}
+	pull, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	authFile, err := p.RegistryAuth(pull, data.MappingProbeImage)
+	if err != nil {
+		return err
+	}
+	if authFile == "" {
+		return data.ErrInvalid
+	}
+	_, err = p.Runner.Run(pull, "podman", "pull", "--authfile", authFile, data.MappingProbeImage)
+	return err
 }

@@ -103,7 +103,9 @@ func Render(d policy.Desired, p plan.Plan, platformManifestDigest string) (Unit,
 	}
 	b.WriteString("\n[Container]\n")
 	repository, _, _ := strings.Cut(string(d.Image), "@")
-	fmt.Fprintf(&b, "Image=%s@%s\nPublishPort=127.0.0.1:%d:%d\n", repository, platformManifestDigest, p.HostPort, d.ContainerPort)
+	// Apply pulls and verifies the image with the registry auth file first.
+	// Pull=never keeps a start from pulling with Podman's own auth files.
+	fmt.Fprintf(&b, "Image=%s@%s\nPull=never\nPublishPort=127.0.0.1:%d:%d\n", repository, platformManifestDigest, p.HostPort, d.ContainerPort)
 	if udp != nil {
 		address := udp.Endpoint.BindAddress
 		if parsed, parseErr := netip.ParseAddr(address); parseErr == nil && parsed.Is6() {
