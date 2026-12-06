@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -39,32 +40,70 @@ var minGH = [3]int{2, 102, 0}
 
 var ghVersion = regexp.MustCompile(`^gh version ([0-9]+)\.([0-9]+)\.([0-9]+)[ \n]`)
 
-// ghPaths are the fixed places a GitHub CLI install lives; PATH is never searched.
+// ghPaths are the fixed system places a GitHub CLI install lives; PATH is never searched.
 var ghPaths = []string{"/usr/bin/gh", "/usr/local/bin/gh", "/opt/homebrew/bin/gh"}
+
+// ghUserRelPaths are fixed user-owned install locations resolved under the OS user's home directory.
+var ghUserRelPaths = []string{".local/bin/gh", ".local/share/mise/shims/gh"}
 
 var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func (c UpgradeClient) gh(ctx context.Context) (string, error) {
-	path, err := c.ghPath()
-	if err != nil {
-		return "", err
-	}
-	if err := c.checkGHVersion(ctx, path); err != nil {
-		return "", result.New(result.DependencyMissing, err)
-	}
-	return path, nil
-}
-
-func (c UpgradeClient) ghPath() (string, error) {
 	if c.GH != "" {
+		if err := c.checkGHVersion(ctx, c.GH); err != nil {
+			return "", result.New(result.DependencyMissing, err)
+		}
 		return c.GH, nil
 	}
-	for _, path := range ghPaths {
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+	return c.findCompatibleGH(ctx, c.ghCandidates())
+}
+
+func (c UpgradeClient) findCompatibleGH(ctx context.Context, candidates []string) (string, error) {
+	var firstVersionErr error
+	for _, path := range candidates {
+		if !isExecutableFile(path) {
+			continue
+		}
+		err := c.checkGHVersion(ctx, path)
+		if err == nil {
 			return path, nil
 		}
+		if firstVersionErr == nil {
+			firstVersionErr = err
+		}
+	}
+	if firstVersionErr != nil {
+		return "", result.New(result.DependencyMissing, firstVersionErr)
 	}
 	return "", result.New(result.DependencyMissing, errors.New("downloading the release host binary needs the GitHub CLI (gh); install and log in to it, or pass --host-binary"))
+}
+
+func (c UpgradeClient) ghCandidates() []string {
+	if len(c.ghSearchPaths) > 0 {
+		return c.ghSearchPaths
+	}
+	return defaultGHCandidates()
+}
+
+func defaultGHCandidates() []string {
+	candidates := make([]string, 0, len(ghPaths)+len(ghUserRelPaths))
+	candidates = append(candidates, ghPaths...)
+	identity, err := user.LookupId(strconv.Itoa(os.Getuid()))
+	if err != nil || !filepath.IsAbs(identity.HomeDir) {
+		return candidates
+	}
+	for _, rel := range ghUserRelPaths {
+		candidates = append(candidates, filepath.Join(identity.HomeDir, filepath.FromSlash(rel)))
+	}
+	return candidates
+}
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
 }
 
 // checkGHVersion refuses a GitHub CLI older than minGH.

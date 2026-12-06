@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -194,5 +196,80 @@ func TestCheckReleaseFiles(t *testing.T) {
 	stale := HostBinary{Build: upgradeTestBuild, Source: strings.Repeat("3", 40)}
 	if checkReleaseFiles(writeRelease(t, good, sums(good)), "brine-linux-amd64", "amd64", "v0.1.78", releaseCommit, "0.1.78", stale) == nil {
 		t.Fatal("accepted a binary stamped with another revision")
+	}
+}
+
+type pathKeyedGH struct {
+	versions map[string]string
+	checked  []string
+}
+
+func (p *pathKeyedGH) RunInput(_ context.Context, c localexec.Command) (localexec.Output, error) {
+	p.checked = append(p.checked, c.Path)
+	return localexec.Output{Stdout: []byte(p.versions[c.Path])}, nil
+}
+
+func TestGHPathFindsUserInstalledCLIAndSkipsOlderCandidate(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing-gh")
+	nonExec := filepath.Join(dir, "nonexec-gh")
+	oldGH := filepath.Join(dir, "old-gh")
+	miseGH := filepath.Join(dir, "mise-gh")
+	if err := os.WriteFile(nonExec, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{oldGH, miseGH} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0o700); err != nil { // #nosec G302 -- Executable test fixture.
+			t.Fatal(err)
+		}
+	}
+
+	runner := &pathKeyedGH{versions: map[string]string{
+		oldGH:  "gh version 2.90.0 (2026-01-01)\n",
+		miseGH: "gh version 2.106.1 (2026-12-04)\n",
+	}}
+	client := UpgradeClient{
+		Runner:        runner,
+		ghSearchPaths: []string{missing, nonExec, oldGH, miseGH},
+	}
+	got, err := client.gh(t.Context())
+	if err != nil || got != miseGH {
+		t.Fatalf("gh() = (%q, %v), want (%q, nil)", got, err, miseGH)
+	}
+	if !slices.Equal(runner.checked, []string{oldGH, miseGH}) {
+		t.Fatalf("checked = %v, want [%s %s]", runner.checked, oldGH, miseGH)
+	}
+
+	onlyOld := UpgradeClient{Runner: runner, ghSearchPaths: []string{oldGH}}
+	_, err = onlyOld.gh(t.Context())
+	if !result.HasCode(err, result.DependencyMissing) || errors.Unwrap(err) == nil || !strings.Contains(errors.Unwrap(err).Error(), "2.90.0") {
+		t.Fatalf("onlyOld err = %v (cause %v), want dependency_missing naming 2.90.0", err, errors.Unwrap(err))
+	}
+
+	none := UpgradeClient{Runner: runner, ghSearchPaths: []string{missing, nonExec}}
+	_, err = none.gh(t.Context())
+	if !result.HasCode(err, result.DependencyMissing) || errors.Unwrap(err) == nil || !strings.Contains(errors.Unwrap(err).Error(), "GitHub CLI") {
+		t.Fatalf("none err = %v (cause %v), want dependency_missing naming GitHub CLI", err, errors.Unwrap(err))
+	}
+}
+
+func TestDefaultGHCandidatesIncludesUserLocations(t *testing.T) {
+	candidates := defaultGHCandidates()
+	identity, err := user.LookupId(strconv.Itoa(os.Getuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"/usr/bin/gh",
+		"/usr/local/bin/gh",
+		"/opt/homebrew/bin/gh",
+		filepath.Join(identity.HomeDir, ".local", "bin", "gh"),
+		filepath.Join(identity.HomeDir, ".local", "share", "mise", "shims", "gh"),
+	}
+	if !slices.Equal(candidates, want) {
+		t.Fatalf("defaultGHCandidates() = %v, want %v", candidates, want)
 	}
 }

@@ -64,9 +64,10 @@ func upgradeRemoteCommand(build string, fromRelease bool) string {
 // Without a local host binary it downloads the release that matches Release,
 // this client's own source.
 type UpgradeClient struct {
-	Runner  localexec.InputRunner
-	Release buildsource.Identity
-	GH      string // tests only; production finds gh at a fixed path
+	Runner        localexec.InputRunner
+	Release       buildsource.Identity
+	GH            string   // tests only; production finds gh at fixed system/user paths
+	ghSearchPaths []string // tests only; overrides default system/user search paths
 }
 
 // HostBinary is a checked local host binary.
