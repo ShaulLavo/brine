@@ -89,6 +89,42 @@ func TestBindingRunsTheSameSource(t *testing.T) {
 	}
 }
 
+// A bound dispatcher checks source before operation lookup or argument
+// decoding, so a changed operation name or argument shape across builds
+// returns host_version_mismatch instead of invalid_request or refused op.
+func TestBindingReportsMismatchBeforeOpLookupOrArgDecode(t *testing.T) {
+	own := boundSource
+	other := "0.1.77+2222222222222222222222222222222222222222"
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "unknown operation",
+			raw:  `{"schema_version":1,"op":"future_operation","request_id":"bound","source":"` + other + `","args":{"new_flag":true}}`,
+		},
+		{
+			name: "changed argument fields",
+			raw:  `{"schema_version":1,"op":"apply","request_id":"bound","source":"` + other + `","args":{"renamed_field":true}}`,
+		},
+		{
+			name: "null arguments",
+			raw:  `{"schema_version":1,"op":"inventory","request_id":"bound","source":"` + other + `","args":null}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &inventoryFake{}
+			server := NewServer("test", fake)
+			server.Binding = &Binding{Source: &own}
+			response, err := server.Handle(context.Background(), strings.NewReader(tc.raw))
+			if response.Error == nil || response.Error.Code != result.HostVersionMismatch || result.ExitCode(err) != 3 || fake.calls != 0 {
+				t.Fatalf("response=%+v err=%v calls=%d", response, err, fake.calls)
+			}
+		})
+	}
+}
+
 func errorCodeOf(err error) result.Code {
 	var domain *result.Error
 	if errors.As(err, &domain) {

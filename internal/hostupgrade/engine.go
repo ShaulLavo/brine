@@ -67,6 +67,9 @@ type Host interface {
 	SetAdmission(ctx context.Context, open bool) error
 	// Drain takes the exclusive admission flock, waiting until ctx ends.
 	Drain(context.Context) (Lease, error)
+	// DrainReplaced stops runner-owned host processes still executing a
+	// replaced binary at binaryPath before admission reopens.
+	DrainReplaced(ctx context.Context, binaryPath string) error
 	// StageStore runs binary as the runner to stage the migrated store and
 	// hands it lease as descriptor 3. The child refuses unless that
 	// descriptor holds the exclusive admission lease and admission is
@@ -185,7 +188,11 @@ func (e *Engine) resume(ctx context.Context, r Record) (Outcome, error) {
 		defer func() { _ = e.release() }()
 		return Outcome{}, e.rollback(ctx, r, StepInterrupted)
 	case RolledBack:
-		return Outcome{}, e.finishRollback(ctx, r)
+		open, err := e.Host.AdmissionOpen(ctx)
+		if err != nil {
+			return Outcome{}, result.UpgradeError(result.RecoveryRequired, err, result.UpgradeDiagnostics{Step: StepReopen})
+		}
+		return Outcome{}, e.finishRollback(ctx, r, open)
 	default:
 		open, err := e.Host.AdmissionOpen(ctx)
 		if err != nil {
@@ -198,7 +205,7 @@ func (e *Engine) resume(ctx context.Context, r Record) (Outcome, error) {
 				return Outcome{}, result.UpgradeError(result.UpgradeUnverified, err, result.UpgradeDiagnostics{Step: StepVerify})
 			}
 		}
-		return e.finish(ctx, r)
+		return e.finish(ctx, r, open)
 	}
 }
 
@@ -245,7 +252,7 @@ func (e *Engine) upgrade(ctx context.Context, req Request) (Outcome, error) {
 		return Outcome{}, unknownRecord(StepVerify, err)
 	}
 	e.crash("committed")
-	return e.finish(ctx, record)
+	return e.finish(ctx, record, false)
 }
 
 // journal writes upgrade.json durably. After an error the disk may hold the
@@ -287,13 +294,16 @@ func (e *Engine) fence(ctx context.Context) error {
 	return e.drainLeases(ctx)
 }
 
+func (e *Engine) drainTimeout() time.Duration {
+	if e.DrainTimeout > 0 {
+		return e.DrainTimeout
+	}
+	return DefaultDrainTimeout
+}
+
 // drainLeases takes the exclusive flock once every other holder releases it.
 func (e *Engine) drainLeases(ctx context.Context) error {
-	timeout := e.DrainTimeout
-	if timeout == 0 {
-		timeout = DefaultDrainTimeout
-	}
-	drainCtx, cancel := context.WithTimeout(ctx, timeout)
+	drainCtx, cancel := context.WithTimeout(ctx, e.drainTimeout())
 	defer cancel()
 	drain, err := e.Host.Drain(drainCtx)
 	if err != nil {
@@ -301,6 +311,14 @@ func (e *Engine) drainLeases(ctx context.Context) error {
 	}
 	e.drain = drain
 	return nil
+}
+
+// drainReplaced stops any runner-owned host process still executing the binary
+// that publish or restore replaced, before admission reopens.
+func (e *Engine) drainReplaced(ctx context.Context) error {
+	drainCtx, cancel := context.WithTimeout(ctx, e.drainTimeout())
+	defer cancel()
+	return e.Host.DrainReplaced(drainCtx, e.Paths.Binary)
 }
 
 // reopen opens the marker and then releases the exclusive flock, so new
@@ -438,14 +456,20 @@ func (e *Engine) verify(ctx context.Context, r Record) error {
 	return nil
 }
 
-// finish reopens admission after a commit and runs the store-backed read.
-// From Committed on nothing is rolled back.
-func (e *Engine) finish(ctx context.Context, r Record) (Outcome, error) {
+// finish drains any stale replaced-binary processes, reopens admission after
+// a commit and runs the store-backed read. From Committed on nothing is rolled
+// back.
+func (e *Engine) finish(ctx context.Context, r Record, alreadyOpen bool) (Outcome, error) {
 	unverified := func(step string, err error) (Outcome, error) {
 		return Outcome{}, result.UpgradeError(result.UpgradeUnverified, err, result.UpgradeDiagnostics{Step: step})
 	}
-	if err := e.reopen(ctx); err != nil {
-		return unverified(StepReopen, err)
+	if !alreadyOpen {
+		if err := e.drainReplaced(ctx); err != nil {
+			return unverified(StepReopen, err)
+		}
+		if err := e.reopen(ctx); err != nil {
+			return unverified(StepReopen, err)
+		}
 	}
 	e.crash("reopened")
 	if err := e.Host.FollowUp(ctx, r.Source); err != nil {
@@ -478,7 +502,7 @@ func (e *Engine) rollback(ctx context.Context, r Record, step string) error {
 		return stuck(err)
 	}
 	e.crash("rolled_back")
-	return e.finishRollback(ctx, r)
+	return e.finishRollback(ctx, r, false)
 }
 
 func (e *Engine) restore(r Record) error {
@@ -512,11 +536,16 @@ func (e *Engine) restore(r Record) error {
 }
 
 // finishRollback never touches the binary or store: a retry that finds
-// RolledBack only reopens admission, so writes made after the first reopen
-// survive.
-func (e *Engine) finishRollback(ctx context.Context, r Record) error {
-	if err := e.reopen(ctx); err != nil {
-		return result.UpgradeError(result.RecoveryRequired, err, result.UpgradeDiagnostics{Step: StepReopen})
+// RolledBack only drains replaced-binary processes and reopens admission when
+// still closed, so writes made after the first reopen survive.
+func (e *Engine) finishRollback(ctx context.Context, r Record, alreadyOpen bool) error {
+	if !alreadyOpen {
+		if err := e.drainReplaced(ctx); err != nil {
+			return result.UpgradeError(result.RecoveryRequired, err, result.UpgradeDiagnostics{Step: StepReopen})
+		}
+		if err := e.reopen(ctx); err != nil {
+			return result.UpgradeError(result.RecoveryRequired, err, result.UpgradeDiagnostics{Step: StepReopen})
+		}
 	}
 	e.crash("rollback_reopened")
 	cleanup := e.cleanup()

@@ -116,6 +116,16 @@ func (SystemHost) Drain(ctx context.Context) (Lease, error) {
 	})
 }
 
+// DrainReplaced stops any runner-owned host process still executing a replaced
+// binary at binaryPath before admission reopens.
+func (h SystemHost) DrainReplaced(ctx context.Context, binaryPath string) error {
+	uid, _, err := h.Runner()
+	if err != nil {
+		return err
+	}
+	return drainReplacedProcesses(ctx, "/proc", binaryPath, uid, true)
+}
+
 func (h SystemHost) asRunner(ctx context.Context, stdin []byte, args ...string) (localexec.Output, error) {
 	return h.runner().RunInput(ctx, runnerCommand(stdin, args...))
 }

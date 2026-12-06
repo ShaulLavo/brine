@@ -136,8 +136,21 @@ func ResolveCapability(ctx context.Context, op string) (Capability, bool) {
 var requestID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 func DecodeRequest(data []byte) (Request, error) {
+	request, decoded, err := decodeRequest(data, nil)
+	if err != nil {
+		return Request{}, err
+	}
+	if private, ok := decoded.(interface{ Clear() }); ok {
+		private.Clear()
+	}
+	return request, nil
+}
+
+func decodeEnvelope(data []byte) (Request, json.RawMessage, json.RawMessage, error) {
 	var request Request
-	invalid := func() (Request, error) { return Request{}, result.New(result.DispatchInvalidRequest, nil) }
+	invalid := func() (Request, json.RawMessage, json.RawMessage, error) {
+		return Request{}, nil, nil, result.New(result.DispatchInvalidRequest, nil)
+	}
 	if len(data) > RequestLimit {
 		return invalid()
 	}
@@ -150,7 +163,7 @@ func DecodeRequest(data []byte) (Request, error) {
 		return invalid()
 	}
 	if request.SchemaVersion != SchemaVersion {
-		return Request{}, result.New(result.DispatchUnsupportedSchema, nil)
+		return Request{}, nil, nil, result.New(result.DispatchUnsupportedSchema, nil)
 	}
 	request.Op, err = strictjson.Value[string](fields["op"])
 	if err != nil {
@@ -160,22 +173,45 @@ func DecodeRequest(data []byte) (Request, error) {
 	if err != nil || !requestID.MatchString(request.RequestID) {
 		return invalid()
 	}
-	entry, ok := operations[request.Op]
-	if !ok {
-		return Request{}, result.New(result.DispatchOperationRefused, nil)
+	return request, fields["args"], fields["source"], nil
+}
+
+// decodeRequest parses the outer v1 envelope, checks source binding before
+// operation lookup or argument decoding, and then validates the operation's
+// arguments. Comparing source first keeps a build mismatch actionable even
+// when a newer or older build changed operations or argument shapes.
+func decodeRequest(data []byte, binding *Binding) (Request, any, error) {
+	invalid := func() (Request, any, error) { return Request{}, nil, result.New(result.DispatchInvalidRequest, nil) }
+	request, argsRaw, sourceRaw, err := decodeEnvelope(data)
+	if err != nil {
+		return Request{}, nil, err
 	}
-	if request.Source, ok = decodeSource(request.Op, fields["source"]); !ok {
+	if request.Op == "ping" && sourceRaw != nil {
 		return invalid()
 	}
-	decoded, err := entry.decode(fields["args"])
+	if request.Op != "ping" && sourceRaw != nil {
+		source, ok := decodeSource(request.Op, sourceRaw)
+		if !ok {
+			return invalid()
+		}
+		request.Source = source
+		if binding.refuses(request) {
+			return Request{}, nil, result.New(result.HostVersionMismatch, nil)
+		}
+	}
+	entry, ok := operations[request.Op]
+	if !ok {
+		return Request{}, nil, result.New(result.DispatchOperationRefused, nil)
+	}
+	if request.Op != "ping" && sourceRaw == nil {
+		return invalid()
+	}
+	decoded, err := entry.decode(argsRaw)
 	if err != nil {
 		return invalid()
 	}
-	if private, ok := decoded.(interface{ Clear() }); ok {
-		private.Clear()
-	}
-	request.Args = append(json.RawMessage(nil), fields["args"]...)
-	return request, nil
+	request.Args = append(json.RawMessage(nil), argsRaw...)
+	return request, decoded, nil
 }
 
 // decodeSource requires a bounded printable source on every request but ping,
@@ -292,15 +328,15 @@ func (s *Server) Handle(ctx context.Context, stdin io.Reader) (result.Envelope, 
 		}
 		return fail(result.New(result.DispatchInvalidRequest, err))
 	}
-	request, err := DecodeRequest(data)
+	request, args, err := decodeRequest(data, s.Binding)
 	if err != nil {
 		return fail(err)
 	}
 	defer clear(request.Args)
-	command = "brine host " + request.Op
-	if s.Binding.refuses(request) {
-		return fail(result.New(result.HostVersionMismatch, nil))
+	if private, ok := args.(interface{ Clear() }); ok {
+		defer private.Clear()
 	}
+	command = "brine host " + request.Op
 	deadline := started.Add(RequestTimeout)
 	if OperationTimeout(request.Op) != RequestTimeout {
 		deadline = time.Now().Add(OperationTimeout(request.Op))
@@ -309,10 +345,6 @@ func (s *Server) Handle(ctx context.Context, stdin io.Reader) (result.Envelope, 
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return fail(err)
-	}
-	args, _ := operations[request.Op].decode(request.Args)
-	if private, ok := args.(interface{ Clear() }); ok {
-		defer private.Clear()
 	}
 	if preview, ok := args.(ReconcileArgs); ok && preview.DryRun {
 		ctx = context.WithValue(ctx, previewRequestKey{}, true)

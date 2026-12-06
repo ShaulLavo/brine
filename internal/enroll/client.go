@@ -174,6 +174,28 @@ func (c Client) execAdminSCP(ctx context.Context, localBinary, dest, dir string,
 	}, nil, timeout, includeFork)
 }
 
+// uploadHostBinary writes the already-validated binary bytes into a private
+// temporary directory before invoking scp, so a concurrent rebuild or
+// replacement of --host-binary cannot upload different bytes.
+func (c Client) uploadHostBinary(ctx context.Context, raw []byte, dest, remoteDir string, includeFork *bool) error {
+	snapshotDir, err := os.MkdirTemp("", "brine-enroll-upload-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(snapshotDir) }()
+	snapshot := filepath.Join(snapshotDir, "brine")
+	// #nosec G302 G304 -- Owner-only executable snapshot in a private 0700 temp dir so scp keeps +x on the remote upload.
+	f, err := os.OpenFile(snapshot, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
+	if err != nil {
+		return err
+	}
+	if err := writeSync(f, raw); err != nil {
+		return err
+	}
+	_, err = c.execAdminSCP(ctx, snapshot, dest, remoteDir, time.Minute, includeFork)
+	return err
+}
+
 func adminArgs(dest string, includeForkAfterAuth bool) []string {
 	args := []string{
 		"-T",
@@ -289,7 +311,7 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 		}
 		err = errors.Join(err, fmt.Errorf("enrollment temporary upload cleanup failed for %s; enrollment state may be complete: %w", dir, cleanupErr))
 	}()
-	if _, err = c.execAdminSCP(ctx, localBinary, o.Destination, dir, time.Minute, &includeFork); err != nil {
+	if err = c.uploadHostBinary(ctx, checked.Bytes, o.Destination, dir, &includeFork); err != nil {
 		return err
 	}
 	prefix := "sudo -n "

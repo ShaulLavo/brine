@@ -46,6 +46,8 @@ type operatorFake struct {
 	refusalStatus     int
 	refusalStderr     string
 	failBootstrap     bool
+	beforeUpload      func()
+	onSCP             func(localPath string)
 }
 
 func (f *operatorFake) RunInput(ctx context.Context, c localexec.Command) (localexec.Output, error) {
@@ -60,6 +62,9 @@ func (f *operatorFake) RunInput(ctx context.Context, c localexec.Command) (local
 		return localexec.Output{Stdout: public}, err
 	}
 	if c.Path == "scp" {
+		if f.onSCP != nil && len(c.Args) >= 2 {
+			f.onSCP(c.Args[len(c.Args)-2])
+		}
 		if f.failUpload {
 			return localexec.Output{}, errors.New("injected upload failure")
 		}
@@ -76,6 +81,10 @@ func (f *operatorFake) RunInput(ctx context.Context, c localexec.Command) (local
 		}
 		data = []byte(arch + "\n0\n")
 	case remote == "mktemp -d /tmp/brine-enroll.XXXXXXXX":
+		if f.beforeUpload != nil {
+			f.beforeUpload()
+			f.beforeUpload = nil
+		}
 		if f.cancelPrimary != nil {
 			f.cancelPrimary()
 			f.cancelPrimary = nil
@@ -221,6 +230,68 @@ func TestEnrollmentRefusesAnUnstampedHostBinaryBeforeTheHostChanges(t *testing.T
 	}
 	if len(f.commands) != 0 {
 		t.Fatal("commands ran before the binary check", f.commands)
+	}
+}
+
+// Rebuilding or replacing --host-binary between validation and scp must not
+// change what enrollment uploads.
+func TestEnrollmentUploadsValidatedBinarySnapshot(t *testing.T) {
+	o, f := fakeClientOptions(t)
+	validatedBytes, err := os.ReadFile(o.HostBinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostBinary := filepath.Join(t.TempDir(), "brine-host")
+	// #nosec G306 G703 -- Test host binary copy inside t.TempDir.
+	if err := os.WriteFile(hostBinary, validatedBytes, 0755); err != nil {
+		t.Fatal(err)
+	}
+	o.HostBinary = hostBinary
+	f.beforeUpload = func() {
+		// #nosec G306 G703 -- Overwrites test host binary inside t.TempDir to simulate concurrent rebuild.
+		if err := os.WriteFile(hostBinary, []byte("concurrently-replaced-unstamped-binary"), 0755); err != nil {
+			t.Errorf("overwrite host binary: %v", err)
+		}
+	}
+	var uploadedPath string
+	var uploadedBytes []byte
+	f.onSCP = func(localPath string) {
+		uploadedPath = localPath
+		assertPrivateUploadSnapshot(t, localPath, hostBinary)
+		raw, err := os.ReadFile(localPath) // #nosec G304 -- Reads private upload snapshot created by Client.
+		if err != nil {
+			t.Errorf("read upload snapshot: %v", err)
+			return
+		}
+		uploadedBytes = raw
+	}
+	client := Client{Runner: f, Input: strings.NewReader("fixture\n"), Output: &bytes.Buffer{}, Terminal: true}
+	if err := client.Run(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(uploadedBytes, validatedBytes) {
+		t.Fatalf("scp uploaded %d bytes differing from validated snapshot (%d bytes)", len(uploadedBytes), len(validatedBytes))
+	}
+	if _, err := os.Stat(uploadedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("upload snapshot left behind at %s: %v", uploadedPath, err)
+	}
+	if _, err := os.Stat(filepath.Dir(uploadedPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("upload snapshot dir left behind at %s: %v", filepath.Dir(uploadedPath), err)
+	}
+}
+
+func assertPrivateUploadSnapshot(t *testing.T, snapshot, original string) {
+	t.Helper()
+	if snapshot == original {
+		t.Fatalf("scp uploaded original host binary path %s directly instead of a private snapshot", original)
+	}
+	dirInfo, err := os.Lstat(filepath.Dir(snapshot))
+	if err != nil || !dirInfo.IsDir() || dirInfo.Mode().Perm() != 0700 {
+		t.Fatalf("upload snapshot directory must be private 0700, got info=%v err=%v", dirInfo, err)
+	}
+	fileInfo, err := os.Lstat(snapshot)
+	if err != nil || !fileInfo.Mode().IsRegular() || fileInfo.Mode().Perm()&0077 != 0 || fileInfo.Mode().Perm()&0100 == 0 {
+		t.Fatalf("upload snapshot file must be private owner-executable, got info=%v err=%v", fileInfo, err)
 	}
 }
 

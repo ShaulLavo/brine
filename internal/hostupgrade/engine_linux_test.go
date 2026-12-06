@@ -44,10 +44,13 @@ var errStageUnfenced = errors.New("staging needs closed admission and the exclus
 // the installed file's content says, so a test can install a binary that
 // predates the source and build fields, or one that cannot answer.
 type testHost struct {
-	root            string
-	stageErr        error
-	checkStoreCalls int
-	followUpCalls   int
+	root             string
+	stageErr         error
+	procRoot         string
+	strictProc       bool
+	drainReplacedErr error
+	checkStoreCalls  int
+	followUpCalls    int
 }
 
 func (h *testHost) path(name string) string { return filepath.Join(h.root, name) }
@@ -117,6 +120,22 @@ func (h *testHost) Drain(ctx context.Context) (Lease, error) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+func (h *testHost) DrainReplaced(ctx context.Context, binaryPath string) error {
+	if h.drainReplacedErr != nil {
+		return h.drainReplacedErr
+	}
+	uid, _, err := h.Runner()
+	if err != nil {
+		return err
+	}
+	procRoot := h.procRoot
+	if procRoot == "" {
+		procRoot = "/proc"
+	}
+	strict := h.strictProc || os.Geteuid() == 0
+	return drainReplacedProcesses(ctx, procRoot, binaryPath, uid, strict)
 }
 
 // lease mimics an admitted request: a shared flock plus an open marker.
@@ -197,6 +216,8 @@ func (h *testHost) Ping(context.Context) (dispatch.PingData, error) {
 	}
 	ping := dispatch.PingData{ServerVersion: "0.1.77", ProtocolVersions: []int{1}}
 	switch {
+	case bytes.HasPrefix(raw, []byte("\x7fELF")):
+		return ping, nil
 	case strings.Contains(string(raw), "broken"):
 		return dispatch.PingData{}, errors.New("installed binary did not answer")
 	case strings.Contains(string(raw), "version-only"):
