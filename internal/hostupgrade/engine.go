@@ -277,12 +277,9 @@ func unknownRecord(step string, err error) error {
 // installed binary that does not answer ping is not compared, so a broken
 // install can still be replaced.
 func (e *Engine) refuseDowngrade(ctx context.Context, req Request) error {
-	ping, err := e.Host.Ping(ctx)
-	if err != nil {
-		return nil
-	}
+	ping, pingErr := e.Host.Ping(ctx)
 	staged, _, _ := strings.Cut(req.Source, "+")
-	if olderRelease(staged, ping.ServerVersion) {
+	if pingErr == nil && olderRelease(staged, ping.ServerVersion) {
 		return fmt.Errorf("the staged release %s is older than the installed %s", staged, ping.ServerVersion)
 	}
 	return nil

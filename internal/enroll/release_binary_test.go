@@ -18,8 +18,8 @@ import (
 
 const releaseCommit = "1111111111111111111111111111111111111111"
 
-func releaseIdentity(revision string) buildsource.Identity {
-	source := "0.1.78+" + revision
+func releaseIdentity() buildsource.Identity {
+	source, revision := "0.1.78+"+releaseCommit, releaseCommit
 	return buildsource.Identity{Version: "0.1.78", Source: &source, Revision: &revision}
 }
 
@@ -56,7 +56,7 @@ func (f *fakeGH) RunInput(_ context.Context, c localexec.Command) (localexec.Out
 
 func TestReleaseBinaryVerifiesProvenanceOfEveryFile(t *testing.T) {
 	gh := &fakeGH{commit: releaseCommit, assetData: []byte("not an executable")}
-	client := UpgradeClient{Runner: gh, Release: releaseIdentity(releaseCommit), GH: "gh"}
+	client := UpgradeClient{Runner: gh, Release: releaseIdentity(), GH: "gh"}
 	_, err := client.releaseBinary(t.Context(), "amd64")
 	var domain *result.Error
 	if !errors.As(err, &domain) || domain.Code() != result.InvalidUsage {
@@ -93,10 +93,10 @@ func TestReleaseBinaryRefusals(t *testing.T) {
 		code    result.Code
 	}{
 		{"client is not a release build", buildsource.Identity{Version: "0.1.78", Modified: true}, fakeGH{commit: releaseCommit}, 0, result.InvalidUsage},
-		{"gh before the signer fix", releaseIdentity(releaseCommit), fakeGH{commit: releaseCommit, version: "gh version 2.101.0 (2026-10-01)\n"}, 1, result.DependencyMissing},
-		{"gh version unreadable", releaseIdentity(releaseCommit), fakeGH{commit: releaseCommit, version: "gh\n"}, 1, result.DependencyMissing},
-		{"tag names another commit", releaseIdentity(releaseCommit), fakeGH{commit: strings.Repeat("2", 40)}, 3, result.InvalidUsage},
-		{"receipt provenance fails", releaseIdentity(releaseCommit), fakeGH{commit: releaseCommit, refuse: "receipt.json"}, 5, result.InvalidUsage},
+		{"gh before the signer fix", releaseIdentity(), fakeGH{commit: releaseCommit, version: "gh version 2.101.0 (2026-10-01)\n"}, 1, result.DependencyMissing},
+		{"gh version unreadable", releaseIdentity(), fakeGH{commit: releaseCommit, version: "gh\n"}, 1, result.DependencyMissing},
+		{"tag names another commit", releaseIdentity(), fakeGH{commit: strings.Repeat("2", 40)}, 3, result.InvalidUsage},
+		{"receipt provenance fails", releaseIdentity(), fakeGH{commit: releaseCommit, refuse: "receipt.json"}, 5, result.InvalidUsage},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -113,7 +113,7 @@ func TestReleaseBinaryRefusals(t *testing.T) {
 // A failed release download names the release step, which the CLI turns
 // into the --host-binary command.
 func TestReleaseFailureNamesTheReleaseStep(t *testing.T) {
-	client := UpgradeClient{Runner: &fakeGH{version: "gh version 2.90.0 (2026-01-01)\n"}, Release: releaseIdentity(releaseCommit), GH: "gh"}
+	client := UpgradeClient{Runner: &fakeGH{version: "gh version 2.90.0 (2026-01-01)\n"}, Release: releaseIdentity(), GH: "gh"}
 	_, err := client.hostBinary(t.Context(), nil, "amd64")
 	var domain *result.Error
 	if !errors.As(err, &domain) || domain.Code() != result.DependencyMissing {
