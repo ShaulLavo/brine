@@ -372,32 +372,30 @@ func TestPreviewReconcileDoesNotSendLitestreamSyncPost(t *testing.T) {
 	if err := fixture.preparation.PreparePersistent(ctx, "initial", fixture.planned, fixture.desired); err != nil {
 		t.Fatal(err)
 	}
-	sockDir := filepath.Join(fixture.preparation.StateRoot, "replication", string(fixture.fact.Database.ReplicaBindingID))
+	shortRoot, err := os.MkdirTemp("/tmp", "brine-prev-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortRoot) })
+	if err := store.Initialize(ctx, shortRoot); err != nil {
+		t.Fatal(err)
+	}
+	sockDir := filepath.Join(shortRoot, "replication", string(fixture.fact.Database.ReplicaBindingID))
 	if err := os.MkdirAll(sockDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sockPath := filepath.Join(sockDir, "control.sock")
-	if len(sockPath) > 107 {
-		shortRoot, err := os.MkdirTemp("/tmp", "brine-prev-*")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(shortRoot) })
-		sockDir = filepath.Join(shortRoot, "replication", string(fixture.fact.Database.ReplicaBindingID))
-		if err := os.MkdirAll(sockDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		sockPath = filepath.Join(sockDir, "control.sock")
-	}
 	var syncPosts atomic.Int32
 	mux := http.NewServeMux()
+	mux.HandleFunc("/list", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"databases":[{"path":"/srv/data/app.db","status":"replicating"}]}`))
+	})
 	mux.HandleFunc("/sync", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			syncPosts.Add(1)
 		}
 		_, _ = w.Write([]byte(`{"txid":1}`))
 	})
-	ln, err := net.Listen("unix", sockPath)
+	ln, err := net.Listen("unix", filepath.Join(sockDir, "control.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,8 +403,20 @@ func TestPreviewReconcileDoesNotSendLitestreamSyncPost(t *testing.T) {
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })
 
+	// Positive control: the mutating replica services wired with shortRoot
+	// reach /list and send POST /sync through PersistentPrepared itself.
+	session, err := localexec.NewSession(localexec.ExecRunner{}, 1000, shortRoot, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.preparation.Services = replication.NewServices(session).WithStateRoot(shortRoot)
+	if ready, err := fixture.preparation.PersistentPrepared(ctx, "initial", fixture.planned, fixture.desired); !ready || err != nil || syncPosts.Load() != 1 {
+		t.Fatalf("mutating PersistentPrepared control: ready=%v err=%v syncPosts=%d, want true nil 1", ready, err, syncPosts.Load())
+	}
+	syncPosts.Store(0)
+
 	rt, err := composePreviewRuntime(ctx, previewDeps{
-		runner:        enrolledRunner{uid: 1000, home: fixture.preparation.Home, stateDir: fixture.preparation.StateRoot},
+		runner:        enrolledRunner{uid: 1000, home: fixture.preparation.Home, stateDir: shortRoot},
 		authenticated: "deploy",
 		loader:        &fakePolicy{},
 		loadKey:       func(context.Context) ([]byte, error) { return make([]byte, 32), nil },
@@ -435,9 +445,8 @@ func TestPreviewReconcileDoesNotSendLitestreamSyncPost(t *testing.T) {
 	if _, ok := previewPrep.Services.(previewReplicaServices); !ok {
 		t.Fatalf("preview runtime wired %T, want previewReplicaServices", previewPrep.Services)
 	}
-	previewPrep.State = fixture.preparation.State
-	previewPrep.Permits = fixture.preparation.Permits
-	if ready, err := previewPrep.PersistentPrepared(ctx, "initial", fixture.planned, fixture.desired); ready || !errors.Is(err, replication.ErrPermit) {
+	fixture.preparation.Services = previewPrep.Services
+	if ready, err := fixture.preparation.PersistentPrepared(ctx, "initial", fixture.planned, fixture.desired); ready || !errors.Is(err, replication.ErrPermit) {
 		t.Fatalf("preview PersistentPrepared: ready=%v err=%v, want false ErrPermit", ready, err)
 	}
 	if syncPosts.Load() != 0 {
