@@ -1,0 +1,1 @@
+github.com/caddyserver/caddy v2.6.2: caddyconfig/caddyfile/lexer.go, adapted in internal/caddy/import_lexer.go

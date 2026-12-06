@@ -17,7 +17,7 @@ func TestVersionCaptureBoundary(t *testing.T) {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			out := "2.6.2" + strings.Repeat(" ", size-len("2.6.2"))
 			c := Collector{Runner: fakeRunner{"caddy version": out}}
-			got := c.version(context.Background(), "caddy", []string{"version"})
+			got := c.version(context.Background(), versionProbeTimeout, "caddy", []string{"version"})
 			want := target.KnownStatus
 			if size > 4096 {
 				want = target.Unknown

@@ -102,6 +102,8 @@ func deployLegs(t *testing.T, e env, guest *vm) {
 		{"enroll", func(t *testing.T) { enroll(t, c, e.deployKey) }},
 		{"trust-caddy-ca", func(t *testing.T) { seedCaddyCA(t, guest, e.caddyCA) }},
 		{"permissions", func(t *testing.T) { allow(t, c, e.registry) }},
+		{"plan-without-login", func(t *testing.T) { planWithoutLogin(t, c, specs, e.v1) }},
+		{"registry-login", func(t *testing.T) { registryLogin(t, c, e.registry) }},
 		deployLeg(c, specs, "deploy-v1", e.v1, fixtureReply{"v1", "first"}),
 		deployLeg(c, specs, "deploy-v2-image", e.v2, fixtureReply{"v2", "first"}),
 		deployLeg(c, specs, "deploy-v2-config", e.v2, fixtureReply{"v2", "second"}),
@@ -117,6 +119,8 @@ func undoLegs(t *testing.T, e env, guest *vm) {
 	runLegs(t, []leg{
 		{"boot", func(t *testing.T) { guest.boot(t, owner, e.guest) }},
 		{"enroll", func(t *testing.T) { enroll(t, c, e.deployKey) }},
+		// Undo must also remove a stored login, which lives in /etc/brine.
+		{"registry-login", func(t *testing.T) { registryLogin(t, c, e.registry) }},
 		{"undo", func(t *testing.T) { undo(t, c) }},
 	})
 }
@@ -126,6 +130,35 @@ func allow(t *testing.T, c client, reg registry) {
 	applied := c.json(t, 5*time.Minute, "permissions", "apply", "--admin", c.admin, "--plan-id", field(t, plan, "plan", "id"), "--idempotency-key", idempotencyKey(t))
 	if state := field(t, applied, "operation", "state"); state != "succeeded" {
 		t.Fatalf("permissions operation %s", state)
+	}
+}
+
+// planWithoutLogin proves the registry refuses anonymous reads through Brine
+// itself: planning a private image with no stored login names the remedy.
+func planWithoutLogin(t *testing.T, c client, specs, image string) {
+	path := filepath.Join(specs, "no-login.toml")
+	writeFile(t, path, fixtureSpec(image, "first"), 0o600)
+	if code := c.refusal(t, 5*time.Minute, "plan", path); code != "registry_credentials_required" {
+		t.Fatalf("plan without a registry login failed with %q, want registry_credentials_required", code)
+	}
+}
+
+// registryLogin stores the smoke registry's login on the guest. The password
+// goes on stdin and must not come back in any output.
+func registryLogin(t *testing.T, c client, reg registry) {
+	data := c.jsonInput(t, 5*time.Minute, []byte(reg.password+"\n"), "registry-login", reg.host(), "--username", reg.username, "--admin", c.admin)
+	if field(t, data, "registry") != reg.host() || data["changed"] != true {
+		t.Fatalf("registry login result %v", data)
+	}
+	stored := c.guest.mustRoot(t, "stat -c '%U:%G %a %h' /etc/brine/registry-auth.json")
+	if strings.TrimSpace(stored) != "root:brine 640 1" {
+		t.Fatalf("registry auth file is %q, want root:brine 640 1", stored)
+	}
+	if out, err := c.guest.root(t, time.Minute, "runuser -u brine -- cat /etc/brine/registry-auth.json > /dev/null"); err != nil {
+		t.Fatalf("runner cannot read the registry auth file: %v\n%s", err, out)
+	}
+	if out, err := c.guest.root(t, time.Minute, "runuser -u brine -- sh -c ': >> /etc/brine/registry-auth.json'"); err == nil {
+		t.Fatalf("runner can write the registry auth file\n%s", out)
 	}
 }
 
@@ -152,6 +185,9 @@ func undo(t *testing.T, c client) {
 	out := c.enroll(t, "--undo")
 	if !strings.Contains(out, "Enrollment removed and runner absence verified.") {
 		t.Fatalf("undo did not verify removal:\n%s", out)
+	}
+	if out, err := c.guest.root(t, time.Minute, "test ! -e /etc/brine"); err != nil {
+		t.Fatalf("undo left /etc/brine behind: %v\n%s", err, out)
 	}
 	if out, err := c.guest.root(t, time.Minute, "getent passwd brine"); err == nil {
 		t.Fatalf("runner account still present: %s", out)

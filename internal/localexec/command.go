@@ -48,6 +48,9 @@ type Command struct {
 	Mutation    bool
 	OutputLimit int
 	StderrTail  bool
+	// ExtraFiles are inherited by the child as descriptors 3 and up. Only
+	// RunInput passes them.
+	ExtraFiles []*os.File
 }
 type Result struct {
 	Stdout, Stderr string
