@@ -17,41 +17,46 @@ type releasePlan struct {
 	Desired policy.Desired
 }
 
-func (r Reader) udpState(ctx context.Context, snapshot target.Snapshot) *plan.BrineState {
+func (r Reader) udpState(ctx context.Context, snapshot target.Snapshot) (*plan.BrineState, error) {
 	if r.Store == nil {
-		return nil
+		return nil, nil
 	}
 	generation := uint64(0)
 	if snapshot.Generation.Status == target.KnownStatus && snapshot.Generation.Value != nil {
 		generation = *snapshot.Generation.Value
 	}
-	state, err := bounded(ctx, ProbeTimeout, func(ctx context.Context) (plan.BrineState, error) {
+	loaded, err := factOrMismatch(ctx, func(ctx context.Context) (plan.BrineState, error) {
 		return r.Store.LoadBrineState(ctx, snapshot.Identity, generation)
 	})
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return &state
+	return loaded.Value, nil
 }
 
-func (r Reader) udpRemnants(ctx context.Context, snapshot target.Snapshot, state *plan.BrineState, a *App) {
+func (r Reader) udpRemnants(ctx context.Context, snapshot target.Snapshot, state *plan.BrineState, a *App) error {
 	candidates := a.UDPRemnants
 	a.UDPRemnants = nil
 	if r.Store == nil {
-		return
+		return nil
 	}
-	history, err := bounded(ctx, ProbeTimeout, func(ctx context.Context) (store.UDPHistory, error) { return r.Store.UDPHistory(ctx, a.Name) })
-	candidates = append(candidates, history.Endpoints...)
-	if err != nil || !history.Complete {
+	loaded, err := factOrMismatch(ctx, func(ctx context.Context) (store.UDPHistory, error) {
+		return r.Store.UDPHistory(ctx, a.Name)
+	})
+	if err != nil {
+		return err
+	}
+	if loaded.Value == nil || !loaded.Value.Complete {
 		markUDPUnknown(a)
-		return
+		return nil
 	}
+	candidates = append(candidates, loaded.Value.Endpoints...)
 	if len(candidates) == 0 {
-		return
+		return nil
 	}
 	if snapshot.UDPSockets.Value == nil || snapshot.UDPSockets.Status != target.KnownStatus || state == nil || state.UDP == nil {
 		markUDPUnknown(a)
-		return
+		return nil
 	}
 	seen := map[plan.UDPEndpoint]bool{}
 	for _, endpoint := range candidates {
@@ -63,6 +68,7 @@ func (r Reader) udpRemnants(ctx context.Context, snapshot target.Snapshot, state
 			a.UDPRemnants = append(a.UDPRemnants, endpoint)
 		}
 	}
+	return nil
 }
 
 func unexplainedUDPEndpoint(snapshot target.Snapshot, state plan.BrineState, endpoint plan.UDPEndpoint) bool {

@@ -35,7 +35,7 @@ func publicArchiveCall(t *testing.T, h archiveHost, runtime *Runtime, operation 
 		t.Fatal(err)
 	}
 	defer clear(raw)
-	request, err := dispatch.EncodeRequest(dispatch.Request{SchemaVersion: dispatch.SchemaVersion, Op: operation, RequestID: "archive-boundary", Args: raw})
+	request, err := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: dispatch.SchemaVersion, Op: operation, RequestID: "archive-boundary", Args: raw})
 	if err != nil {
 		t.Fatal(err)
 	}

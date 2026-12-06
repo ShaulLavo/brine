@@ -20,7 +20,7 @@ func TestPublicArchiveRequestsAreClosedAndTyped(t *testing.T) {
 		"archive_credentials_plan": `{"archive_id":"` + id + `","binding_id":"` + id + `","epoch_id":"` + key + `","expires_at":null}`,
 	}
 	for op, raw := range inputs {
-		request, err := EncodeRequest(Request{SchemaVersion: SchemaVersion, Op: op, RequestID: "archive-test", Args: json.RawMessage(raw)})
+		request, err := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: SchemaVersion, Op: op, RequestID: "archive-test", Args: json.RawMessage(raw)})
 		if err != nil {
 			t.Fatal("valid request refused", op, err)
 		}
@@ -64,7 +64,7 @@ func TestPublicArchivedCredentialWireRedactsAndBindsOriginalScope(t *testing.T) 
 		t.Fatal("archive secret entered metadata")
 	}
 	server := NewServer("fixture", nil).WithJobs(nil, func(context.Context, Class) error { return result.New(result.DispatchOperationRefused, nil) })
-	req, _ := EncodeRequest(Request{SchemaVersion: SchemaVersion, Op: "archive_credentials_set", RequestID: "archive-private", Args: wire})
+	req, _ := EncodeRequest(Request{Source: "fixture+test", SchemaVersion: SchemaVersion, Op: "archive_credentials_set", RequestID: "archive-private", Args: wire})
 	defer clear(req)
 	response, err := server.Handle(context.Background(), strings.NewReader(string(req)))
 	if err == nil || response.OK {

@@ -26,6 +26,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/quadlet"
 	"github.com/ShaulLavo/brine/internal/registryauth"
 	"github.com/ShaulLavo/brine/internal/replication"
+	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/secrets"
 	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
@@ -52,6 +53,9 @@ func Open(ctx context.Context, authenticated string) (_ *Runtime, err error) {
 	stateDir := runner.stateDir
 	gated, err := openState(ctx, stateDir, stateMutating)
 	if err != nil {
+		if result.HasCode(err, result.HostVersionMismatch) {
+			return nil, err
+		}
 		return nil, refuseStart(ops.StartControlStore, err)
 	}
 	state := gated.Store

@@ -31,8 +31,9 @@ type v38Expectations struct {
 	RecoveryOp      string `json:"recovery_operation"`
 }
 
-// probeMigration is the test-only step 38 -> 39. It adds an index, which the
-// catalog check allows, so the real open path accepts the migrated store.
+// probeMigration is a test-only step appended after production migrations
+// (currently 39 -> 40). It adds an index, which the catalog check allows, so
+// the real open path accepts the migrated store.
 func probeMigration(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, "CREATE INDEX migration_probe ON events (kind)")
 	return err
@@ -323,7 +324,9 @@ func TestV38FixtureKeepsCommittedFramesInWAL(t *testing.T) {
 func TestStageUpgradeMigratesV38FixtureAndRollsBack(t *testing.T) {
 	dir, expect := loadV38Fixture(t)
 	before := dumpLive(t, dir)
-	useMigrations(t, probeMigration)
+	steps := append(slices.Clone(migrations), probeMigration)
+	wantVersion := baselineVersion + len(steps)
+	useMigrations(t, steps...)
 	if err := StageUpgrade(t.Context(), dir); err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +338,7 @@ func TestStageUpgradeMigratesV38FixtureAndRollsBack(t *testing.T) {
 		t.Fatal("staging changed the live store", version)
 	}
 	staged, version := dumpFile(t, filepath.Join(dir, UpgradeStageName))
-	if version != 39 || !equalDumps(staged, before) {
+	if version != wantVersion || !equalDumps(staged, before) {
 		t.Fatal("migration did not preserve every row", version)
 	}
 	info, err := os.Stat(filepath.Join(dir, UpgradeStageName))
@@ -487,7 +490,9 @@ func TestStageUpgradeRefusesUnknownVersions(t *testing.T) {
 }
 
 func TestInitializeAppliesMigrations(t *testing.T) {
-	useMigrations(t, probeMigration)
+	steps := append(slices.Clone(migrations), probeMigration)
+	wantVersion := baselineVersion + len(steps)
+	useMigrations(t, steps...)
 	dir := stateDir(t)
 	if err := Initialize(t.Context(), dir); err != nil {
 		t.Fatal(err)
@@ -496,9 +501,111 @@ func TestInitializeAppliesMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, version := dumpFile(t, filepath.Join(dir, controlFilename))
-	if version != 39 {
+	if version != wantVersion {
 		t.Fatal("fresh store skipped the migration", version)
 	}
+}
+
+// A migrated v39 store preserves every committed v38 record and fails closed
+// for every open/check entry point of a schema-38 binary (v0.1.76-dev, v0.1.77)
+// without mutating the store directory.
+func TestMigratedV39StoreFencesLegacyV38ReadersAndWriters(t *testing.T) {
+	ctx := t.Context()
+	dir, expect := loadV38Fixture(t)
+	before := dumpLive(t, dir)
+	if err := StageUpgrade(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	publishStaged(t, dir)
+	migrated, version := dumpFile(t, filepath.Join(dir, controlFilename))
+	if version != 39 || !equalDumps(migrated, before) {
+		t.Fatalf("migrated store version=%d changed rows", version)
+	}
+	if err := CheckInitialized(ctx, dir); err != nil {
+		t.Fatal("v39 CheckInitialized failed:", err)
+	}
+	readFixtureRecords(t, dir, expect)
+
+	// Checkpointed v39 store (no WAL): schema-38 binary fails closed cleanly.
+	assertLegacyV38Fenced(t, dir, "checkpointed")
+
+	// Live-WAL v39 store: a v39 write leaves control.db-wal on disk while
+	// schema-38 binary still fails closed without touching the store.
+	writeV39LiveWAL(t, dir)
+	assertLegacyV38Fenced(t, dir, "live_wal")
+}
+
+func writeV39LiveWAL(t *testing.T, dir string) {
+	t.Helper()
+	ctx := t.Context()
+	db, err := openControlDB(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.ExecContext(ctx, "PRAGMA wal_autocheckpoint=0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE target SET store_revision = store_revision + 1 WHERE singleton = 1"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(filepath.Join(dir, controlFilename+"-wal"))
+	if err != nil || info.Size() == 0 {
+		t.Fatalf("expected non-empty live v39 WAL: info=%v err=%v", info, err)
+	}
+}
+
+func assertLegacyV38Fenced(t *testing.T, dir, label string) {
+	t.Helper()
+	ctx := t.Context()
+	t.Run(label, func(t *testing.T) {
+		useMigrations(t)
+		before := quickCheckFiles(t, dir)
+		attempts := []struct {
+			name string
+			run  func() error
+		}{
+			{"CheckInitialized", func() error { return CheckInitialized(ctx, dir) }},
+			{"OpenReadOnly", func() error { return closeOpenedStore(OpenReadOnly(ctx, dir)) }},
+			{"OpenReadWrite", func() error { return closeOpenedStore(OpenReadWrite(ctx, dir)) }},
+			{"OpenSnapshotReadOnly", func() error { return closeOpenedStore(OpenSnapshotReadOnly(ctx, dir)) }},
+			{"OpenPreviewReadOnly", func() error { return closeOpenedStore(OpenPreviewReadOnly(ctx, dir)) }},
+		}
+		for _, attempt := range attempts {
+			assertLegacyV38Refusal(t, attempt.name, dir, before, attempt.run)
+		}
+	})
+}
+
+func closeOpenedStore(s *Store, err error) error {
+	if s != nil {
+		return errors.Join(err, s.Close())
+	}
+	return err
+}
+
+func assertLegacyV38Refusal(t *testing.T, name, dir string, before map[string]string, run func() error) {
+	t.Helper()
+	err := run()
+	var schemaErr *SchemaError
+	if !errors.As(err, &schemaErr) || schemaErr.Version != 39 {
+		t.Fatalf("%s returned %v, want *SchemaError{Version: 39}", name, err)
+	}
+	if after := quickCheckFiles(t, dir); !equalStringMaps(before, after) {
+		t.Fatalf("%s mutated v39 store directory: before=%v after=%v", name, mapKeys(before), mapKeys(after))
+	}
+}
+
+func equalStringMaps(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
 }
 
 func equalDumps(a, b map[string][]string) bool {
