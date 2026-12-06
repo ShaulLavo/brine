@@ -56,10 +56,12 @@ func TestSmoke(t *testing.T) {
 	}
 
 	registryCA := newAuthority(t, "brine smoke registry CA", registryName, 0)
+	backupCA := newAuthority(t, "brine smoke backup CA", backupName, 0)
 	// Caddy signs its own intermediate under this root for the .localhost sites.
 	caddyCA := newAuthority(t, "brine smoke Caddy local CA", "localhost", 1)
 	publicReg := startRegistry(t, root, runID, "public", registryCA, false)
 	privateReg := startRegistry(t, root, runID, "private", registryCA, true)
+	backups := startBackupStore(t, backupCA)
 	v1 := publicReg.pushFixture(t, buildFixture(t, root, "v1"), "v1")
 	v2 := privateReg.pushFixture(t, buildFixture(t, root, "v2"), "v2")
 
@@ -69,11 +71,12 @@ func TestSmoke(t *testing.T) {
 		baseline:        baseline,
 		fault:           fault,
 		sshConfig:       writeSSHConfig(t, root, adminKey, deployVM, undoVM),
-		guest:           guestConfig{image: image, adminKey: strings.TrimSpace(string(adminPublic)), trusted: []authority{registryCA, caddyCA}},
+		guest:           guestConfig{image: image, adminKey: strings.TrimSpace(string(adminPublic)), trusted: []authority{registryCA, backupCA, caddyCA}},
 		deployKey:       filepath.Join(root, "deploy.pub"),
 		caddyCA:         caddyCA,
 		publicRegistry:  publicReg,
 		privateRegistry: privateReg,
+		backups:         backups,
 		v1:              v1,
 		v2:              v2,
 	}
@@ -90,6 +93,7 @@ type env struct {
 	caddyCA                                       authority
 	publicRegistry                                registry
 	privateRegistry                               registry
+	backups                                       backupStore
 	v1, v2                                        string
 }
 
@@ -118,12 +122,19 @@ func deployLegs(t *testing.T, e env, guest *vm) {
 		{"rollback-to-baseline", func(t *testing.T) { rollBackToBaseline(t, c, e.fault, fixtureReply{"v1", "first"}) }},
 		{"upgrade", func(t *testing.T) { upgradeWhileFenced(t, c, source, fixtureReply{"v1", "first"}) }},
 		{"upgrade-again", func(t *testing.T) { upgradeAgain(t, c, source) }},
-		{"permissions-private", func(t *testing.T) { allowRegistry(t, c, e.privateRegistry) }},
+		{"permissions-private", func(t *testing.T) { allow(t, c, e.privateRegistry, persistentDomain) }},
 		{"plan-without-login", func(t *testing.T) { planWithoutLogin(t, c, specs, e.v2) }},
 		{"registry-login", func(t *testing.T) { registryLogin(t, c, e.privateRegistry) }},
 		deployLeg(c, specs, "deploy-v2-image", e.v2, fixtureReply{"v2", "first"}),
 		deployLeg(c, specs, "deploy-v2-config", e.v2, fixtureReply{"v2", "second"}),
 		{"rollback", func(t *testing.T) { rollback(t, c, fixtureReply{"v2", "first"}) }},
+		{"persistent-policy", func(t *testing.T) { configurePersistentHost(t, guest, e.backups) }},
+		{"deploy-persistent", func(t *testing.T) {
+			deployPersistent(t, c, specs, e.v2, e.backups, fixtureReply{"v2", "persistent"})
+		}},
+		{"fence-persistent", func(t *testing.T) {
+			fencePersistentDuringUpgrade(t, c, e.fault, fixtureReply{"v2", "first"}, fixtureReply{"v2", "persistent"})
+		}},
 	})
 }
 
@@ -151,10 +162,6 @@ func allow(t *testing.T, c client, reg registry, domains ...string) {
 	if state := field(t, applied, "operation", "state"); state != "succeeded" {
 		t.Fatalf("permissions operation %s", state)
 	}
-}
-
-func allowRegistry(t *testing.T, c client, reg registry) {
-	allow(t, c, reg)
 }
 
 // planWithoutLogin proves the registry refuses anonymous reads through Brine
@@ -247,14 +254,20 @@ type fixtureReply struct {
 	Message string `json:"message"`
 }
 
-// probe fetches the app through Caddy on the guest, verifying TLS against
-// the guest's trust store, and checks which image and configuration answer.
+// probe fetches the stateless fixture app through Caddy on the guest,
+// verifying TLS against the guest's trust store, and checks which image and
+// configuration answer.
 func probe(t *testing.T, guest *vm, want fixtureReply) {
 	t.Helper()
-	out := guest.mustRoot(t, "curl -fsS --max-time 10 --resolve "+domain+":443:127.0.0.1 https://"+domain+"/")
+	probeDomain(t, guest, domain, want)
+}
+
+func probeDomain(t *testing.T, guest *vm, host string, want fixtureReply) {
+	t.Helper()
+	out := guest.mustRoot(t, "curl -fsS --max-time 10 --resolve "+host+":443:127.0.0.1 https://"+host+"/")
 	var got fixtureReply
 	if err := json.Unmarshal([]byte(out), &got); err != nil || got != want {
-		t.Fatalf("app answered %q, want %+v", out, want)
+		t.Fatalf("app at %s answered %q, want %+v", host, out, want)
 	}
 }
 

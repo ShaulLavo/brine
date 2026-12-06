@@ -108,15 +108,23 @@ func installedBuild(t *testing.T, g *vm) string {
 	return build
 }
 
-// upgradeWhileFenced holds a shared admission lease on the guest, like a
-// running worker, so the upgrade waits with admission closed. The app keeps
-// serving through the pause and after the upgrade.
-func upgradeWhileFenced(t *testing.T, c client, source string, want fixtureReply) {
-	g := c.guest
+// holdAdmissionLease acquires a shared lock on the host admission file in a
+// detached guest process so an upgrade closes admission and pauses until
+// leaseRelease is created.
+func holdAdmissionLease(t *testing.T, g *vm) {
+	t.Helper()
 	g.mustRoot(t, fmt.Sprintf(`rm -f %[1]s %[2]s
 setsid flock -s %[3]s sh -c 'touch %[1]s; while [ ! -e %[2]s ]; do sleep 0.2; done' > /dev/null 2>&1 < /dev/null &`, leaseHeld, leaseRelease, admissionLock))
 	t.Cleanup(func() { _, _ = g.root(t, time.Minute, "touch "+leaseRelease) })
 	awaitGuest(t, g, "test -e "+leaseHeld, nil)
+}
+
+// upgradeWhileFenced holds a shared admission lease on the guest, like a
+// running worker, so the upgrade waits with admission closed while the
+// stateless app keeps serving through the pause.
+func upgradeWhileFenced(t *testing.T, c client, source string, want fixtureReply) {
+	g := c.guest
+	holdAdmissionLease(t, g)
 
 	upgrade := startCommand(t, c.command, 15*time.Minute, "upgrade", "--admin", c.admin, "--host-binary", c.binary, "--target", c.target, "--json", "--no-input")
 	failed := func(err error) {
@@ -151,6 +159,65 @@ setsid flock -s %[3]s sh -c 'touch %[1]s; while [ ! -e %[2]s ]; do sleep 0.2; do
 	probe(t, g, want)
 	assertUpgradeSettled(t, g)
 	g.mustRoot(t, fmt.Sprintf(`printf '%%s  /usr/local/bin/brine\n' %s | sha256sum -c --status`, envelope.Data.Build))
+}
+
+// fencePersistentDuringUpgrade exercises the installed binary's own
+// ExecStartPre writer-permit gate during a live upgrade fence. Holding a
+// shared admission lease pauses a fault-binary upgrade with admission closed:
+// the stateless app keeps serving, restarting the persistent systemd unit
+// fails closed into the failed state, releasing the lease rolls the fault
+// build back to the installed binary and reopens admission, and an explicit
+// Brine start brings the persistent app back online.
+func fencePersistentDuringUpgrade(t *testing.T, c client, fault string, wantStateless, wantPersistent fixtureReply) {
+	g := c.guest
+	before := installedBuild(t, g)
+	holdAdmissionLease(t, g)
+
+	upgrade := startCommand(t, c.command, 15*time.Minute, "upgrade", "--admin", c.admin, "--host-binary", fault, "--target", c.target, "--json", "--no-input")
+	awaitGuest(t, g, `grep -Eq '"open": *false' `+admissionState, upgrade)
+	probe(t, g, wantStateless)
+	assertPersistentRestartRefused(t, g, upgrade)
+	g.mustRoot(t, "touch "+leaseRelease)
+	select {
+	case <-upgrade.done:
+	case <-time.After(10 * time.Minute):
+		stdout, stderr := upgrade.output()
+		t.Fatalf("fault upgrade still running after lease release: %v\nstdout: %s\nstderr: %s", upgrade.stop(), stdout, stderr)
+	}
+	stdout, stderr := upgrade.output()
+	var envelope struct {
+		OK    bool           `json:"ok"`
+		Error map[string]any `json:"error"`
+	}
+	if upgrade.err == nil || json.Unmarshal(stdout, &envelope) != nil || envelope.OK || envelope.Error == nil {
+		t.Fatalf("fault upgrade did not roll back with an error envelope: %v\nstdout: %s\nstderr: %s", upgrade.err, stdout, stderr)
+	}
+	details, _ := envelope.Error["details"].(map[string]any)
+	if envelope.Error["code"] != "upgrade_rolled_back" || details["step"] != "verify" {
+		t.Fatalf("fault upgrade did not roll back at verify: %v", envelope.Error)
+	}
+	if after := installedBuild(t, g); after != before {
+		t.Fatalf("rollback left %s installed, want %s", after, before)
+	}
+	assertUpgradeSettled(t, g)
+	probe(t, g, wantStateless)
+	if out, err := runnerSystemctl(t, g, "is-active", persistentApp+".service"); err == nil {
+		t.Fatalf("persistent app became active before explicit start:\n%s", out)
+	}
+	startPersistent(t, c, wantPersistent)
+	probe(t, g, wantStateless)
+}
+
+// assertPersistentRestartRefused restarts the persistent app's systemd unit
+// while the upgrade fence is closed and checks that ExecStartPre fails closed
+// and systemd's restart attempts settle in the failed state.
+func assertPersistentRestartRefused(t *testing.T, g *vm, upgrade *running) {
+	t.Helper()
+	if out, err := runnerSystemctl(t, g, "restart", persistentApp+".service"); err == nil {
+		t.Fatalf("persistent app restarted while the upgrade fence was closed:\n%s", out)
+	}
+	checkFailed := fmt.Sprintf(`uid=$(id -u brine) && [ "$(runuser -u brine -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" systemctl --user show -p ActiveState --value %s.service)" = "failed" ]`, persistentApp)
+	awaitGuest(t, g, checkFailed, upgrade)
 }
 
 // running is a started command. Its output is read only after it exited,
