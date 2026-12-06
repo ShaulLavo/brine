@@ -870,3 +870,76 @@ func TestResolveIsolatesGitArchiveFromLocalInfoAttributes(t *testing.T) {
 		t.Fatalf("kept.txt missing from archive: %+v", fake.buildContextModes)
 	}
 }
+
+func TestResolveRefusesChainedSymlinkRetargetingDockerfile(t *testing.T) {
+	repoDir := t.TempDir()
+	initGitRepo(t, repoDir, map[string]string{
+		"brine.toml":     "schema_version = 1\n",
+		"ctx/main.go":    "package main\n",
+		"old/Dockerfile": "FROM scratch\nLABEL ver=old\n",
+		"new/Dockerfile": "FROM scratch\nLABEL ver=new\n",
+	})
+	indirectPath := filepath.Join(repoDir, "indirect")
+	if err := os.Symlink("old/Dockerfile", indirectPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("indirect", filepath.Join(repoDir, "Dockerfile")); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repoDir, "add", "indirect", "Dockerfile")
+	runGitCmd(t, repoDir, "commit", "-m", "add chained dockerfile symlinks")
+
+	// Uncommittedly retarget only the second hop ("indirect").
+	if err := os.Remove(indirectPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("new/Dockerfile", indirectPath); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: "sha256:" + strings.Repeat("7", 64)}
+	builder := testBuilder(fake)
+	req := Request{
+		Target:   "vps",
+		App:      "demo",
+		SpecPath: filepath.Join(repoDir, "brine.toml"),
+		Build:    spec.BuildConfig{Context: "ctx", Dockerfile: "Dockerfile", Repository: "ghcr.io/example/demo"},
+		Platform: "linux/amd64",
+		CacheDir: filepath.Join(t.TempDir(), "builds"),
+	}
+	_, err := builder.Resolve(context.Background(), req)
+	if !result.HasCode(err, result.BuildContextDirty) {
+		t.Fatalf("chained symlink retarget err = %v, want build_context_dirty", err)
+	}
+	if fake.callCount() != 0 {
+		t.Fatalf("expected 0 podman calls on dirty chained symlink, got %d", fake.callCount())
+	}
+}
+
+func TestResolveAllowsDirtySiblingDirectoryOutsideNestedContext(t *testing.T) {
+	repoDir := t.TempDir()
+	initGitRepo(t, repoDir, map[string]string{
+		"brine.toml":              "schema_version = 1\n",
+		"services/api/Dockerfile": "FROM scratch\n",
+		"services/api/main.go":    "package main\n",
+		"services/web/index.html": "<h1>web</h1>\n",
+	})
+	if err := os.WriteFile(filepath.Join(repoDir, "services", "web", "dirty.txt"), []byte("uncommitted\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: "sha256:" + strings.Repeat("8", 64)}
+	builder := testBuilder(fake)
+	req := Request{
+		Target:   "vps",
+		App:      "api",
+		SpecPath: filepath.Join(repoDir, "brine.toml"),
+		Build:    spec.BuildConfig{Context: "services/api", Dockerfile: "services/api/Dockerfile", Repository: "ghcr.io/example/api"},
+		Platform: "linux/amd64",
+		CacheDir: filepath.Join(t.TempDir(), "builds"),
+	}
+	res, err := builder.Resolve(context.Background(), req)
+	if err != nil || res.Cached {
+		t.Fatalf("dirty sibling services/web blocked services/api deploy: res=%+v err=%v", res, err)
+	}
+}

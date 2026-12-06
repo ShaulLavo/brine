@@ -26,6 +26,7 @@ const (
 	defaultPushTimeout  = 10 * time.Minute
 	maxTokenFileBytes   = 256
 	maxArchiveBytes     = 2 << 30
+	maxSymlinkHops      = 40
 )
 
 var (
@@ -100,10 +101,9 @@ type gitInputs struct {
 
 type resolvedBuildPaths struct {
 	specDir        string
-	cfgContext     string
-	cfgDockerfile  string
 	evalContext    string
 	evalDockerfile string
+	symlinkHops    []string
 }
 
 // Resolve checks git cleanliness, consults the client build record cache, and runs
@@ -213,18 +213,16 @@ func resolvePaths(specPath string, cfg spec.BuildConfig) (resolvedBuildPaths, er
 	if err != nil {
 		return resolvedBuildPaths{}, result.New(result.InvalidUsage, err)
 	}
-	contextPath := filepath.Join(specDir, filepath.FromSlash(cfg.Context))
-	evalContext, err := filepath.EvalSymlinks(contextPath)
-	if err != nil || !withinDir(specDir, evalContext) {
+	evalContext, ctxHops, err := resolvePathWithHops(specDir, cfg.Context)
+	if err != nil {
 		return resolvedBuildPaths{}, result.New(result.InvalidUsage, errors.New("build context is missing or escapes spec directory"))
 	}
 	ctxInfo, err := os.Stat(evalContext)
 	if err != nil || !ctxInfo.IsDir() {
 		return resolvedBuildPaths{}, result.New(result.InvalidUsage, errors.New("build context is not a directory"))
 	}
-	dockerfilePath := filepath.Join(specDir, filepath.FromSlash(cfg.Dockerfile))
-	evalDockerfile, err := filepath.EvalSymlinks(dockerfilePath)
-	if err != nil || !withinDir(specDir, evalDockerfile) {
+	evalDockerfile, dfHops, err := resolvePathWithHops(specDir, cfg.Dockerfile)
+	if err != nil {
 		return resolvedBuildPaths{}, result.New(result.InvalidUsage, errors.New("build dockerfile is missing or escapes spec directory"))
 	}
 	dfInfo, err := os.Stat(evalDockerfile)
@@ -233,11 +231,84 @@ func resolvePaths(specPath string, cfg spec.BuildConfig) (resolvedBuildPaths, er
 	}
 	return resolvedBuildPaths{
 		specDir:        specDir,
-		cfgContext:     contextPath,
-		cfgDockerfile:  dockerfilePath,
 		evalContext:    evalContext,
 		evalDockerfile: evalDockerfile,
+		symlinkHops:    append(ctxHops, dfHops...),
 	}, nil
+}
+
+// resolvePathWithHops resolves rel inside specDir component by component,
+// returning the final symlink-free path and every symlink hop traversed
+// (including chained symlinks) without adding ordinary parent directories.
+func resolvePathWithHops(specDir, rel string) (string, []string, error) {
+	queue := splitSlashParts(rel)
+	cur := specDir
+	var hops []string
+	followed := 0
+	for len(queue) > 0 {
+		part := queue[0]
+		queue = queue[1:]
+		if part == ".." {
+			cur = filepath.Dir(cur)
+			if !withinDir(specDir, cur) {
+				return "", nil, errors.New("path escapes spec directory")
+			}
+			continue
+		}
+		next := filepath.Join(cur, part)
+		if !withinDir(specDir, next) {
+			return "", nil, errors.New("path escapes spec directory")
+		}
+		info, err := os.Lstat(next)
+		if err != nil {
+			return "", nil, err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		followed++
+		if followed > maxSymlinkHops {
+			return "", nil, errors.New("too many symlink hops")
+		}
+		hops = append(hops, next)
+		cur, queue, err = stepSymlinkHop(specDir, cur, next, queue)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	return cur, hops, nil
+}
+
+func stepSymlinkHop(specDir, baseDir, linkPath string, rest []string) (string, []string, error) {
+	target, err := os.Readlink(linkPath)
+	if err != nil {
+		return "", nil, err
+	}
+	if !filepath.IsAbs(target) {
+		return baseDir, append(splitSlashParts(target), rest...), nil
+	}
+	clean := filepath.Clean(target)
+	if !withinDir(specDir, clean) {
+		return "", nil, errors.New("symlink target escapes spec directory")
+	}
+	rel, err := filepath.Rel(specDir, clean)
+	if err != nil {
+		return "", nil, err
+	}
+	return specDir, append(splitSlashParts(filepath.ToSlash(rel)), rest...), nil
+}
+
+func splitSlashParts(p string) []string {
+	raw := strings.Split(filepath.ToSlash(p), "/")
+	out := make([]string, 0, len(raw))
+	for _, part := range raw {
+		if part == "" || part == "." {
+			continue
+		}
+		out = append(out, part)
+	}
+	return out
 }
 
 func withinDir(root, candidate string) bool {
@@ -330,12 +401,12 @@ func (b Builder) gitRepositoryMeta(ctx context.Context, gitPath, dir string) (st
 	return gitCommonDir, format, nil
 }
 
-// gitStatusPathspecs covers both resolved targets and configured lexical paths
-// (including intermediate components from specDir), so an uncommitted symlink
-// change on Dockerfile or context cannot slip past git status.
+// gitStatusPathspecs covers the resolved build targets plus every symlink hop
+// traversed from specDir, without adding recursive scopes for ordinary parent
+// directories.
 func gitStatusPathspecs(repoRoot string, paths resolvedBuildPaths, archiveSpecs []string) ([]string, error) {
 	seen := map[string]struct{}{}
-	out := make([]string, 0, len(archiveSpecs)+4)
+	out := make([]string, 0, len(archiveSpecs)+len(paths.symlinkHops))
 	add := func(spec string) {
 		if _, ok := seen[spec]; ok {
 			return
@@ -346,45 +417,16 @@ func gitStatusPathspecs(repoRoot string, paths resolvedBuildPaths, archiveSpecs 
 	for _, s := range archiveSpecs {
 		add(s)
 	}
-	for _, candidate := range []string{paths.cfgContext, paths.cfgDockerfile} {
-		prefixes, err := gitPrefixesFromSpecDir(repoRoot, paths.specDir, candidate)
+	for _, hop := range paths.symlinkHops {
+		if !withinDir(repoRoot, hop) {
+			return nil, result.New(result.BuildContextDirty, errors.New("build symlink hop escapes git repository"))
+		}
+		rel, err := filepath.Rel(repoRoot, hop)
 		if err != nil {
-			return nil, err
+			return nil, result.New(result.BuildContextDirty, err)
 		}
-		for _, prefix := range prefixes {
-			add(prefix)
-		}
+		add(filepath.ToSlash(rel))
 	}
-	return out, nil
-}
-
-func gitPrefixesFromSpecDir(repoRoot, specDir, target string) ([]string, error) {
-	if !withinDir(repoRoot, target) {
-		return nil, result.New(result.BuildContextDirty, errors.New("configured build path escapes git repository"))
-	}
-	relToSpec, err := filepath.Rel(specDir, target)
-	if err != nil {
-		return nil, result.New(result.BuildContextDirty, err)
-	}
-	relRepo, err := filepath.Rel(repoRoot, target)
-	if err != nil {
-		return nil, result.New(result.BuildContextDirty, err)
-	}
-	parts := strings.Split(filepath.ToSlash(relToSpec), "/")
-	cur := specDir
-	out := make([]string, 0, len(parts)+1)
-	for _, part := range parts {
-		if part == "" || part == "." {
-			continue
-		}
-		cur = filepath.Join(cur, part)
-		rel, relErr := filepath.Rel(repoRoot, cur)
-		if relErr != nil {
-			return nil, result.New(result.BuildContextDirty, relErr)
-		}
-		out = append(out, filepath.ToSlash(rel))
-	}
-	out = append(out, filepath.ToSlash(relRepo))
 	return out, nil
 }
 
