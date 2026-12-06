@@ -68,7 +68,7 @@ func Initialize(ctx context.Context, stateDir string) error {
 	return ensureBootstrapLocks(ctx, dir)
 }
 
-// CheckInitialized verifies an enrolled v38 control store and its lock files
+// CheckInitialized verifies an enrolled control store and its lock files
 // without mutating database contents or imposing the preview snapshot byte cap.
 // Checkpointed stores without control.db-wal are checked immutably with zero
 // sidecars; when control.db-wal is already present, opening read-only can

@@ -44,13 +44,10 @@ var errStageUnfenced = errors.New("staging needs closed admission and the exclus
 // the installed file's content says, so a test can install a binary that
 // predates the source and build fields, or one that cannot answer.
 type testHost struct {
-	root             string
-	stageErr         error
-	procRoot         string
-	strictProc       bool
-	drainReplacedErr error
-	checkStoreCalls  int
-	followUpCalls    int
+	root            string
+	stageErr        error
+	checkStoreCalls int
+	followUpCalls   int
 }
 
 func (h *testHost) path(name string) string { return filepath.Join(h.root, name) }
@@ -120,22 +117,6 @@ func (h *testHost) Drain(ctx context.Context) (Lease, error) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-}
-
-func (h *testHost) DrainReplaced(ctx context.Context, binaryPath string) error {
-	if h.drainReplacedErr != nil {
-		return h.drainReplacedErr
-	}
-	uid, _, err := h.Runner()
-	if err != nil {
-		return err
-	}
-	procRoot := h.procRoot
-	if procRoot == "" {
-		procRoot = "/proc"
-	}
-	strict := h.strictProc || os.Geteuid() == 0
-	return drainReplacedProcesses(ctx, procRoot, binaryPath, uid, strict)
 }
 
 // lease mimics an admitted request: a shared flock plus an open marker.
@@ -216,8 +197,6 @@ func (h *testHost) Ping(context.Context) (dispatch.PingData, error) {
 	}
 	ping := dispatch.PingData{ServerVersion: "0.1.77", ProtocolVersions: []int{1}}
 	switch {
-	case bytes.HasPrefix(raw, []byte("\x7fELF")):
-		return ping, nil
 	case strings.Contains(string(raw), "broken"):
 		return dispatch.PingData{}, errors.New("installed binary did not answer")
 	case strings.Contains(string(raw), "version-only"):
@@ -380,12 +359,74 @@ func assertPair(t *testing.T, f *fixture, upgraded bool) {
 	if uploads, err := os.ReadDir(f.engine.Paths.StageDir()); err != nil || len(uploads) != 0 {
 		t.Fatal("upgrade left uploads", uploads, err)
 	}
-	if err := store.CheckInitialized(t.Context(), f.engine.Paths.StateDir); err != nil {
+	if upgraded {
+		assertUpgradedStore(t, f.engine.Paths.StateDir)
+		return
+	}
+	assertLegacyV38Store(t, f.engine.Paths.StateDir)
+}
+
+const wantReleaseHistory = "hello:01a245a9ba35b336f5017001b438deb982b3e706ccaa:01a245a9ba0d268192dfd7c434537c0b1e4114d07944"
+
+func assertUpgradedStore(t *testing.T, stateDir string) {
+	t.Helper()
+	if err := store.CheckInitialized(t.Context(), stateDir); err != nil {
 		t.Fatal(err)
 	}
-	if rows := liveRows(t, f.engine.Paths.StateDir); !strings.Contains(rows, "hello:01a245a9ba35b336f5017001b438deb982b3e706ccaa:01a245a9ba0d268192dfd7c434537c0b1e4114d07944") {
+	if rows := liveRows(t, stateDir); !strings.Contains(rows, wantReleaseHistory) {
 		t.Fatal("release history lost", rows)
 	}
+}
+
+func assertLegacyV38Store(t *testing.T, stateDir string) {
+	t.Helper()
+	var schemaErr *store.SchemaError
+	if err := store.CheckInitialized(t.Context(), stateDir); !errors.As(err, &schemaErr) || schemaErr.Version != 38 {
+		t.Fatalf("expected v39 CheckInitialized to fence restored v38 store, got %v", err)
+	}
+	if rows := liveV38Rows(t, stateDir); !strings.Contains(rows, wantReleaseHistory) {
+		t.Fatal("v38 release history lost", rows)
+	}
+}
+
+func liveV38Rows(t *testing.T, dir string) string {
+	t.Helper()
+	u := url.URL{Scheme: "file", Path: filepath.Join(dir, "control.db")}
+	q := u.Query()
+	q.Set("mode", "ro")
+	q.Add("_pragma", "query_only(ON)")
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var version int
+	if err := db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 38 {
+		t.Fatalf("legacy store user_version=%d err=%v", version, err)
+	}
+	var check string
+	if err := db.QueryRowContext(t.Context(), "PRAGMA quick_check").Scan(&check); err != nil || check != "ok" {
+		t.Fatalf("legacy store quick_check=%q err=%v", check, err)
+	}
+	rows, err := db.QueryContext(t.Context(), `SELECT a.name, r.id, COALESCE(r.previous_id, '')
+		FROM apps a JOIN releases r ON r.id = a.current_release_id ORDER BY a.name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var b strings.Builder
+	for rows.Next() {
+		var app, cur, prev string
+		if err := rows.Scan(&app, &cur, &prev); err != nil {
+			t.Fatal(err)
+		}
+		b.WriteString(app + ":" + cur + ":" + prev + "\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
 }
 
 func upgradeCode(t *testing.T, err error) (result.Code, *result.UpgradeDiagnostics) {
@@ -447,17 +488,11 @@ func TestUpgradeMigrationErrorChangesNothing(t *testing.T) {
 
 func TestUpgradeRefusesLaunchAcceptedBeforeFence(t *testing.T) {
 	f := setup(t, t.TempDir(), newBinary)
-	s, err := store.OpenReadWrite(t.Context(), f.engine.Paths.StateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	accepted, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.Reconcile}, "deploy", "accepted-before-fence")
-	if err := errors.Join(err, s.Close()); err != nil {
-		t.Fatal(err)
-	}
-	_, err = f.engine.Run(t.Context(), f.req)
+	acceptedID := "op-accepted-before-fence"
+	insertV38Operation(t, f.engine.Paths.StateDir, acceptedID, "accepted-before-fence")
+	_, err := f.engine.Run(t.Context(), f.req)
 	code, details := upgradeCode(t, err)
-	if code != result.UpgradeRefused || details == nil || details.Step != StepFence || !slices.Equal(details.Operations, []string{accepted.ID}) {
+	if code != result.UpgradeRefused || details == nil || details.Step != StepFence || !slices.Equal(details.Operations, []string{acceptedID}) {
 		t.Fatal("accepted launch", err)
 	}
 	if !f.host.admissionOpen(t) {
@@ -646,12 +681,12 @@ func TestUpgradeRetryAfterRollbackReopenKeepsLaterWrites(t *testing.T) {
 	setup(t, root, brokenBinary+"source="+newSource+"\n")
 	killAt(t, root, "rollback_reopened")
 	f := reload(t, root)
-	sentinel := writeSentinel(t, f, "written-after-reopen")
+	sentinel := writeV38Sentinel(t, f, "op-written-after-reopen", "written-after-reopen")
 	_, err := f.engine.Run(t.Context(), f.req)
 	if code, _ := upgradeCode(t, err); code != result.UpgradeRolledBack {
 		t.Fatal("retry", err)
 	}
-	assertSentinel(t, f, sentinel)
+	assertV38Sentinel(t, f, sentinel)
 }
 
 // A record write whose directory sync fails may or may not have reached the
@@ -886,5 +921,48 @@ func assertSentinel(t *testing.T, f *fixture, id string) {
 	defer func() { _ = s.Close() }()
 	if _, err := s.GetOperation(t.Context(), id); err != nil {
 		t.Fatal("retry lost a write made after the reopen", err)
+	}
+}
+
+func insertV38Operation(t *testing.T, stateDir, id, key string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: filepath.Join(stateDir, "control.db")}).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	_, err = db.ExecContext(t.Context(),
+		`INSERT INTO operations (id, requester, idempotency_key, state, created_at, updated_at, kind, app, secret_ref)
+		 VALUES (?, 'deploy', ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', 'reconcile', '', '')`,
+		id, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeV38Sentinel(t *testing.T, f *fixture, id, key string) string {
+	t.Helper()
+	if !f.host.admissionOpen(t) {
+		t.Fatal("admission closed before the sentinel write")
+	}
+	insertV38Operation(t, f.engine.Paths.StateDir, id, key)
+	return id
+}
+
+func assertV38Sentinel(t *testing.T, f *fixture, id string) {
+	t.Helper()
+	u := url.URL{Scheme: "file", Path: filepath.Join(f.engine.Paths.StateDir, "control.db")}
+	q := u.Query()
+	q.Set("mode", "ro")
+	q.Add("_pragma", "query_only(ON)")
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var got string
+	if err := db.QueryRowContext(t.Context(), `SELECT id FROM operations WHERE id = ?`, id).Scan(&got); err != nil || got != id {
+		t.Fatalf("retry lost a v38 write made after the reopen: got=%q err=%v", got, err)
 	}
 }

@@ -114,14 +114,19 @@ func TestBindingReportsMismatchBeforeOpLookupOrArgDecode(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := &inventoryFake{}
-			server := NewServer("test", fake)
-			server.Binding = &Binding{Source: &own}
-			response, err := server.Handle(context.Background(), strings.NewReader(tc.raw))
-			if response.Error == nil || response.Error.Code != result.HostVersionMismatch || result.ExitCode(err) != 3 || fake.calls != 0 {
-				t.Fatalf("response=%+v err=%v calls=%d", response, err, fake.calls)
-			}
+			assertBindingMismatchBeforeLookup(t, own, tc.raw)
 		})
+	}
+}
+
+func assertBindingMismatchBeforeLookup(t *testing.T, own, raw string) {
+	t.Helper()
+	fake := &inventoryFake{}
+	server := NewServer("test", fake)
+	server.Binding = &Binding{Source: &own}
+	response, err := server.Handle(context.Background(), strings.NewReader(raw))
+	if response.Error == nil || response.Error.Code != result.HostVersionMismatch || result.ExitCode(err) != 3 || fake.calls != 0 {
+		t.Fatalf("response=%+v err=%v calls=%d", response, err, fake.calls)
 	}
 }
 
