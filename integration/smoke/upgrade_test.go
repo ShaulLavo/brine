@@ -209,8 +209,8 @@ func fencePersistentDuringUpgrade(t *testing.T, c client, fault string, wantStat
 }
 
 // assertPersistentRestartRefused restarts the persistent app's systemd unit
-// while the upgrade fence is closed and checks that ExecStartPre fails closed
-// and systemd's restart attempts settle in the failed state.
+// while the upgrade fence is closed and checks that ExecStartPre writer-permit
+// specifically exits nonzero before writer-attempt runs, settling in failed.
 func assertPersistentRestartRefused(t *testing.T, g *vm, upgrade *running) {
 	t.Helper()
 	if out, err := runnerSystemctl(t, g, "restart", persistentApp+".service"); err == nil {
@@ -218,6 +218,61 @@ func assertPersistentRestartRefused(t *testing.T, g *vm, upgrade *running) {
 	}
 	checkFailed := fmt.Sprintf(`uid=$(id -u brine) && [ "$(runuser -u brine -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" systemctl --user show -p ActiveState --value %s.service)" = "failed" ]`, persistentApp)
 	awaitGuest(t, g, checkFailed, upgrade)
+	out, err := runnerSystemctl(t, g, "show", "-p", "ExecStartPre", persistentApp+".service")
+	if err != nil {
+		t.Fatalf("inspect ExecStartPre for %s.service: %v\n%s", persistentApp, err, out)
+	}
+	assertWriterPermitFailedBeforeAttempt(t, string(out))
+}
+
+func assertWriterPermitFailedBeforeAttempt(t *testing.T, output string) {
+	t.Helper()
+	var permit, attempt map[string]string
+	for _, line := range strings.Split(output, "\n") {
+		fields, ok := parseExecStartPre(line)
+		if !ok || fields["path"] != "/usr/local/bin/brine" {
+			continue
+		}
+		argv := fields["argv[]"]
+		if strings.Contains(argv, "host writer-permit") {
+			permit = fields
+		}
+		if strings.Contains(argv, "host writer-attempt") {
+			attempt = fields
+		}
+	}
+	if permit == nil {
+		t.Fatalf("ExecStartPre missing writer-permit entry:\n%s", output)
+	}
+	if permit["pid"] == "" || permit["pid"] == "0" || permit["code"] != "exited" || permit["status"] == "" || permit["status"] == "0" || permit["status"] == "0/0" {
+		t.Fatalf("writer-permit did not exit nonzero (pid=%q code=%q status=%q):\n%s", permit["pid"], permit["code"], permit["status"], output)
+	}
+	if attempt == nil {
+		t.Fatalf("ExecStartPre missing writer-attempt entry:\n%s", output)
+	}
+	if attempt["pid"] != "0" || attempt["code"] != "(null)" {
+		t.Fatalf("writer-attempt unexpectedly ran (pid=%q code=%q status=%q):\n%s", attempt["pid"], attempt["code"], attempt["status"], output)
+	}
+}
+
+func parseExecStartPre(line string) (map[string]string, bool) {
+	body, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStartPre={")
+	if !ok {
+		return nil, false
+	}
+	body, ok = strings.CutSuffix(body, "}")
+	if !ok {
+		return nil, false
+	}
+	fields := map[string]string{}
+	for _, part := range strings.Split(body, ";") {
+		key, value, hasEq := strings.Cut(strings.TrimSpace(part), "=")
+		if !hasEq {
+			continue
+		}
+		fields[strings.TrimSpace(key)] = strings.TrimSpace(value)
+	}
+	return fields, true
 }
 
 // running is a started command. Its output is read only after it exited,

@@ -295,6 +295,13 @@ var upgradeSteps = map[string]bool{
 	hostupgrade.StepRollback: true, hostupgrade.StepReopen: true, hostupgrade.StepFollowUp: true, hostupgrade.StepInterrupted: true,
 }
 
+var upgradeReasons = map[string]bool{
+	"":                          true,
+	hostupgrade.ReasonDowngrade: true,
+	hostupgrade.ReasonInstalledVersionUnknown:   true,
+	hostupgrade.ReasonSameVersionSourceMismatch: true,
+}
+
 // decodeUpgradeFailure keeps the host's code and fixed step. Messages are
 // fixed per code, so they are checked, never shown from the wire. The second
 // error reports an invalid failure.
@@ -326,7 +333,7 @@ func decodeUpgradeFailure(raw []byte) (error, error) {
 }
 
 func validUpgradeDetails(details result.UpgradeDiagnostics) bool {
-	if !upgradeSteps[details.Step] || len(details.Commands) != 0 || len(details.Operations) > 33 {
+	if !upgradeSteps[details.Step] || !upgradeReasons[details.Reason] || len(details.Commands) != 0 || len(details.Operations) > 33 {
 		return false
 	}
 	for _, id := range details.Operations {

@@ -835,8 +835,8 @@ func TestUpgradeRefusesAnOlderRelease(t *testing.T) {
 	f := setup(t, t.TempDir(), newBinary)
 	f.req.Source = "0.1.76+1111111111111111111111111111111111111111"
 	_, err := f.engine.Run(t.Context(), f.req)
-	if code, details := upgradeCode(t, err); code != result.UpgradeRefused || details == nil || details.Step != StepStage {
-		t.Fatal("downgrade", err)
+	if code, details := upgradeCode(t, err); code != result.UpgradeRefused || details == nil || details.Step != StepStage || details.Reason != ReasonDowngrade {
+		t.Fatalf("downgrade: got %v (%+v)", err, details)
 	}
 	assertPair(t, f, false)
 }
@@ -874,23 +874,24 @@ func TestUpgradeFromReleaseRefusals(t *testing.T) {
 		name      string
 		installed string
 		source    string
+		reason    string
 	}{
-		{"failed pre-upgrade ping", brokenBinary, newSource},
-		{"empty installed version", "brine test binary\nversion=\nversion-only\n", newSource},
-		{"unparseable installed version", "brine test binary\nversion=dev\nversion-only\n", newSource},
-		{"older staged release", "brine test binary\nversion=0.1.79\nversion-only\n", newSource},
-		{"equal version with different source", "brine test binary\nsource=0.1.78+2222222222222222222222222222222222222222\n", newSource},
-		{"equal version with missing source", "brine test binary\nversion=0.1.78\nversion-only\n", newSource},
-		{"downgrade release to dev", "brine test binary\nversion=0.1.78\nversion-only\n", "0.1.78-dev+1111111111111111111111111111111111111111"},
+		{"failed pre-upgrade ping", brokenBinary, newSource, ReasonInstalledVersionUnknown},
+		{"empty installed version", "brine test binary\nversion=\nversion-only\n", newSource, ReasonInstalledVersionUnknown},
+		{"unparseable installed version", "brine test binary\nversion=dev\nversion-only\n", newSource, ReasonInstalledVersionUnknown},
+		{"older staged release", "brine test binary\nversion=0.1.79\nversion-only\n", newSource, ReasonDowngrade},
+		{"equal version with different source", "brine test binary\nsource=0.1.78+2222222222222222222222222222222222222222\n", newSource, ReasonSameVersionSourceMismatch},
+		{"equal version with missing source", "brine test binary\nversion=0.1.78\nversion-only\n", newSource, ReasonSameVersionSourceMismatch},
+		{"downgrade release to dev", "brine test binary\nversion=0.1.78\nversion-only\n", "0.1.78-dev+1111111111111111111111111111111111111111", ReasonDowngrade},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			checkFromReleaseRefusal(t, tc.installed, tc.source)
+			checkFromReleaseRefusal(t, tc.installed, tc.source, tc.reason)
 		})
 	}
 }
 
-func checkFromReleaseRefusal(t *testing.T, installed, stagedSource string) {
+func checkFromReleaseRefusal(t *testing.T, installed, stagedSource, wantReason string) {
 	t.Helper()
 	staged := "brine test binary\nsource=" + stagedSource + "\n"
 	f := setup(t, t.TempDir(), staged)
@@ -900,8 +901,9 @@ func checkFromReleaseRefusal(t *testing.T, installed, stagedSource string) {
 	f.req.Source = stagedSource
 	f.req.FromRelease = true
 	_, err := f.engine.Run(t.Context(), f.req)
-	if code, details := upgradeCode(t, err); code != result.UpgradeRefused || details == nil || details.Step != StepStage {
-		t.Fatalf("from-release refusal: got %v", err)
+	code, details := upgradeCode(t, err)
+	if code != result.UpgradeRefused || details == nil || details.Step != StepStage || details.Reason != wantReason {
+		t.Fatalf("from-release refusal: got code=%q details=%+v (err=%v), want reason=%q", code, details, err, wantReason)
 	}
 	got, err := os.ReadFile(f.engine.Paths.Binary)
 	if err != nil || string(got) != installed {

@@ -129,11 +129,12 @@ func runUpgrade(ctx context.Context, deps Dependencies, flags operationFlags, ad
 }
 
 // withRecoveryCommands adds the commands that get a stopped upgrade going
-// again, keeping the operator's target selection. A failed release download
-// offers --host-binary. Unsettled operations are settled through the
-// installed build's own reconcile over admin SSH, since the host still runs
-// it and a client of another build cannot reach it through dispatch, and
-// then the upgrade is retried.
+// again, keeping the operator's target selection. A failed release download,
+// or a release refusal because the installed version is unknown or matches a
+// different build source, offers --host-binary. Unsettled operations are
+// settled through the installed build's own reconcile over admin SSH, since
+// the host still runs it and a client of another build cannot reach it through
+// dispatch, and then the upgrade is retried.
 func withRecoveryCommands(err error, flags operationFlags, admin, hostBinary string) error {
 	var domain *result.Error
 	if !errors.As(err, &domain) {
@@ -145,7 +146,7 @@ func withRecoveryCommands(err error, flags operationFlags, admin, hostBinary str
 	}
 	withCommands := *details
 	switch {
-	case details.Step == hostupgrade.StepRelease:
+	case needsHostBinaryRemedy(details):
 		withCommands.Commands = []string{flags.command("upgrade", "--admin", admin, "--host-binary", "PATH")}
 	case len(details.Operations) != 0:
 		retry := []string{"upgrade", "--admin", admin}
@@ -157,6 +158,12 @@ func withRecoveryCommands(err error, flags operationFlags, admin, hostBinary str
 		return err
 	}
 	return result.UpgradeError(domain.Code(), errors.Unwrap(err), withCommands)
+}
+
+func needsHostBinaryRemedy(details *result.UpgradeDiagnostics) bool {
+	return details.Step == hostupgrade.StepRelease ||
+		details.Reason == hostupgrade.ReasonSameVersionSourceMismatch ||
+		details.Reason == hostupgrade.ReasonInstalledVersionUnknown
 }
 
 // confirmRestrictedLogin pings through the real deploy key, as every later

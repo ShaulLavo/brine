@@ -95,6 +95,40 @@ func TestDecodeUpgradeResponse(t *testing.T) {
 			t.Fatal("accepted", raw, hostErr, err)
 		}
 	}
+	checkDecodeUpgradeReasons(t)
+}
+
+func checkDecodeUpgradeReasons(t *testing.T) {
+	t.Helper()
+	validReasons := []string{
+		"",
+		hostupgrade.ReasonDowngrade,
+		hostupgrade.ReasonInstalledVersionUnknown,
+		hostupgrade.ReasonSameVersionSourceMismatch,
+	}
+	for _, reason := range validReasons {
+		raw, err := json.Marshal(result.Failure("brine host upgrade", result.UpgradeError(result.UpgradeRefused, nil, result.UpgradeDiagnostics{Step: hostupgrade.StepStage, Reason: reason})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, hostErr, decodeErr := decodeUpgradeResponse(raw)
+		var domain *result.Error
+		if decodeErr != nil || !errors.As(hostErr, &domain) || domain.Code() != result.UpgradeRefused {
+			t.Fatalf("valid reason %q rejected: hostErr=%v decodeErr=%v", reason, hostErr, decodeErr)
+		}
+		details, ok := domain.Details().(*result.UpgradeDiagnostics)
+		if !ok || details.Step != hostupgrade.StepStage || details.Reason != reason {
+			t.Fatalf("valid reason %q lost details: %+v", reason, domain.Details())
+		}
+	}
+	unknown, err := json.Marshal(result.Failure("brine host upgrade", result.UpgradeError(result.UpgradeRefused, nil, result.UpgradeDiagnostics{Step: hostupgrade.StepStage, Reason: "unlisted_reason"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var domain *result.Error
+	if _, hostErr, decodeErr := decodeUpgradeResponse(unknown); hostErr != nil || !errors.As(decodeErr, &domain) || domain.Code() != result.TransportInvalidResponse {
+		t.Fatalf("unknown wire reason accepted: hostErr=%v decodeErr=%v", hostErr, decodeErr)
+	}
 }
 
 func TestUpgradeClientRefusesBeforeSSHWithoutStampedBinary(t *testing.T) {

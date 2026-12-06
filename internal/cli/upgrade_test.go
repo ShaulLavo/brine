@@ -259,6 +259,73 @@ func TestUpgradeReleaseFailureOffersAHostBinary(t *testing.T) {
 	}
 }
 
+func TestUpgradeRefusalReasonHostBinaryRemedy(t *testing.T) {
+	cases := []struct {
+		reason         string
+		wantHostBinary bool
+	}{
+		{hostupgrade.ReasonSameVersionSourceMismatch, true},
+		{hostupgrade.ReasonInstalledVersionUnknown, true},
+		{hostupgrade.ReasonDowngrade, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.reason, func(t *testing.T) {
+			checkUpgradeRefusalReasonOutput(t, tc.reason, tc.wantHostBinary)
+		})
+	}
+}
+
+func checkUpgradeRefusalReasonOutput(t *testing.T, reason string, wantHostBinary bool) {
+	t.Helper()
+	refusing := upgradeCallFunc(func(context.Context, transport.Target, string, string, string) (hostupgrade.Outcome, error) {
+		return hostupgrade.Outcome{}, result.UpgradeError(result.UpgradeRefused, nil, result.UpgradeDiagnostics{Step: hostupgrade.StepStage, Reason: reason})
+	})
+	wantCmd := "brine upgrade --admin root@box --host-binary PATH --target box"
+	var wantCommands []string
+	if wantHostBinary {
+		wantCommands = []string{wantCmd}
+	}
+
+	var out bytes.Buffer
+	err := Execute(upgradeDeps(&out, refusing, &pingHost{}), []string{"upgrade", "--target", "box", "--admin", "root@box", "--json"})
+	if err == nil {
+		t.Fatal("refusal succeeded in --json mode")
+	}
+	var envelope struct {
+		Error struct {
+			Code    string
+			Details struct {
+				Step     string
+				Reason   string
+				Commands []string
+			}
+		}
+	}
+	if unmarshalErr := json.Unmarshal(out.Bytes(), &envelope); unmarshalErr != nil {
+		t.Fatal(unmarshalErr, out.String())
+	}
+	if envelope.Error.Code != string(result.UpgradeRefused) || envelope.Error.Details.Step != hostupgrade.StepStage || envelope.Error.Details.Reason != reason || !slices.Equal(envelope.Error.Details.Commands, wantCommands) {
+		t.Fatalf("json output = %+v, want reason=%q commands=%v", envelope.Error, reason, wantCommands)
+	}
+
+	deps := upgradeDeps(&bytes.Buffer{}, refusing, &pingHost{})
+	var stderr bytes.Buffer
+	deps.Stderr = &stderr
+	if err := Execute(deps, []string{"upgrade", "--target", "box", "--admin", "root@box"}); err == nil {
+		t.Fatal("refusal succeeded in human mode")
+	}
+	gotStderr := stderr.String()
+	for _, want := range []string{"  step: stage\n", "  reason: " + reason + "\n"} {
+		if !strings.Contains(gotStderr, want) {
+			t.Fatalf("missing %q in:\n%s", want, gotStderr)
+		}
+	}
+	hasCmd := strings.Contains(gotStderr, "  run: "+wantCmd+"\n")
+	if hasCmd != wantHostBinary {
+		t.Fatalf("human output has --host-binary=%v, want %v:\n%s", hasCmd, wantHostBinary, gotStderr)
+	}
+}
+
 // shellWords splits a command printed by shellCommand.
 func shellWords(t *testing.T, command string) []string {
 	t.Helper()

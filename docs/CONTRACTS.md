@@ -1420,16 +1420,22 @@ made after the first reopen survive.
 Refusals before anything live changed fail with `upgrade_refused`. The host
 refuses at step `stage`, before the fence, a staged release whose version is
 older than the version the installed binary reports in `ping` (with `-dev`
-sorting before its matching `MAJOR.MINOR.PATCH` release). For the default
-release download (`--from-release`), the host also refuses if `ping` fails or
-returns an unparseable version, or if the versions match while the installed
-`source` is absent or differs from the staged `source`. Explicit
-`--host-binary` upgrades still allow repairing an installed binary that does
-not answer `ping` and replacing a different build of the same version. Its
-`error.details` names the `step` (`fence`, `stage` or `backup`), the unfinished
-`operations` and, from the client, the `commands` that settle them and retry,
-keeping the operator's target selection. Without `--json`, the error line is
-followed by the step, the operations and each command on its own line. The host still runs its installed
+sorting before its matching `MAJOR.MINOR.PATCH` release), reporting
+`error.details.reason` as `downgrade`. For the default release download
+(`--from-release`), the host also refuses if `ping` fails or returns an
+unparseable version (`reason`: `installed_version_unknown`), or if the versions
+match while the installed `source` is absent or differs from the staged `source`
+(`reason`: `same_version_source_mismatch`). Explicit `--host-binary` upgrades
+still allow repairing an installed binary that does not answer `ping` and
+replacing a different build of the same version, so the client adds
+`brine upgrade --admin DEST --host-binary PATH ...` to `error.details.commands`
+for `installed_version_unknown` and `same_version_source_mismatch` (never for
+`downgrade`). Its `error.details` names the `step` (`fence`, `stage` or
+`backup`), any fixed `reason`, the unfinished `operations` and, from the
+client, the `commands` that settle them or pass `--host-binary`, keeping the
+operator's target selection. Without `--json`, the error line is followed by
+the step, any reason, any unfinished operations and each command on its own
+line. The host still runs its installed
 build, which a client of another build cannot reach through dispatch, so the
 first command is `brine upgrade --admin DEST --reconcile --target NAME`: it
 runs the installed binary's own `brine host reconcile --json` as the runner

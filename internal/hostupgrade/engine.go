@@ -23,6 +23,13 @@ import (
 // launches to release their shared admission leases.
 const DefaultDrainTimeout = 10 * time.Minute
 
+// Fixed refusal reasons returned in UpgradeDiagnostics.Reason at StepStage.
+const (
+	ReasonDowngrade                 = "downgrade"
+	ReasonInstalledVersionUnknown   = "installed_version_unknown"
+	ReasonSameVersionSourceMismatch = "same_version_source_mismatch"
+)
+
 // Paths are the fixed host locations an upgrade touches.
 type Paths struct {
 	// Binary is the installed executable at the forced command's fixed path.
@@ -231,7 +238,7 @@ func (e *Engine) upgrade(ctx context.Context, req Request) (Outcome, error) {
 		return e.alreadyCurrent(ctx, req)
 	}
 	if err := e.refuseDowngrade(ctx, req); err != nil {
-		return refuse(StepStage, err)
+		return Outcome{}, err
 	}
 	if err := e.fence(ctx); err != nil {
 		return refuse(StepFence, errors.Join(err, e.reopen(ctx)))
@@ -292,10 +299,14 @@ func unknownRecord(step string, err error) error {
 // --host-binary path (FromRelease == false), an unresponsive or non-release
 // host binary can still be repaired, and a same-version test build can be
 // replaced deliberately.
+func refuseStageReason(reason string, cause error) error {
+	return result.UpgradeError(result.UpgradeRefused, cause, result.UpgradeDiagnostics{Step: StepStage, Reason: reason})
+}
+
 func (e *Engine) refuseDowngrade(ctx context.Context, req Request) error {
 	ping, pingErr := e.Host.Ping(ctx)
 	if pingErr != nil && req.FromRelease {
-		return fmt.Errorf("cannot verify installed version before release upgrade: %w", pingErr)
+		return refuseStageReason(ReasonInstalledVersionUnknown, fmt.Errorf("cannot verify installed version before release upgrade: %w", pingErr))
 	}
 	if pingErr == nil {
 		return checkStagedVersion(req, ping)
@@ -308,17 +319,17 @@ func checkStagedVersion(req Request, ping dispatch.PingData) error {
 	staged, stagedOK := parseRelease(stagedRaw)
 	installed, installedOK := parseRelease(ping.ServerVersion)
 	if (!stagedOK || !installedOK) && req.FromRelease {
-		return fmt.Errorf("cannot compare staged release %q with installed version %q", stagedRaw, ping.ServerVersion)
+		return refuseStageReason(ReasonInstalledVersionUnknown, fmt.Errorf("cannot compare staged release %q with installed version %q", stagedRaw, ping.ServerVersion))
 	}
 	if !stagedOK || !installedOK {
 		return nil
 	}
 	cmp := compareRelease(staged, installed)
 	if cmp < 0 {
-		return fmt.Errorf("the staged release %s is older than the installed %s", stagedRaw, ping.ServerVersion)
+		return refuseStageReason(ReasonDowngrade, fmt.Errorf("the staged release %s is older than the installed %s", stagedRaw, ping.ServerVersion))
 	}
 	if cmp == 0 && req.FromRelease && (ping.Source == nil || *ping.Source != req.Source) {
-		return fmt.Errorf("installed host already runs version %s from another build; pass --host-binary to replace it", ping.ServerVersion)
+		return refuseStageReason(ReasonSameVersionSourceMismatch, fmt.Errorf("installed host already runs version %s from another build; pass --host-binary to replace it", ping.ServerVersion))
 	}
 	return nil
 }
