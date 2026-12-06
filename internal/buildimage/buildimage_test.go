@@ -943,3 +943,103 @@ func TestResolveAllowsDirtySiblingDirectoryOutsideNestedContext(t *testing.T) {
 		t.Fatalf("dirty sibling services/web blocked services/api deploy: res=%+v err=%v", res, err)
 	}
 }
+
+func TestResolveAbsoluteSymlinkTargetWalksBeforeCleaning(t *testing.T) {
+	repoDir := t.TempDir()
+	realRepo, err := filepath.EvalSymlinks(repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repoDir, map[string]string{
+		"brine.toml":        "schema_version = 1\n",
+		"ctx/main.go":       "package main\n",
+		"Dockerfile":        "FROM scratch\nLABEL loc=root\n",
+		"nested/Dockerfile": "FROM scratch\nLABEL loc=nested\n",
+		"nested/leaf/keep":  "ok\n",
+		"other/leaf/keep":   "ok\n",
+		"other/Dockerfile":  "FROM scratch\nLABEL loc=other\n",
+	})
+	aliasPath := filepath.Join(repoDir, "alias")
+	if err := os.Symlink("nested/leaf", aliasPath); err != nil {
+		t.Fatal(err)
+	}
+	absTarget := realRepo + "/alias/../Dockerfile"
+	if err := os.Symlink(absTarget, filepath.Join(repoDir, "entry-df")); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repoDir, "add", "alias", "entry-df")
+	runGitCmd(t, repoDir, "commit", "-m", "add absolute symlink through alias")
+
+	fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: "sha256:" + strings.Repeat("9", 64)}
+	builder := testBuilder(fake)
+	req := Request{
+		Target:   "vps",
+		App:      "demo",
+		SpecPath: filepath.Join(repoDir, "brine.toml"),
+		Build:    spec.BuildConfig{Context: "ctx", Dockerfile: "entry-df", Repository: "ghcr.io/example/demo"},
+		Platform: "linux/amd64",
+		CacheDir: filepath.Join(t.TempDir(), "builds"),
+	}
+	if _, err := builder.Resolve(context.Background(), req); err != nil {
+		t.Fatalf("clean resolve failed: %v", err)
+	}
+	buildArgs := fake.podmanCalls[0].Args
+	fIdx := slices.Index(buildArgs, "-f")
+	if fIdx < 0 || fIdx+1 >= len(buildArgs) || !strings.HasSuffix(buildArgs[fIdx+1], "/nested/Dockerfile") {
+		t.Fatalf("build args = %v, want -f ending in /nested/Dockerfile", buildArgs)
+	}
+
+	// Retarget alias without committing; git status must catch the hop.
+	if err := os.Remove(aliasPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("other/leaf", aliasPath); err != nil {
+		t.Fatal(err)
+	}
+	req.CacheDir = filepath.Join(t.TempDir(), "builds-dirty")
+	_, err = builder.Resolve(context.Background(), req)
+	if !result.HasCode(err, result.BuildContextDirty) {
+		t.Fatalf("dirty alias hop err = %v, want build_context_dirty", err)
+	}
+}
+
+func TestResolveRejectsNonDirTraversalAndTrailingSlashTargets(t *testing.T) {
+	cases := []struct {
+		name   string
+		target string
+	}{
+		{name: "file parent traversal", target: "plain-file/../Dockerfile"},
+		{name: "file trailing slash", target: "Dockerfile/"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			initGitRepo(t, repoDir, map[string]string{
+				"brine.toml":  "schema_version = 1\n",
+				"ctx/main.go": "package main\n",
+				"plain-file":  "not a dir\n",
+				"Dockerfile":  "FROM scratch\n",
+			})
+			if err := os.Symlink(tc.target, filepath.Join(repoDir, "bad-df")); err != nil {
+				t.Fatal(err)
+			}
+			runGitCmd(t, repoDir, "add", "bad-df")
+			runGitCmd(t, repoDir, "commit", "-m", "add invalid symlink target")
+
+			fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: "sha256:" + strings.Repeat("a", 64)}
+			builder := testBuilder(fake)
+			req := Request{
+				Target:   "vps",
+				App:      "demo",
+				SpecPath: filepath.Join(repoDir, "brine.toml"),
+				Build:    spec.BuildConfig{Context: "ctx", Dockerfile: "bad-df", Repository: "ghcr.io/example/demo"},
+				Platform: "linux/amd64",
+				CacheDir: filepath.Join(t.TempDir(), "builds"),
+			}
+			_, err := builder.Resolve(context.Background(), req)
+			if !result.HasCode(err, result.InvalidUsage) {
+				t.Fatalf("target %q err = %v, want invalid_usage", tc.target, err)
+			}
+		})
+	}
+}

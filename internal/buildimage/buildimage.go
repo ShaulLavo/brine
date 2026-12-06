@@ -209,11 +209,12 @@ func resolvePaths(specPath string, cfg spec.BuildConfig) (resolvedBuildPaths, er
 	if err != nil {
 		return resolvedBuildPaths{}, result.New(result.InvalidUsage, err)
 	}
-	specDir, err := filepath.EvalSymlinks(filepath.Dir(absSpec))
+	rawSpecDir := filepath.Dir(absSpec)
+	specDir, err := filepath.EvalSymlinks(rawSpecDir)
 	if err != nil {
 		return resolvedBuildPaths{}, result.New(result.InvalidUsage, err)
 	}
-	evalContext, ctxHops, err := resolvePathWithHops(specDir, cfg.Context)
+	evalContext, ctxHops, err := resolvePathWithHops(specDir, rawSpecDir, cfg.Context)
 	if err != nil {
 		return resolvedBuildPaths{}, result.New(result.InvalidUsage, errors.New("build context is missing or escapes spec directory"))
 	}
@@ -221,7 +222,7 @@ func resolvePaths(specPath string, cfg spec.BuildConfig) (resolvedBuildPaths, er
 	if err != nil || !ctxInfo.IsDir() {
 		return resolvedBuildPaths{}, result.New(result.InvalidUsage, errors.New("build context is not a directory"))
 	}
-	evalDockerfile, dfHops, err := resolvePathWithHops(specDir, cfg.Dockerfile)
+	evalDockerfile, dfHops, err := resolvePathWithHops(specDir, rawSpecDir, cfg.Dockerfile)
 	if err != nil {
 		return resolvedBuildPaths{}, result.New(result.InvalidUsage, errors.New("build dockerfile is missing or escapes spec directory"))
 	}
@@ -237,76 +238,143 @@ func resolvePaths(specPath string, cfg spec.BuildConfig) (resolvedBuildPaths, er
 	}, nil
 }
 
+type pathWalker struct {
+	specDir    string
+	rawSpecDir string
+	cur        string
+	queue      []string
+	hops       []string
+	followed   int
+}
+
 // resolvePathWithHops resolves rel inside specDir component by component,
 // returning the final symlink-free path and every symlink hop traversed
 // (including chained symlinks) without adding ordinary parent directories.
-func resolvePathWithHops(specDir, rel string) (string, []string, error) {
-	queue := splitSlashParts(rel)
-	cur := specDir
-	var hops []string
-	followed := 0
-	for len(queue) > 0 {
-		part := queue[0]
-		queue = queue[1:]
-		if part == ".." {
-			cur = filepath.Dir(cur)
-			if !withinDir(specDir, cur) {
-				return "", nil, errors.New("path escapes spec directory")
-			}
-			continue
-		}
-		next := filepath.Join(cur, part)
-		if !withinDir(specDir, next) {
-			return "", nil, errors.New("path escapes spec directory")
-		}
-		info, err := os.Lstat(next)
-		if err != nil {
-			return "", nil, err
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			cur = next
-			continue
-		}
-		followed++
-		if followed > maxSymlinkHops {
-			return "", nil, errors.New("too many symlink hops")
-		}
-		hops = append(hops, next)
-		cur, queue, err = stepSymlinkHop(specDir, cur, next, queue)
-		if err != nil {
+func resolvePathWithHops(specDir, rawSpecDir, rel string) (string, []string, error) {
+	w := pathWalker{
+		specDir:    specDir,
+		rawSpecDir: rawSpecDir,
+		cur:        specDir,
+		queue:      splitPathParts(rel),
+	}
+	for len(w.queue) > 0 {
+		if err := w.step(); err != nil {
 			return "", nil, err
 		}
 	}
-	return cur, hops, nil
+	return w.cur, w.hops, nil
 }
 
-func stepSymlinkHop(specDir, baseDir, linkPath string, rest []string) (string, []string, error) {
+func (w *pathWalker) step() error {
+	part := w.queue[0]
+	w.queue = w.queue[1:]
+	if part == "." {
+		return requireDir(w.cur)
+	}
+	if part == ".." {
+		return w.stepParent()
+	}
+	return w.stepChild(part)
+}
+
+func (w *pathWalker) stepParent() error {
+	if err := requireDir(w.cur); err != nil {
+		return err
+	}
+	parent := filepath.Dir(w.cur)
+	if !withinDir(w.specDir, parent) {
+		return errors.New("path escapes spec directory")
+	}
+	w.cur = parent
+	return nil
+}
+
+func (w *pathWalker) stepChild(part string) error {
+	if err := requireDir(w.cur); err != nil {
+		return err
+	}
+	next := filepath.Join(w.cur, part)
+	if !withinDir(w.specDir, next) {
+		return errors.New("path escapes spec directory")
+	}
+	info, err := os.Lstat(next)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		w.cur = next
+		return nil
+	}
+	return w.followSymlink(next)
+}
+
+func (w *pathWalker) followSymlink(linkPath string) error {
+	w.followed++
+	if w.followed > maxSymlinkHops {
+		return errors.New("too many symlink hops")
+	}
+	w.hops = append(w.hops, linkPath)
 	target, err := os.Readlink(linkPath)
 	if err != nil {
-		return "", nil, err
+		return err
 	}
 	if !filepath.IsAbs(target) {
-		return baseDir, append(splitSlashParts(target), rest...), nil
+		w.queue = append(splitPathParts(target), w.queue...)
+		return nil
 	}
-	clean := filepath.Clean(target)
-	if !withinDir(specDir, clean) {
-		return "", nil, errors.New("symlink target escapes spec directory")
+	remainder, ok := stripSpecPrefix(target, w.specDir, w.rawSpecDir)
+	if !ok {
+		return errors.New("symlink target escapes spec directory")
 	}
-	rel, err := filepath.Rel(specDir, clean)
-	if err != nil {
-		return "", nil, err
-	}
-	return specDir, append(splitSlashParts(filepath.ToSlash(rel)), rest...), nil
+	w.cur = w.specDir
+	w.queue = append(splitPathParts(remainder), w.queue...)
+	return nil
 }
 
-func splitSlashParts(p string) []string {
-	raw := strings.Split(filepath.ToSlash(p), "/")
-	out := make([]string, 0, len(raw))
+func stripSpecPrefix(target, specDir, rawSpecDir string) (string, bool) {
+	if rem, ok := stripAbsPrefix(target, specDir); ok {
+		return rem, true
+	}
+	if rawSpecDir == specDir {
+		return "", false
+	}
+	return stripAbsPrefix(target, rawSpecDir)
+}
+
+func stripAbsPrefix(target, prefix string) (string, bool) {
+	if target == prefix {
+		return "", true
+	}
+	sep := prefix + string(filepath.Separator)
+	if !strings.HasPrefix(target, sep) {
+		return "", false
+	}
+	return target[len(sep):], true
+}
+
+func requireDir(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("not a directory")
+	}
+	return nil
+}
+
+func splitPathParts(p string) []string {
+	slashed := filepath.ToSlash(p)
+	raw := strings.Split(slashed, "/")
+	out := make([]string, 0, len(raw)+1)
 	for _, part := range raw {
-		if part == "" || part == "." {
+		if part == "" {
 			continue
 		}
 		out = append(out, part)
+	}
+	if strings.HasSuffix(slashed, "/") {
+		out = append(out, ".")
 	}
 	return out
 }
