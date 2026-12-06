@@ -792,3 +792,81 @@ func assertTarRejected(t *testing.T, entries []tar.Header) {
 		t.Fatalf("expected extractTarArchive to reject archive")
 	}
 }
+
+func TestResolveRefusesUncommittedSymlinkRetargetingDockerfile(t *testing.T) {
+	repoDir := t.TempDir()
+	initGitRepo(t, repoDir, map[string]string{
+		"brine.toml":   "schema_version = 1\n",
+		"ctx/main.go":  "package main\n",
+		"Dockerfile.a": "FROM scratch\nLABEL ver=a\n",
+		"Dockerfile.b": "FROM scratch\nLABEL ver=b\n",
+	})
+	linkPath := filepath.Join(repoDir, "Dockerfile")
+	if err := os.Symlink("Dockerfile.a", linkPath); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repoDir, "add", "Dockerfile")
+	runGitCmd(t, repoDir, "commit", "-m", "add dockerfile symlink")
+
+	// Uncommittedly retarget the Dockerfile symlink to another committed file
+	// outside the selected build context.
+	if err := os.Remove(linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("Dockerfile.b", linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: "sha256:" + strings.Repeat("5", 64)}
+	builder := testBuilder(fake)
+	req := Request{
+		Target:   "vps",
+		App:      "demo",
+		SpecPath: filepath.Join(repoDir, "brine.toml"),
+		Build:    spec.BuildConfig{Context: "ctx", Dockerfile: "Dockerfile", Repository: "ghcr.io/example/demo"},
+		Platform: "linux/amd64",
+		CacheDir: filepath.Join(t.TempDir(), "builds"),
+	}
+	_, err := builder.Resolve(context.Background(), req)
+	if !result.HasCode(err, result.BuildContextDirty) {
+		t.Fatalf("uncommitted symlink retarget err = %v, want build_context_dirty", err)
+	}
+	if fake.callCount() != 0 {
+		t.Fatalf("expected 0 podman calls on dirty symlink, got %d", fake.callCount())
+	}
+}
+
+func TestResolveIsolatesGitArchiveFromLocalInfoAttributes(t *testing.T) {
+	repoDir := t.TempDir()
+	initGitRepo(t, repoDir, map[string]string{
+		"brine.toml": "schema_version = 1\n",
+		"Dockerfile": "FROM scratch\n",
+		"kept.txt":   "kept\n",
+		"extra.txt":  "must-stay-in-archive\n",
+	})
+	infoAttr := filepath.Join(repoDir, ".git", "info", "attributes")
+	if err := os.WriteFile(infoAttr, []byte("extra.txt export-ignore\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: "sha256:" + strings.Repeat("6", 64)}
+	builder := testBuilder(fake)
+	req := Request{
+		Target:   "vps",
+		App:      "demo",
+		SpecPath: filepath.Join(repoDir, "brine.toml"),
+		Build:    spec.BuildConfig{Context: ".", Dockerfile: "Dockerfile", Repository: "ghcr.io/example/demo"},
+		Platform: "linux/amd64",
+		CacheDir: filepath.Join(t.TempDir(), "builds"),
+	}
+	res, err := builder.Resolve(context.Background(), req)
+	if err != nil || res.Cached {
+		t.Fatalf("Resolve = %+v, %v", res, err)
+	}
+	if _, ok := fake.buildContextModes["extra.txt"]; !ok {
+		t.Fatalf("local .git/info/attributes export-ignore removed extra.txt from archive: %+v", fake.buildContextModes)
+	}
+	if _, ok := fake.buildContextModes["kept.txt"]; !ok {
+		t.Fatalf("kept.txt missing from archive: %+v", fake.buildContextModes)
+	}
+}

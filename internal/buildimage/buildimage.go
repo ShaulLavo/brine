@@ -90,10 +90,20 @@ func PlatformForArch(arch string) (string, error) {
 type gitInputs struct {
 	gitPath       string
 	repoRoot      string
+	gitCommonDir  string
+	objectFormat  string
 	commitSHA     string
 	relContext    string
 	relDockerfile string
 	pathspecs     []string
+}
+
+type resolvedBuildPaths struct {
+	specDir        string
+	cfgContext     string
+	cfgDockerfile  string
+	evalContext    string
+	evalDockerfile string
 }
 
 // Resolve checks git cleanliness, consults the client build record cache, and runs
@@ -102,11 +112,11 @@ func (b Builder) Resolve(ctx context.Context, req Request) (Result, error) {
 	if err := validateRequest(req); err != nil {
 		return Result{}, err
 	}
-	specDir, contextPath, dockerfilePath, err := resolvePaths(req.SpecPath, req.Build)
+	paths, err := resolvePaths(req.SpecPath, req.Build)
 	if err != nil {
 		return Result{}, err
 	}
-	gitState, err := b.checkCleanGit(ctx, specDir, contextPath, dockerfilePath)
+	gitState, err := b.checkCleanGit(ctx, paths)
 	if err != nil {
 		return Result{}, err
 	}
@@ -194,34 +204,40 @@ func validateRequest(req Request) error {
 	return nil
 }
 
-func resolvePaths(specPath string, cfg spec.BuildConfig) (string, string, string, error) {
+func resolvePaths(specPath string, cfg spec.BuildConfig) (resolvedBuildPaths, error) {
 	absSpec, err := filepath.Abs(specPath)
 	if err != nil {
-		return "", "", "", result.New(result.InvalidUsage, err)
+		return resolvedBuildPaths{}, result.New(result.InvalidUsage, err)
 	}
 	specDir, err := filepath.EvalSymlinks(filepath.Dir(absSpec))
 	if err != nil {
-		return "", "", "", result.New(result.InvalidUsage, err)
+		return resolvedBuildPaths{}, result.New(result.InvalidUsage, err)
 	}
 	contextPath := filepath.Join(specDir, filepath.FromSlash(cfg.Context))
 	evalContext, err := filepath.EvalSymlinks(contextPath)
 	if err != nil || !withinDir(specDir, evalContext) {
-		return "", "", "", result.New(result.InvalidUsage, errors.New("build context is missing or escapes spec directory"))
+		return resolvedBuildPaths{}, result.New(result.InvalidUsage, errors.New("build context is missing or escapes spec directory"))
 	}
 	ctxInfo, err := os.Stat(evalContext)
 	if err != nil || !ctxInfo.IsDir() {
-		return "", "", "", result.New(result.InvalidUsage, errors.New("build context is not a directory"))
+		return resolvedBuildPaths{}, result.New(result.InvalidUsage, errors.New("build context is not a directory"))
 	}
 	dockerfilePath := filepath.Join(specDir, filepath.FromSlash(cfg.Dockerfile))
 	evalDockerfile, err := filepath.EvalSymlinks(dockerfilePath)
 	if err != nil || !withinDir(specDir, evalDockerfile) {
-		return "", "", "", result.New(result.InvalidUsage, errors.New("build dockerfile is missing or escapes spec directory"))
+		return resolvedBuildPaths{}, result.New(result.InvalidUsage, errors.New("build dockerfile is missing or escapes spec directory"))
 	}
 	dfInfo, err := os.Stat(evalDockerfile)
 	if err != nil || !dfInfo.Mode().IsRegular() {
-		return "", "", "", result.New(result.InvalidUsage, errors.New("build dockerfile is not a regular file"))
+		return resolvedBuildPaths{}, result.New(result.InvalidUsage, errors.New("build dockerfile is not a regular file"))
 	}
-	return specDir, evalContext, evalDockerfile, nil
+	return resolvedBuildPaths{
+		specDir:        specDir,
+		cfgContext:     contextPath,
+		cfgDockerfile:  dockerfilePath,
+		evalContext:    evalContext,
+		evalDockerfile: evalDockerfile,
+	}, nil
 }
 
 func withinDir(root, candidate string) bool {
@@ -232,12 +248,12 @@ func withinDir(root, candidate string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-func (b Builder) checkCleanGit(ctx context.Context, specDir, contextPath, dockerfilePath string) (gitInputs, error) {
+func (b Builder) checkCleanGit(ctx context.Context, paths resolvedBuildPaths) (gitInputs, error) {
 	gitPath, err := b.findTool("git")
 	if err != nil {
 		return gitInputs{}, err
 	}
-	topOut, err := b.runGit(ctx, gitPath, specDir, "rev-parse", "--show-toplevel")
+	topOut, err := b.runGit(ctx, gitPath, paths.specDir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return gitInputs{}, err
 	}
@@ -245,7 +261,15 @@ func (b Builder) checkCleanGit(ctx context.Context, specDir, contextPath, docker
 	if err != nil {
 		return gitInputs{}, result.New(result.BuildContextDirty, err)
 	}
-	relContext, relDockerfile, pathspecs, err := gitRelativePaths(repoRoot, contextPath, dockerfilePath)
+	gitCommonDir, objectFormat, err := b.gitRepositoryMeta(ctx, gitPath, paths.specDir)
+	if err != nil {
+		return gitInputs{}, err
+	}
+	relContext, relDockerfile, archiveSpecs, err := gitRelativePaths(repoRoot, paths.evalContext, paths.evalDockerfile)
+	if err != nil {
+		return gitInputs{}, err
+	}
+	statusSpecs, err := gitStatusPathspecs(repoRoot, paths, archiveSpecs)
 	if err != nil {
 		return gitInputs{}, err
 	}
@@ -257,7 +281,7 @@ func (b Builder) checkCleanGit(ctx context.Context, specDir, contextPath, docker
 	if !commitSHAPattern.MatchString(commitSHA) {
 		return gitInputs{}, result.New(result.BuildContextDirty, errors.New("git HEAD commit SHA is invalid"))
 	}
-	args := append([]string{"status", "--porcelain=v1", "--untracked-files=all", "--"}, pathspecs...)
+	args := append([]string{"status", "--porcelain=v1", "--untracked-files=all", "--"}, statusSpecs...)
 	res, err := b.executor().Execute(ctx, localexec.Command{
 		Path:    gitPath,
 		Args:    args,
@@ -273,11 +297,95 @@ func (b Builder) checkCleanGit(ctx context.Context, specDir, contextPath, docker
 	return gitInputs{
 		gitPath:       gitPath,
 		repoRoot:      repoRoot,
+		gitCommonDir:  gitCommonDir,
+		objectFormat:  objectFormat,
 		commitSHA:     commitSHA,
 		relContext:    relContext,
 		relDockerfile: relDockerfile,
-		pathspecs:     pathspecs,
+		pathspecs:     archiveSpecs,
 	}, nil
+}
+
+func (b Builder) gitRepositoryMeta(ctx context.Context, gitPath, dir string) (string, string, error) {
+	commonOut, err := b.runGit(ctx, gitPath, dir, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", "", err
+	}
+	commonRaw := strings.TrimSpace(commonOut)
+	if !filepath.IsAbs(commonRaw) {
+		commonRaw = filepath.Join(dir, commonRaw)
+	}
+	gitCommonDir, err := filepath.EvalSymlinks(commonRaw)
+	if err != nil {
+		return "", "", result.New(result.BuildContextDirty, err)
+	}
+	formatOut, err := b.runGit(ctx, gitPath, dir, "rev-parse", "--show-object-format")
+	if err != nil {
+		return "", "", err
+	}
+	format := strings.TrimSpace(formatOut)
+	if format != "sha1" && format != "sha256" {
+		return "", "", result.New(result.BuildContextDirty, fmt.Errorf("unsupported git object format %q", format))
+	}
+	return gitCommonDir, format, nil
+}
+
+// gitStatusPathspecs covers both resolved targets and configured lexical paths
+// (including intermediate components from specDir), so an uncommitted symlink
+// change on Dockerfile or context cannot slip past git status.
+func gitStatusPathspecs(repoRoot string, paths resolvedBuildPaths, archiveSpecs []string) ([]string, error) {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(archiveSpecs)+4)
+	add := func(spec string) {
+		if _, ok := seen[spec]; ok {
+			return
+		}
+		seen[spec] = struct{}{}
+		out = append(out, spec)
+	}
+	for _, s := range archiveSpecs {
+		add(s)
+	}
+	for _, candidate := range []string{paths.cfgContext, paths.cfgDockerfile} {
+		prefixes, err := gitPrefixesFromSpecDir(repoRoot, paths.specDir, candidate)
+		if err != nil {
+			return nil, err
+		}
+		for _, prefix := range prefixes {
+			add(prefix)
+		}
+	}
+	return out, nil
+}
+
+func gitPrefixesFromSpecDir(repoRoot, specDir, target string) ([]string, error) {
+	if !withinDir(repoRoot, target) {
+		return nil, result.New(result.BuildContextDirty, errors.New("configured build path escapes git repository"))
+	}
+	relToSpec, err := filepath.Rel(specDir, target)
+	if err != nil {
+		return nil, result.New(result.BuildContextDirty, err)
+	}
+	relRepo, err := filepath.Rel(repoRoot, target)
+	if err != nil {
+		return nil, result.New(result.BuildContextDirty, err)
+	}
+	parts := strings.Split(filepath.ToSlash(relToSpec), "/")
+	cur := specDir
+	out := make([]string, 0, len(parts)+1)
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		rel, relErr := filepath.Rel(repoRoot, cur)
+		if relErr != nil {
+			return nil, result.New(result.BuildContextDirty, relErr)
+		}
+		out = append(out, filepath.ToSlash(rel))
+	}
+	out = append(out, filepath.ToSlash(relRepo))
+	return out, nil
 }
 
 func (b Builder) runGit(ctx context.Context, gitPath, dir string, args ...string) (string, error) {
@@ -375,9 +483,13 @@ func (b Builder) buildAndPush(ctx context.Context, gitState gitInputs, repositor
 }
 
 func (b Builder) exportCommittedTree(ctx context.Context, gitState gitInputs, workDir string) (string, string, error) {
+	isoGit, err := createIsolatedGitDir(workDir, gitState.gitCommonDir, gitState.objectFormat)
+	if err != nil {
+		return "", "", result.New(result.BuildFailed, err)
+	}
 	tarPath := filepath.Join(workDir, "archive.tar")
-	args := append([]string{"archive", "--format=tar", "--output", tarPath, gitState.commitSHA, "--"}, gitState.pathspecs...)
-	if _, err := b.runGit(ctx, gitState.gitPath, gitState.repoRoot, args...); err != nil {
+	args := append([]string{"--git-dir=" + isoGit, "-c", "core.attributesFile=/dev/null", "archive", "--format=tar", "--output", tarPath, gitState.commitSHA, "--"}, gitState.pathspecs...)
+	if _, err := b.runGit(ctx, gitState.gitPath, workDir, args...); err != nil {
 		return "", "", err
 	}
 	treeDir := filepath.Join(workDir, "tree")
@@ -412,6 +524,33 @@ func (b Builder) exportCommittedTree(ctx context.Context, gitState gitInputs, wo
 		return "", "", result.New(result.BuildContextDirty, errors.New("committed dockerfile is not a regular file"))
 	}
 	return evalContext, evalDockerfile, nil
+}
+
+// createIsolatedGitDir builds a minimal bare GIT_DIR whose object store points
+// at the repository's common objects directory via alternates, isolating git
+// archive from local .git/info/attributes and local repository config.
+func createIsolatedGitDir(workDir, gitCommonDir, objectFormat string) (string, error) {
+	isoGit := filepath.Join(workDir, "gitdir")
+	if err := os.MkdirAll(filepath.Join(isoGit, "objects", "info"), 0700); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Join(isoGit, "refs"), 0700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(isoGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0600); err != nil {
+		return "", err
+	}
+	alternates := filepath.Join(gitCommonDir, "objects") + "\n"
+	if err := os.WriteFile(filepath.Join(isoGit, "objects", "info", "alternates"), []byte(alternates), 0600); err != nil {
+		return "", err
+	}
+	if objectFormat == "sha256" {
+		cfg := "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n"
+		if err := os.WriteFile(filepath.Join(isoGit, "config"), []byte(cfg), 0600); err != nil {
+			return "", err
+		}
+	}
+	return isoGit, nil
 }
 
 func extractTarArchive(srcDir, archiveName, destDir string) error {
