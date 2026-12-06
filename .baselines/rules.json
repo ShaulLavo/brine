@@ -1,0 +1,39 @@
+{
+  "entries": [
+    {
+      "key": "exec-import|cmd/brine/main.go|import|2f12c649f2da573bc74f9e4dbef85e4abfbc223103596f35c3ff3e659cc46841",
+      "allowance": 1,
+      "reason": "CLI entrypoint inspects exec.ExitError to propagate child exit status."
+    },
+    {
+      "key": "exec-import|internal/inventory/collector.go|import|2f12c649f2da573bc74f9e4dbef85e4abfbc223103596f35c3ff3e659cc46841",
+      "allowance": 1,
+      "reason": "Host inventory collector probes local runtime binaries until moved behind internal/localexec."
+    },
+    {
+      "key": "exec-use|cmd/brine/main.go|main|0a458e142d64e0e9796cd4ec3afe3712a9c8dc2f04d809b87b90ece536943ebe",
+      "allowance": 1,
+      "reason": "CLI entrypoint unwraps exec.ExitError for exit code propagation."
+    },
+    {
+      "key": "exec-use|internal/inventory/collector.go|Collector.version|d6bfb4a97baa26cddb67abf2d212d91ec69b0ac56f24e42f5423c62ab452e9a8",
+      "allowance": 1,
+      "reason": "Collector.version invokes host tool version checks until migrated to internal/localexec."
+    },
+    {
+      "key": "insecure-tls|integration/fixture_test.go|fixture.health|be100f290374a62b827668e35ac5ba9ced27dfe9ccc5a56156b4be8f369170e4",
+      "allowance": 1,
+      "reason": "Integration test fixture probes self-signed local test TLS endpoint."
+    },
+    {
+      "key": "presentation-import|internal/planview/view.go|import|44dd7dfe58324d79653c33b62a75b52a1597d4aa8b038e3ab9de6b050d970484",
+      "allowance": 1,
+      "reason": "Plan view formatter uses Lipgloss styling in its dedicated presentation helper."
+    },
+    {
+      "key": "presentation-import|internal/planview/view_test.go|import|44dd7dfe58324d79653c33b62a75b52a1597d4aa8b038e3ab9de6b050d970484",
+      "allowance": 1,
+      "reason": "Plan view tests verify Lipgloss-rendered output."
+    }
+  ]
+}

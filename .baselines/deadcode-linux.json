@@ -1,0 +1,54 @@
+{
+  "entries": [
+    {
+      "key": "github.com/ShaulLavo/brine/internal/apply.ReplicaOrchestrator.Quiesce",
+      "allowance": 1,
+      "reason": "Pre-existing replica quiesce hook pending full multi-replica wiring."
+    },
+    {
+      "key": "github.com/ShaulLavo/brine/internal/backupcredentials.ReadPacket",
+      "allowance": 1,
+      "reason": "Pre-existing backup credential packet reader kept for upcoming restore integration."
+    },
+    {
+      "key": "github.com/ShaulLavo/brine/internal/data.WriterCompatible",
+      "allowance": 1,
+      "reason": "Pre-existing database writer compatibility helper pending apply-path wiring."
+    },
+    {
+      "key": "github.com/ShaulLavo/brine/internal/ops.CanTransition",
+      "allowance": 1,
+      "reason": "Pre-existing state transition guard covered by unit tests pending CLI wiring."
+    },
+    {
+      "key": "github.com/ShaulLavo/brine/internal/planfile.Offline.Applyable",
+      "allowance": 1,
+      "reason": "Pre-existing offline planfile method kept while offline apply path is staged."
+    },
+    {
+      "key": "github.com/ShaulLavo/brine/internal/planfile.Offline.MarshalJSON",
+      "allowance": 1,
+      "reason": "Pre-existing offline planfile JSON serializer kept while offline apply path is staged."
+    },
+    {
+      "key": "github.com/ShaulLavo/brine/internal/planfile.Offline.Metadata",
+      "allowance": 1,
+      "reason": "Pre-existing offline planfile metadata accessor kept while offline apply path is staged."
+    },
+    {
+      "key": "github.com/ShaulLavo/brine/internal/planfile.Offline.Plan",
+      "allowance": 1,
+      "reason": "Pre-existing offline planfile plan accessor kept while offline apply path is staged."
+    },
+    {
+      "key": "github.com/ShaulLavo/brine/internal/planfile.Offline.Reason",
+      "allowance": 1,
+      "reason": "Pre-existing offline planfile reason accessor kept while offline apply path is staged."
+    },
+    {
+      "key": "github.com/ShaulLavo/brine/internal/planfile.Offline.document",
+      "allowance": 1,
+      "reason": "Pre-existing offline planfile document helper kept while offline apply path is staged."
+    }
+  ]
+}
