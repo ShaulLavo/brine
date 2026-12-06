@@ -121,6 +121,9 @@ func TestUnknownStartInspectsBeforeAnyFurtherMutation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, true)
+			// A unit that stays activating is inspected until this budget
+			// runs out.
+			r.executor.EffectTimeout = time.Second
 			inspected := false
 			startCalls := 0
 			system := r.executor.Systemd.(*systemd.Fake)

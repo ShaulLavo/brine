@@ -57,6 +57,8 @@ type rig struct {
 	healthTimeout   bool
 }
 
+const rigEffectTimeout = 2 * time.Minute
+
 func newRig(t testing.TB, update bool) *rig {
 	t.Helper()
 	read := func(path string) []byte {
@@ -120,7 +122,10 @@ func newRig(t testing.TB, update bool) *rig {
 		}
 	}
 	r.facts = Facts{Input: in, Routing: route}
-	r.executor = Executor{Journal: r, Releases: r, Plans: r, Facts: factsPurposeFunc(r.readFacts), Units: r, Routes: r, Health: r, Compatibility: r, EffectTimeout: time.Second}
+	// A hang cap, not a speed check: the file rigs publish to a real store on
+	// disk, which can take longer than a second on a loaded machine. Tests of
+	// budget expiry set their own short EffectTimeout.
+	r.executor = Executor{Journal: r, Releases: r, Plans: r, Facts: factsPurposeFunc(r.readFacts), Units: r, Routes: r, Health: r, Compatibility: r, EffectTimeout: rigEffectTimeout}
 	r.executor.Podman = &podman.Fake{
 		ContainerStateFunc: func(context.Context, podman.Name) (podman.ContainerState, error) {
 			return podman.ContainerState{Running: r.active, Status: "exited"}, nil
