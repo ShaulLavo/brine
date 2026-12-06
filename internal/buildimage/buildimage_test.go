@@ -1013,33 +1013,38 @@ func TestResolveRejectsNonDirTraversalAndTrailingSlashTargets(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			repoDir := t.TempDir()
-			initGitRepo(t, repoDir, map[string]string{
-				"brine.toml":  "schema_version = 1\n",
-				"ctx/main.go": "package main\n",
-				"plain-file":  "not a dir\n",
-				"Dockerfile":  "FROM scratch\n",
-			})
-			if err := os.Symlink(tc.target, filepath.Join(repoDir, "bad-df")); err != nil {
-				t.Fatal(err)
-			}
-			runGitCmd(t, repoDir, "add", "bad-df")
-			runGitCmd(t, repoDir, "commit", "-m", "add invalid symlink target")
-
-			fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: "sha256:" + strings.Repeat("a", 64)}
-			builder := testBuilder(fake)
-			req := Request{
-				Target:   "vps",
-				App:      "demo",
-				SpecPath: filepath.Join(repoDir, "brine.toml"),
-				Build:    spec.BuildConfig{Context: "ctx", Dockerfile: "bad-df", Repository: "ghcr.io/example/demo"},
-				Platform: "linux/amd64",
-				CacheDir: filepath.Join(t.TempDir(), "builds"),
-			}
-			_, err := builder.Resolve(context.Background(), req)
-			if !result.HasCode(err, result.InvalidUsage) {
-				t.Fatalf("target %q err = %v, want invalid_usage", tc.target, err)
-			}
+			assertInvalidSymlinkTargetRejected(t, tc.target)
 		})
+	}
+}
+
+func assertInvalidSymlinkTargetRejected(t *testing.T, target string) {
+	t.Helper()
+	repoDir := t.TempDir()
+	initGitRepo(t, repoDir, map[string]string{
+		"brine.toml":  "schema_version = 1\n",
+		"ctx/main.go": "package main\n",
+		"plain-file":  "not a dir\n",
+		"Dockerfile":  "FROM scratch\n",
+	})
+	if err := os.Symlink(target, filepath.Join(repoDir, "bad-df")); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repoDir, "add", "bad-df")
+	runGitCmd(t, repoDir, "commit", "-m", "add invalid symlink target")
+
+	fake := &hybridExecutor{real: localexec.ExecRunner{}, digest: "sha256:" + strings.Repeat("a", 64)}
+	builder := testBuilder(fake)
+	req := Request{
+		Target:   "vps",
+		App:      "demo",
+		SpecPath: filepath.Join(repoDir, "brine.toml"),
+		Build:    spec.BuildConfig{Context: "ctx", Dockerfile: "bad-df", Repository: "ghcr.io/example/demo"},
+		Platform: "linux/amd64",
+		CacheDir: filepath.Join(t.TempDir(), "builds"),
+	}
+	_, err := builder.Resolve(context.Background(), req)
+	if !result.HasCode(err, result.InvalidUsage) {
+		t.Fatalf("target %q err = %v, want invalid_usage", target, err)
 	}
 }
