@@ -165,9 +165,23 @@ func judgeFindings(root, baselinePath string, shrink bool, findings []finding, i
 		_, _ = fmt.Fprintln(stderr, err)
 		return baseline.ExitError
 	}
+	absBaseline, err := filepath.Abs(baselinePath)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return baseline.ExitError
+	}
+	info, err := os.Stat(absBaseline) // #nosec G703 -- Explicit operator-selected baseline file.
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "baseline %s: %v\n", baselinePath, err)
+		return baseline.ExitError
+	}
+	if !info.Mode().IsRegular() {
+		_, _ = fmt.Fprintf(stderr, "baseline %s: must be a regular file\n", baselinePath)
+		return baseline.ExitError
+	}
 	return baseline.Judge(valid, baseline.JudgeOptions{
 		Cwd:          absRoot,
-		BaselinePath: baselinePath,
+		BaselinePath: absBaseline,
 		Shrink:       shrink,
 		Env:          baseline.EnvironMap(),
 		Details:      details,

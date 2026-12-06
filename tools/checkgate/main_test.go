@@ -75,9 +75,16 @@ func TestRatchetCountsAndMissingBaseline(t *testing.T) {
 	if cmp.Verdict != "findings" {
 		t.Fatalf("ratchet permitted growth or new key: %+v", cmp)
 	}
+	cleanRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cleanRoot, "clean.go"), []byte("package example\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"rules", "--root", t.TempDir(), "--baseline", filepath.Join(t.TempDir(), "missing.json")}, &stdout, &stderr); code != baseline.ExitError {
-		t.Fatalf("missing baseline exit = %d, want %d (%s)", code, baseline.ExitError, stderr.String())
+	if code := run([]string{"rules", "--root", cleanRoot, "--baseline", filepath.Join(t.TempDir(), "missing.json")}, &stdout, &stderr); code != baseline.ExitError {
+		t.Fatalf("missing baseline on clean scan exit = %d, want %d (%s)", code, baseline.ExitError, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "missing.json") {
+		t.Fatalf("expected missing baseline diagnostic, got: %s", stderr.String())
 	}
 }
 
@@ -295,6 +302,34 @@ func TestRunRejectsNewRuleAcceptsCommittedBaselineAndShrinksStale(t *testing.T) 
 	}
 	if strings.Contains(string(shrunk), found[0].Key) {
 		t.Fatalf("--shrink did not remove stale entry: %s", shrunk)
+	}
+}
+
+func TestRunResolvesRelativeBaselineFromParentDirectory(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "")
+	t.Setenv("GITHUB_EVENT_NAME", "")
+	unsafeSource := "package example\nimport \"math/rand\"\n"
+	found, err := scanFile("unsafe.go", []byte(unsafeSource))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("scanFile(unsafe.go) = %v, %v", found, err)
+	}
+	baseJSON, err := json.Marshal(map[string]any{
+		"entries": []map[string]any{{"key": found[0].Key, "allowance": 1, "reason": "seeded legacy finding"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := initTestRepo(t, map[string]string{
+		"unsafe.go":             unsafeSource,
+		".baselines/rules.json": string(baseJSON) + "\n",
+	})
+	parent := filepath.Dir(root)
+	repoName := filepath.Base(root)
+	t.Chdir(parent)
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"rules", "--root", repoName, "--baseline", filepath.Join(repoName, ".baselines", "rules.json")}, &stdout, &stderr)
+	if code != baseline.ExitPass {
+		t.Fatalf("relative --root + --baseline from parent exit = %d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
 	}
 }
 
