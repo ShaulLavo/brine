@@ -4,7 +4,7 @@ Brine is pre-1.0 and experimental. It has one maintainer. This page says what wo
 
 ## Stability
 
-- The CLI version is `0.1.77`, the first tagged release. `brine version` also prints the source it was built from, the version plus its Git revision.
+- The CLI version is `0.1.78`. `brine version` also prints the source it was built from, the version plus its Git revision.
 - The JSON envelope has `schema_version` 1 and is covered by tests. It is not yet a stable public API, so pin a commit if you build tooling on it.
 - Only `main` and its latest release are maintained. Each version bump on `main` publishes [release binaries](releases.md), starting with `v0.1.77`. You can also build from source; see the [README quick start](../README.md#quick-start).
 
