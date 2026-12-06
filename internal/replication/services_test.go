@@ -247,3 +247,35 @@ func TestServicesStartTimesOutWithoutControlSocket(t *testing.T) {
 		t.Fatalf("Start returned %v, want context.DeadlineExceeded", err)
 	}
 }
+
+func TestServicesReplicaReadyRequiresListAndLocalSync(t *testing.T) {
+	id := strings.Repeat("7", 32)
+	serviceName := "brine-litestream-" + id + ".service"
+	root, sock := newControlSocketTestRoot(t, id)
+	s := newActiveServices(t, root, time.Second)
+
+	if ready, err := s.ReplicaReady(t.Context(), serviceName); ready || !errors.Is(err, ErrPermit) {
+		t.Fatalf("missing socket: ready=%v err=%v, want false ErrPermit", ready, err)
+	}
+	var synced atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/list", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"databases":[{"path":"/srv/data/app.db","status":"replicating"}]}`))
+	})
+	mux.HandleFunc("/sync", func(w http.ResponseWriter, _ *http.Request) {
+		if !synced.Load() {
+			_, _ = w.Write([]byte(`{"txid":0}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"txid":1}`))
+	})
+	startControlHTTPServer(t, sock, mux)
+
+	if ready, err := s.ReplicaReady(t.Context(), serviceName); ready || !errors.Is(err, ErrPermit) {
+		t.Fatalf("txid=0: ready=%v err=%v, want false ErrPermit", ready, err)
+	}
+	synced.Store(true)
+	if ready, err := s.ReplicaReady(t.Context(), serviceName); !ready || err != nil {
+		t.Fatalf("txid=1: ready=%v err=%v, want true nil", ready, err)
+	}
+}

@@ -62,9 +62,29 @@ func (s *Services) Start(ctx context.Context, name string) error {
 	if s.stateRoot == "" {
 		return nil
 	}
+	return s.waitControlSocket(ctx, name, s.controlSocketPath(name))
+}
+
+// ReplicaReady proves that the replica's control socket lists its database and
+// completes a local /sync (db.init completed and local TXID > 0).
+func (s *Services) ReplicaReady(ctx context.Context, name string) (bool, error) {
+	if _, err := replicaService(name); err != nil {
+		return false, err
+	}
+	if s.stateRoot == "" {
+		return false, ErrPermit
+	}
+	client := newControlHTTPClient(s.controlSocketPath(name))
+	defer client.CloseIdleConnections()
+	if !probeReplicaReady(ctx, client) {
+		return false, ErrPermit
+	}
+	return true, nil
+}
+
+func (s *Services) controlSocketPath(name string) string {
 	id := strings.TrimSuffix(strings.TrimPrefix(name, "brine-litestream-"), ".service")
-	sock := filepath.Join(s.stateRoot, "replication", id, "control.sock")
-	return s.waitControlSocket(ctx, name, sock)
+	return filepath.Join(s.stateRoot, "replication", id, "control.sock")
 }
 
 func (s *Services) waitControlSocket(ctx context.Context, name, sock string) error {

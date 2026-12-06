@@ -79,7 +79,7 @@ func (p DataPreparation) PersistentPrepared(ctx context.Context, operation strin
 	if desired.Stateless() {
 		return true, nil
 	}
-	if p.State == nil || p.Units == nil || p.Permits == nil {
+	if p.State == nil || p.Units == nil || p.Permits == nil || p.Services == nil {
 		return false, replication.ErrPermit
 	}
 	artifacts, bindings, err := p.expected(ctx, planned, desired)
@@ -121,6 +121,10 @@ func (p DataPreparation) PersistentPrepared(ctx context.Context, operation strin
 		}
 		properties, err := p.Units.Show(ctx, unit)
 		if err != nil || properties.ActiveState != "active" || properties.SubState != "running" {
+			return false, replication.ErrPermit
+		}
+		ready, err := p.Services.ReplicaReady(ctx, name)
+		if err != nil || !ready {
 			return false, replication.ErrPermit
 		}
 	}

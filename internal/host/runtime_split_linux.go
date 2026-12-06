@@ -172,7 +172,7 @@ func composePreviewRuntime(ctx context.Context, deps previewDeps) (_ *Runtime, e
 	}
 	replicaServices := deps.services
 	if replicaServices == nil {
-		replicaServices = replication.NewServices(session)
+		replicaServices = replication.NewServices(session).WithStateRoot(deps.runner.stateDir)
 	}
 	images := deps.images
 	if images == nil {

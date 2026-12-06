@@ -4,14 +4,19 @@ package host
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
+	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/replicapermits"
@@ -23,7 +28,7 @@ import (
 
 type preparedServices struct {
 	starts, stops             int
-	active                    bool
+	active, notReady          bool
 	unknownStop, unknownStart bool
 }
 
@@ -48,6 +53,12 @@ func (s *preparedServices) Stop(_ context.Context, name string) error {
 	}
 	s.active = false
 	return nil
+}
+func (s *preparedServices) ReplicaReady(context.Context, string) (bool, error) {
+	if !s.active || s.notReady {
+		return false, replication.ErrPermit
+	}
+	return true, nil
 }
 func (s *preparedServices) ReplicaStopped(context.Context, string) (bool, error) {
 	return !s.active, nil
@@ -285,5 +296,65 @@ func TestPrivateChildrenAnchorBelowEnrolledHome(t *testing.T) {
 		if _, _, err := privateChildBase("/home/brine", tc.relative, enrolled, tc.gid); err == nil {
 			t.Fatal("foreign or non-enrolled ancestry accepted", tc)
 		}
+	}
+}
+
+// PersistentPrepared must not mark an active/running replica ready after a
+// Start timeout until the control socket completes /list and local /sync.
+func TestPersistentPreparedRefusesActiveReplicaUntilControlSyncReady(t *testing.T) {
+	ctx := t.Context()
+	fixture := newPreparationFixture(t)
+	if err := fixture.preparation.PreparePersistent(ctx, "initial", fixture.planned, fixture.desired); err != nil {
+		t.Fatal(err)
+	}
+	fixture.services.notReady = true
+	if ready, err := fixture.preparation.PersistentPrepared(ctx, "initial", fixture.planned, fixture.desired); ready || !errors.Is(err, replication.ErrPermit) {
+		t.Fatalf("active unready fake: ready=%v err=%v, want false ErrPermit", ready, err)
+	}
+
+	sockRoot, err := os.MkdirTemp("/tmp", "brine-prep-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockRoot) })
+	sockDir := filepath.Join(sockRoot, "replication", string(fixture.fact.Database.ReplicaBindingID))
+	if err := os.MkdirAll(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	session, err := localexec.NewSession(localexec.ExecRunner{}, 1000, sockRoot, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.preparation.Services = replication.NewServices(session).WithStateRoot(sockRoot)
+	if ready, err := fixture.preparation.PersistentPrepared(ctx, "initial", fixture.planned, fixture.desired); ready || !errors.Is(err, replication.ErrPermit) {
+		t.Fatalf("missing control socket: ready=%v err=%v, want false ErrPermit", ready, err)
+	}
+
+	var synced atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/list", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"databases":[{"path":"/srv/data/app.db","status":"replicating"}]}`))
+	})
+	mux.HandleFunc("/sync", func(w http.ResponseWriter, _ *http.Request) {
+		if !synced.Load() {
+			_, _ = w.Write([]byte(`{"txid":0}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"txid":1}`))
+	})
+	ln, err := net.Listen("unix", filepath.Join(sockDir, "control.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
+	go func() { _ = server.Serve(ln) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	if ready, err := fixture.preparation.PersistentPrepared(ctx, "initial", fixture.planned, fixture.desired); ready || !errors.Is(err, replication.ErrPermit) {
+		t.Fatalf("control socket txid=0: ready=%v err=%v, want false ErrPermit", ready, err)
+	}
+	synced.Store(true)
+	if ready, err := fixture.preparation.PersistentPrepared(ctx, "initial", fixture.planned, fixture.desired); !ready || err != nil {
+		t.Fatalf("control socket txid=1: ready=%v err=%v, want true nil", ready, err)
 	}
 }

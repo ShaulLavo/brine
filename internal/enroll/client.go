@@ -291,7 +291,11 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	if len(facts) != 2 {
 		return errors.New("invalid architecture probe")
 	}
-	if err := matchArchitecture(facts[0], checked); err != nil {
+	arch, err := lookupHostArchitecture(facts[0])
+	if err != nil {
+		return err
+	}
+	if err := matchArchitecture(arch.machine, checked); err != nil {
 		return err
 	}
 	temp, err := c.execAdminSSH(ctx, o.Destination, "mktemp -d /tmp/brine-enroll.XXXXXXXX", nil, 30*time.Second, &includeFork)
