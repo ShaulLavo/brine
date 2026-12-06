@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -43,8 +42,11 @@ var ghVersion = regexp.MustCompile(`^gh version ([0-9]+)\.([0-9]+)\.([0-9]+)[ \n
 // ghPaths are the fixed system places a GitHub CLI install lives; PATH is never searched.
 var ghPaths = []string{"/usr/bin/gh", "/usr/local/bin/gh", "/opt/homebrew/bin/gh"}
 
-// ghUserRelPaths are fixed user-owned install locations resolved under the OS user's home directory.
+// ghUserRelPaths are fixed user-owned install locations resolved under the
+// current UID's /etc/passwd home directory (ambient HOME is never consulted).
 var ghUserRelPaths = []string{".local/bin/gh", ".local/share/mise/shims/gh"}
+
+const passwdFile = "/etc/passwd"
 
 var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
@@ -82,20 +84,53 @@ func (c UpgradeClient) ghCandidates() []string {
 	if len(c.ghSearchPaths) > 0 {
 		return c.ghSearchPaths
 	}
-	return defaultGHCandidates()
+	return defaultGHCandidatesFrom(passwdFile, os.Getuid())
 }
 
-func defaultGHCandidates() []string {
+func defaultGHCandidatesFrom(passwdPath string, uid int) []string {
 	candidates := make([]string, 0, len(ghPaths)+len(ghUserRelPaths))
 	candidates = append(candidates, ghPaths...)
-	identity, err := user.LookupId(strconv.Itoa(os.Getuid()))
-	if err != nil || !filepath.IsAbs(identity.HomeDir) {
+	home, ok := accountHomeDir(passwdPath, uid)
+	if !ok {
 		return candidates
 	}
 	for _, rel := range ghUserRelPaths {
-		candidates = append(candidates, filepath.Join(identity.HomeDir, filepath.FromSlash(rel)))
+		candidates = append(candidates, filepath.Join(home, filepath.FromSlash(rel)))
 	}
 	return candidates
+}
+
+// accountHomeDir reads the current UID's home directory directly from the
+// system passwd file so ambient HOME and USER can never influence gh lookup.
+func accountHomeDir(passwdPath string, uid int) (string, bool) {
+	f, err := os.Open(passwdPath) // #nosec G304 -- System passwd path or test fixture.
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	uidStr := strconv.Itoa(uid)
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		if home, ok := parsePasswdHome(scanner.Text(), uidStr); ok {
+			return home, true
+		}
+	}
+	return "", false
+}
+
+func parsePasswdHome(line, uidStr string) (string, bool) {
+	if line == "" || strings.HasPrefix(line, "#") {
+		return "", false
+	}
+	fields := strings.Split(line, ":")
+	if len(fields) < 6 || fields[2] != uidStr {
+		return "", false
+	}
+	home := fields[5]
+	if !filepath.IsAbs(home) {
+		return "", false
+	}
+	return filepath.Clean(home), true
 }
 
 func isExecutableFile(path string) bool {

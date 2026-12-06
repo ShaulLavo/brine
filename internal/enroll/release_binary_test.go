@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/user"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -256,20 +254,39 @@ func TestGHPathFindsUserInstalledCLIAndSkipsOlderCandidate(t *testing.T) {
 	}
 }
 
-func TestDefaultGHCandidatesIncludesUserLocations(t *testing.T) {
-	candidates := defaultGHCandidates()
-	identity, err := user.LookupId(strconv.Itoa(os.Getuid()))
-	if err != nil {
+func TestDefaultGHCandidatesReadsPasswdAndIgnoresAmbientHOME(t *testing.T) {
+	t.Setenv("HOME", "/tmp/poisoned-ambient-home")
+	t.Setenv("USER", "poisoned")
+
+	passwd := filepath.Join(t.TempDir(), "passwd")
+	content := "# comment\nroot:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000:Alice:/home/alice:/bin/bash\nrel:x:1001:1001:Rel:relative/home:/bin/sh\n"
+	if err := os.WriteFile(passwd, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
+	got := defaultGHCandidatesFrom(passwd, 1000)
 	want := []string{
 		"/usr/bin/gh",
 		"/usr/local/bin/gh",
 		"/opt/homebrew/bin/gh",
-		filepath.Join(identity.HomeDir, ".local", "bin", "gh"),
-		filepath.Join(identity.HomeDir, ".local", "share", "mise", "shims", "gh"),
+		"/home/alice/.local/bin/gh",
+		"/home/alice/.local/share/mise/shims/gh",
 	}
-	if !slices.Equal(candidates, want) {
-		t.Fatalf("defaultGHCandidates() = %v, want %v", candidates, want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("known uid candidates = %v, want %v", got, want)
+	}
+
+	// Missing UID or relative home falls back to system candidates only, never HOME.
+	for _, uid := range []int{9999, 1001} {
+		gotFallback := defaultGHCandidatesFrom(passwd, uid)
+		if !slices.Equal(gotFallback, ghPaths) {
+			t.Fatalf("uid %d candidates = %v, want system-only %v", uid, gotFallback, ghPaths)
+		}
+	}
+
+	// Missing passwd file falls back to system candidates only, never HOME.
+	gotMissing := defaultGHCandidatesFrom(filepath.Join(t.TempDir(), "absent"), 1000)
+	if !slices.Equal(gotMissing, ghPaths) {
+		t.Fatalf("absent passwd candidates = %v, want system-only %v", gotMissing, ghPaths)
 	}
 }
