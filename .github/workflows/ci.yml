@@ -224,7 +224,7 @@ jobs:
   standards:
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     name: Static checks, baselines and vulnerabilities
-    uses: ShaulLavo/standards/.github/workflows/check.yml@12a6ababd887088f7fb1a623ab0124f24f0e050f # v0.2.0
+    uses: ShaulLavo/standards/.github/workflows/check.yml@25a7abb24777e8c3676a90b47dd809b7b5ce8dd2 # v0.2.25
     with:
       toolchains: go
       command: ./scripts/check.sh ci-static
@@ -300,7 +300,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         if: steps.decide.outputs.publish == 'true'
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
       - if: steps.decide.outputs.publish == 'true'
         run: bash scripts/build-release.sh "$RUNNER_TEMP/release"
