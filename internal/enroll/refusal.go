@@ -163,13 +163,15 @@ func (r *refusals) installedPackages(packages map[string]string) {
 	}
 }
 
+// packageCandidates accepts every patch release of a tested series, because
+// Debian's security updates raise the patch version within a stable release.
 var packageCandidates = []struct{ name, pattern string }{
 	{"podman", `^(?:[0-9]+:)?5\.4(?:\.|-|$)`},
 	{"caddy", `^(?:[0-9]+:)?2\.6(?:\.|-|$)`},
 	{"passt", `^(?:[0-9]+:)?0\.0~git20250503\.`},
-	{"uidmap", `^(?:[0-9]+:)?4\.17\.4(?:-|$)`},
+	{"uidmap", `^(?:[0-9]+:)?4\.17(?:\.|-|$)`},
 	{"fuse-overlayfs", `^(?:[0-9]+:)?1\.14(?:-|$)`},
-	{"dbus-user-session", `^(?:[0-9]+:)?1\.16\.2(?:-|$)`},
+	{"dbus-user-session", `^(?:[0-9]+:)?1\.16(?:\.|-|$)`},
 	{"polkitd", `^(?:[0-9]+:)?126(?:-|$)`},
 }
 

@@ -1,13 +1,13 @@
 {
-  "go_version": "1.27.4",
+  "go_version": "1.27.5",
   "go_version_source": "mise.toml",
-  "go_builder": "docker.io/library/golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5",
+  "go_builder": "docker.io/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a",
   "builder_platform_manifests": {
-    "linux/amd64": "sha256:e65b9442d27a8cbb2fde9128832d75154664528d8ab6b5b6e951800d613cc12a",
-    "linux/arm64": "sha256:5bd30d78fe7788dc760abe3e3437434781b3164e50fadc24611fa7fbc0cfb6ba"
+    "linux/amd64": "sha256:187ee4553ae5186379f8d809ee20c9d2936de4d3054a5deedc189ec6128be5f2",
+    "linux/arm64": "sha256:18472be64fa41bf765d64a23f6e4098f52cc60f10bfb9e17fd217a08010a58ae"
   },
-  "builder_source": "https://github.com/docker-library/golang/tree/6aa5c5f09346fb65fdefa941a23eb3cb25ba7b1a/1.27/trixie",
-  "verified_at": "2026-12-01",
+  "builder_source": "https://github.com/docker-library/golang/tree/6a281cfd65917e30ce60ab1398cf98e1e661c124/1.27/trixie",
+  "verified_at": "2026-12-31",
   "runtime_base": "scratch",
   "runtime_user": "65532:65532",
   "third_party_dependencies": [],
