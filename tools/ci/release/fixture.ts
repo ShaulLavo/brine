@@ -28,7 +28,7 @@ export function releaseFixture(options: { publish?: boolean } = {}) {
   writeFileSync(join(checkout, "scripts/release.ts"), release.replace(switchPattern, `export const publishReleases = ${options.publish !== false};`));
   cpSync(join(repo, "tools/ci/release/api.fixture.ts"), join(checkout, "scripts/api-fixture.ts"));
   writeFileSync(join(checkout, "internal/cli/root.go"), 'const Version = "0.1.73"\n');
-  writeFileSync(join(checkout, "mise.toml"), '[tools]\ngo = "1.27.4"\n');
+  writeFileSync(join(checkout, "mise.toml"), '[tools]\ngo = "1.27.5"\n');
   writeFileSync(join(checkout, noticesFile), "Third-party notices fixture\n");
   git(checkout, "init", "-q");
   git(checkout, "add", ".");
