@@ -76,6 +76,30 @@ func (s *fakeStore) SavePlan(_ context.Context, p plan.Plan, d policy.Desired) (
 type inventory struct{ snapshot target.Snapshot }
 
 func (i inventory) Collect(context.Context) (target.Snapshot, error) { return i.snapshot, nil }
+
+func loadPolicy(p policy.Policy) func(context.Context) (policy.Policy, error) {
+	return func(context.Context) (policy.Policy, error) { return p, nil }
+}
+
+// editedPolicy is the fixture policy after an operator replaced from with to.
+func editedPolicy(t *testing.T, from, to string) policy.Policy {
+	t.Helper()
+	raw, err := os.ReadFile("../policy/testdata/operator.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.ReplaceAll(raw, []byte("Registry.Example.com:5000"), []byte("ghcr.io"))
+	edited := bytes.Replace(raw, []byte(from), []byte(to), 1)
+	if bytes.Equal(edited, raw) {
+		t.Fatal("policy edit changed nothing")
+	}
+	pol, err := policy.Parse(edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pol
+}
+
 func fixture(t *testing.T) (Service, *fakeStore, target.Snapshot) {
 	t.Helper()
 	read := func(path string) []byte {
@@ -116,7 +140,7 @@ func fixture(t *testing.T) (Service, *fakeStore, target.Snapshot) {
 	s.releases["older"] = older
 	s.desired["older-plan"] = old
 	s.plans["older-plan"] = s.plans["old-plan"]
-	return Service{Store: s, Inventory: inventory{snap}, Probe: probeFunc(func(context.Context, target.Port, policy.Health) (bool, error) { return true, nil })}, s, snap
+	return Service{Store: s, Inventory: inventory{snap}, LoadPolicy: loadPolicy(pol), Probe: probeFunc(func(context.Context, target.Port, policy.Health) (bool, error) { return true, nil })}, s, snap
 }
 func TestStatus(t *testing.T) {
 	for _, kind := range []string{"healthy", "drifted", "failed", "empty", "unknown"} {
@@ -217,6 +241,47 @@ func TestRollback(t *testing.T) {
 	}
 }
 
+func TestRollbackIsAuthorizedByCurrentPolicy(t *testing.T) {
+	for _, tc := range []struct{ name, from, to string }{
+		{"unrelated edit", `hello = ["hello-token"]`, "hello = [\"hello-token\"]\nother = [\"other-token\"]"},
+		{"registry revoked", `["team"]`, `["elsewhere"]`},
+		{"domain revoked", `"*.Example.com", `, ""},
+		{"memory ceiling lowered", "memory_mb = 512", "memory_mb = 256"},
+		{"secret revoked", `["hello-token"]`, `["another-token"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, s, snap := fixture(t)
+			recorded := s.desired["old-plan"]
+			recorded.Secrets = []policy.Secret{{Name: "TOKEN", Reference: "hello-token"}}
+			s.desired["old-plan"] = recorded
+			version := target.Secret{Name: "brine.hello.hello-token.v1", ID: "fixture-token-001"}
+			s.previous.Secrets = []plan.SecretBinding{{Environment: "TOKEN", Reference: "hello-token", VersionName: version.Name, ID: version.ID}}
+			(*snap.Apps.Value)[0].Secrets = target.Known([]target.Secret{version})
+			pol := editedPolicy(t, tc.from, tc.to)
+			service.LoadPolicy = loadPolicy(pol)
+			got, err := service.Rollback(t.Context(), "hello", "")
+			if tc.name != "unrelated edit" {
+				var refused *policy.Refusal
+				if !errors.As(err, &refused) || len(s.saved) != 0 {
+					t.Fatalf("revoked release planned %+v with %v, saved %d", got, err, len(s.saved))
+				}
+				return
+			}
+			if err != nil || got.Kind != plan.Update || len(s.saved) != 1 {
+				t.Fatal(got, err)
+			}
+			want := recorded
+			want.PolicyVersion, want.PolicyHash = pol.Version(), pol.Hash()
+			if desired := s.desired[got.PlanID]; !reflect.DeepEqual(desired, want) {
+				t.Fatalf("rollback plans %+v, want the recorded input under the current policy %+v", desired, want)
+			}
+			if p := s.saved[0]; p.PolicyHash != pol.Hash() || !reflect.DeepEqual(p.Image, s.previous.Image) || !reflect.DeepEqual(p.Secrets, s.previous.Secrets) {
+				t.Fatalf("rollback changed recorded evidence: %+v", p)
+			}
+		})
+	}
+}
+
 type probeFunc func(context.Context, target.Port, policy.Health) (bool, error)
 
 func (f probeFunc) Check(c context.Context, p target.Port, h policy.Health) (bool, error) {
@@ -256,10 +321,14 @@ func expectedRelease(id string) string {
 }
 
 func TestRollbackNoOpAndDriftedPlanning(t *testing.T) {
-	for _, kind := range []string{"no_op", "drift"} {
+	for _, kind := range []string{"no_op", "no_op_not_allowed", "drift"} {
 		t.Run(kind, func(t *testing.T) {
 			service, s, snap := fixture(t)
-			if kind == "no_op" {
+			if kind == "no_op_not_allowed" {
+				// The release already runs, so there is nothing to authorize.
+				service.LoadPolicy = loadPolicy(editedPolicy(t, `"*.Example.com", `, ""))
+			}
+			if kind != "drift" {
 				current := s.state.Releases[0]
 				s.previous.Image = current.Image
 				s.desired["old-plan"] = current.Desired

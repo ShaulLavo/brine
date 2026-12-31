@@ -86,6 +86,10 @@ type Routes interface {
 	Publish(context.Context, caddy.State, plan.Plan, policy.Desired) (caddy.Result, error)
 	Restore(context.Context, caddy.State, caddy.State) error
 }
+
+// Health probes a release's endpoints. The release being deployed carries the hash
+// of the policy it was approved with, which must still be current. A release that
+// a rollback restored carries none.
 type Health interface {
 	Check(context.Context, policy.Desired, target.Port, bool) error
 }

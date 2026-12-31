@@ -180,7 +180,7 @@ func (h policyHealth) Check(ctx context.Context, d policy.Desired, port target.P
 	if err != nil {
 		return err
 	}
-	if p.Hash() != d.PolicyHash || p.CaddyPort() == 0 {
+	if d.PolicyHash != "" && p.Hash() != d.PolicyHash || p.CaddyPort() == 0 {
 		return errors.New("host: health policy drift")
 	}
 	return (apply.HTTPHealth{CaddyPort: p.CaddyPort()}).Check(ctx, d, port, routed)
