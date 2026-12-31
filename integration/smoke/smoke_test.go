@@ -36,6 +36,7 @@ func TestSmoke(t *testing.T) {
 	binary := requireEnv(t, "BRINE_SMOKE_BINARY")
 	baseline := requireEnv(t, "BRINE_SMOKE_BASELINE")
 	fault := requireEnv(t, "BRINE_SMOKE_FAULT_BINARY")
+	archive := requireEnv(t, "BRINE_SMOKE_BASELINE_ARCHIVE")
 	image := requireEnv(t, "BRINE_SMOKE_IMAGE")
 	runID := os.Getenv("BRINE_SMOKE_RUN")
 	if runID == "" {
@@ -65,6 +66,7 @@ func TestSmoke(t *testing.T) {
 	e := env{
 		binary:          binary,
 		baseline:        baseline,
+		baselineArchive: archive,
 		fault:           fault,
 		sshConfig:       writeSSHConfig(t, root, adminKey, deployVM, undoVM),
 		guest:           guestConfig{image: image, adminKey: strings.TrimSpace(string(adminPublic)), trusted: []authority{registryCA, backupCA, caddyCA}},
@@ -85,12 +87,14 @@ func TestSmoke(t *testing.T) {
 // env is what every VM's legs share.
 type env struct {
 	binary, baseline, fault, sshConfig, deployKey string
-	guest                                         guestConfig
-	caddyCA                                       authority
-	publicRegistry                                registry
-	privateRegistry                               registry
-	backups                                       backupStore
-	v1, v2                                        string
+	// baselineArchive is the Debian archive time the baseline can enroll with.
+	baselineArchive string
+	guest           guestConfig
+	caddyCA         authority
+	publicRegistry  registry
+	privateRegistry registry
+	backups         backupStore
+	v1, v2          string
 }
 
 // deployLegs enrolls one VM with the release baseline and deploys the
@@ -104,6 +108,8 @@ func deployLegs(t *testing.T, e env, guest *vm) {
 	source := buildSource(t, e.binary)
 	baseline := newClient(t, e.baseline, e.sshConfig, guest)
 	c := newClient(t, e.binary, e.sshConfig, guest)
+	config := e.guest
+	config.archive = e.baselineArchive
 	specs := filepath.Join(guest.dir, "specs")
 	if err := os.Mkdir(specs, 0o700); err != nil {
 		t.Fatal(err)
@@ -112,7 +118,7 @@ func deployLegs(t *testing.T, e env, guest *vm) {
 	persistentWant := fixtureReply{Version: "v2", Message: "persistent"}
 	var restorePoint string
 	runLegs(t, []leg{
-		{"boot", func(t *testing.T) { guest.boot(t, owner, e.guest) }},
+		{"boot", func(t *testing.T) { guest.boot(t, owner, config) }},
 		{"enroll-baseline", func(t *testing.T) { enroll(t, baseline, e.deployKey) }},
 		{"trust-caddy-ca", func(t *testing.T) { seedCaddyCA(t, guest, e.caddyCA) }},
 		{"permissions", func(t *testing.T) { allow(t, baseline, e.publicRegistry, domain) }},
@@ -141,7 +147,8 @@ func deployLegs(t *testing.T, e env, guest *vm) {
 	})
 }
 
-// undoLegs enrolls a VM no deploy has touched and undoes the enrollment.
+// undoLegs enrolls a fully updated VM no deploy has touched and undoes the
+// enrollment.
 func undoLegs(t *testing.T, e env, guest *vm) {
 	t.Parallel()
 	c := newClient(t, e.binary, e.sshConfig, guest)

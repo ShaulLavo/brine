@@ -68,6 +68,31 @@ func TestPlanRefusalNamesEachFact(t *testing.T) {
 	}
 }
 
+// Debian's security updates raise a package's patch version within Debian 13.
+func TestSecurityUpdatesOfInstallCandidatesAreAccepted(t *testing.T) {
+	for _, tc := range []struct {
+		name, updated, nextSeries string
+	}{
+		{"uidmap", "1:4.17.5-0+deb13u1", "1:4.18.0-1"},
+		{"dbus-user-session", "1.16.6-0+deb13u1", "1.18.0-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := supported()
+			delete(f.Packages, tc.name)
+			f.PackageInstall = []Package{{Name: tc.name, Version: tc.updated}}
+			if _, err := MakePlan(f); err != nil {
+				t.Fatalf("refused %s: %v", tc.updated, err)
+			}
+			f.PackageInstall[0].Version = tc.nextSeries
+			_, err := MakePlan(f)
+			want := refused("package_install."+tc.name, "unsupported")
+			if got := refusedFactsOf(t, err); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s: refused facts = %v, want %v", tc.nextSeries, got, want)
+			}
+		})
+	}
+}
+
 func TestQualifiedWebPortOwnersAreAccepted(t *testing.T) {
 	f := supported()
 	f.Snapshot.UsedPorts = target.Known([]target.Port{80, 443})

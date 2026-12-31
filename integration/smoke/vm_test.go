@@ -52,6 +52,9 @@ func newVM(t *testing.T, root, name string) *vm {
 type guestConfig struct {
 	image, adminKey string
 	trusted         []authority
+	// archive is the snapshot.debian.org time the guest installs packages
+	// from. Without it, the guest upgrades to today's Debian during boot.
+	archive string
 }
 
 // boot starts QEMU on a copy-on-write overlay of the verified base image and
@@ -99,9 +102,35 @@ func (v *vm) boot(t, owner *testing.T, g guestConfig) {
 		schema, _ := v.root(t, time.Minute, "cloud-init schema --system --annotate")
 		t.Fatalf("%s: cloud-init: %v\n%s\n%s", v.name, err, out, schema)
 	}
+	if g.archive != "" {
+		v.useArchive(t, g.archive)
+	}
 	// Like the production host, sshd offers password authentication too.
 	if out, err := v.root(t, time.Minute, "sshd -T | grep -qx 'passwordauthentication yes'"); err != nil {
 		t.Fatalf("%s: sshd does not offer password authentication: %v\n%s", v.name, err, out)
+	}
+}
+
+// useArchive points apt at Debian as it was at the given time.
+func (v *vm) useArchive(t *testing.T, archive string) {
+	t.Helper()
+	sources := fmt.Sprintf(`Types: deb
+URIs: https://snapshot.debian.org/archive/debian/%[1]s
+Suites: trixie trixie-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Check-Valid-Until: no
+
+Types: deb
+URIs: https://snapshot.debian.org/archive/debian-security/%[1]s
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Check-Valid-Until: no
+`, archive)
+	install := "rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && cat > /etc/apt/sources.list.d/debian.sources && apt-get -q -o Acquire::Retries=3 update"
+	if out, err := v.rootInput(5*time.Minute, install, []byte(sources)); err != nil {
+		t.Fatalf("%s: use the Debian archive of %s: %v\n%s", v.name, archive, err, out)
 	}
 }
 
@@ -112,7 +141,7 @@ func (v *vm) serveSeed(t *testing.T, g guestConfig) int {
 		t.Fatal(err)
 	}
 	var user bytes.Buffer
-	fmt.Fprintf(&user, "#cloud-config\nhostname: %s\nmanage_etc_hosts: false\nssh_pwauth: true\ndisable_root: false\npackage_update: true\n", v.name)
+	fmt.Fprintf(&user, "#cloud-config\nhostname: %s\nmanage_etc_hosts: false\nssh_pwauth: true\ndisable_root: false\npackage_update: %[2]t\npackage_upgrade: %[2]t\n", v.name, g.archive == "")
 	fmt.Fprintf(&user, "ssh_authorized_keys:\n  - %s\n", g.adminKey)
 	fmt.Fprintf(&user, "ssh_deletekeys: true\nssh_genkeytypes: [ed25519]\nssh_keys:\n  ed25519_private: |\n%s  ed25519_public: %s\n", indent(string(private), 4), v.hostKey)
 	user.WriteString("ca_certs:\n  trusted:\n")

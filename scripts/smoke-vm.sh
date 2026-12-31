@@ -8,12 +8,14 @@
 # the baseline release are cached in BRINE_SMOKE_CACHE.
 set -euo pipefail
 
-image_build=20261231-2709
+image_build=20261130-2678
 image_name=debian-13-genericcloud-amd64-$image_build.qcow2
 image_url=https://cloud.debian.org/images/cloud/trixie/$image_build/$image_name
-image_sha512=4ed4ca0324d7467c10414767eb175df9f72e8e848c3d5fcc708de1809980fadbda640d108b25124ec2b575391229f24392d95e6ee3c7f4039f7c42dbf70ab4cd
+image_sha512=f5bb8e84eb2b99de53f38b2cfaad68364bdcebace3007235c367678f03b628d18b09fc20ee214c25c85a6f3e6eb4cdb68fce9978337e8939ca1f35d76ecf8407
 # The upgrade leg starts from this release. Its SHA-256 is from the release's
-# attested SHA256SUMS.
+# attested SHA256SUMS. Its guest installs packages from baseline_archive, because
+# a release refuses package series that Debian publishes after it.
+baseline_archive=20261206T000000Z
 baseline_version=0.1.77
 baseline_url=https://github.com/ShaulLavo/brine/releases/download/v$baseline_version/brine-linux-amd64
 baseline_sha256=12793a41d74e00d89ef4f6b0dfa611ed3dbac110bf19b3e518da610f7ab2a717
@@ -145,7 +147,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags upgradefault -trimpath -o "
 # The test binary runs directly, so the stop signal reaches it.
 cd integration/smoke
 go test -tags smoke -c -o "$work/smoke.test" .
-BRINE_SMOKE_BINARY=$binary BRINE_SMOKE_BASELINE=$baseline BRINE_SMOKE_FAULT_BINARY=$fault BRINE_SMOKE_IMAGE=$image BRINE_SMOKE_RUN=$run BRINE_SMOKE_STATE=$state TMPDIR=$work \
+BRINE_SMOKE_BINARY=$binary BRINE_SMOKE_BASELINE=$baseline BRINE_SMOKE_BASELINE_ARCHIVE=$baseline_archive BRINE_SMOKE_FAULT_BINARY=$fault BRINE_SMOKE_IMAGE=$image BRINE_SMOKE_RUN=$run BRINE_SMOKE_STATE=$state TMPDIR=$work \
   "$work/smoke.test" -test.count=1 -test.timeout=25m -test.v &
 test_pid=$!
 # BRINE_SMOKE_BUDGET_SECONDS shortens the budget to exercise this path.
