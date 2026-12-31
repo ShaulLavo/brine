@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/ops"
@@ -30,7 +31,7 @@ func TestRollbackEffectBoundaryRefusesChangedOwnershipOrJob(t *testing.T) {
 	for _, resolution := range []bool{false, true} {
 		for _, race := range []string{"ownership", "job", "unreadable_job"} {
 			for _, boundary := range []string{"rollback_quiesce", "rollback_unit", "rollback_start"} {
-				t.Run(map[bool]string{false: "deploy", true: "resolve"}[resolution]+"/"+race+"/"+boundary, func(t *testing.T) {
+				runVirtual(t, map[bool]string{false: "deploy", true: "resolve"}[resolution]+"/"+race+"/"+boundary, func(t *testing.T) {
 					var r *rig
 					var source, successor Operation
 					var events []Event
@@ -89,7 +90,7 @@ func TestRollbackEffectBoundaryRefusesChangedOwnershipOrJob(t *testing.T) {
 func TestForwardEffectBoundaryRefusesChangedOwnershipOrJob(t *testing.T) {
 	for _, race := range []string{"ownership", "job", "unreadable_job"} {
 		for _, boundary := range []string{"quiesce_old", "install_unit", "start_unit"} {
-			t.Run(race+"/"+boundary, func(t *testing.T) {
+			runVirtual(t, race+"/"+boundary, func(t *testing.T) {
 				r := newRig(t, true)
 				r.executor.EffectTimeout = 25 * time.Millisecond
 				changed := false
@@ -119,6 +120,10 @@ func TestForwardEffectBoundaryRefusesChangedOwnershipOrJob(t *testing.T) {
 	}
 }
 func TestSuccessfulStopWithQueuedJobCannotRestoreOrStart(t *testing.T) {
+	synctest.Test(t, successfulStopWithQueuedJobCannotRestoreOrStartCase)
+}
+
+func successfulStopWithQueuedJobCannotRestoreOrStartCase(t *testing.T) {
 	r := newRig(t, true)
 	r.failStep = "check_direct"
 	r.executor.EffectTimeout = 25 * time.Millisecond

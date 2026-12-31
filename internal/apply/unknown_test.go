@@ -119,7 +119,7 @@ func TestUnknownStartInspectsBeforeAnyFurtherMutation(t *testing.T) {
 		{"unit container disagree", "active", "exited", true, RecoveryRequired},
 		{"running unhealthy", "active", "running", false, RecoveryRequired},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		runVirtual(t, tc.name, func(t *testing.T) {
 			r := newRig(t, true)
 			// A unit that stays activating is inspected until this budget
 			// runs out.

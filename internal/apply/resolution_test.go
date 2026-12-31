@@ -279,7 +279,7 @@ func TestResolveHealthBoundaryRefusesForeignUnitBeforeStopping(t *testing.T) {
 
 func TestResolveHealthBoundaryRefusesUnsettledManagerJob(t *testing.T) {
 	for _, outcome := range []string{"intent", "completed"} {
-		t.Run(outcome, func(t *testing.T) {
+		runVirtual(t, outcome, func(t *testing.T) {
 			r, source, successor, events := healthBoundaryResolution(t)
 			r.executor.EffectTimeout = 25 * time.Millisecond
 			probes := 0

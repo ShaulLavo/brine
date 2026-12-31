@@ -83,9 +83,11 @@ func TestDataInitializationJobFinishesAfterSixteenSecondsAndRemainsObservable(t 
 	}
 	state, engine, p := initializationJobFixture(t, requester)
 	finished := make(chan error, 1)
+	started := make(chan struct{})
 	var executions atomic.Int32
 	runner := jobs.Runner{Store: state, TaskHandlers: map[ops.Kind]jobs.TaskHandler{ops.DataInitApply: func(ctx context.Context, op ops.Operation) (json.RawMessage, error) {
 		executions.Add(1)
+		close(started)
 		timer := time.NewTimer(16 * time.Second)
 		defer timer.Stop()
 		select {
@@ -100,22 +102,28 @@ func TestDataInitializationJobFinishesAfterSixteenSecondsAndRemainsObservable(t 
 		return nil
 	}}}
 	backend := initializationOperations{engine: engine, tasks: tasks}
-	observer, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	observer, cancel := context.WithTimeout(context.Background(), hangCap)
 	defer cancel()
 	accepted, err := backend.Apply(observer, p.Request.App, p.ID)
 	if err != nil || accepted.Status != "accepted" {
 		t.Fatal("initialization was not detached", err)
 	}
 	select {
+	case <-started:
+	case err = <-finished:
+		t.Fatal("detached init ended before its task ran", err)
+	case <-time.After(hangCap):
+		t.Fatal("detached init failed to start")
+	}
+	// The observer leaves while the task runs.
+	cancel()
+	select {
 	case err = <-finished:
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(40 * time.Second):
+	case <-time.After(hangCap):
 		t.Fatal("detached init failed to finish")
-	}
-	if observer.Err() != context.DeadlineExceeded {
-		t.Fatal("test did not outlive the observer budget")
 	}
 	status, err := tasks.Operation(context.Background(), accepted.OperationID, 0)
 	if err != nil || status.Operation.State != ops.Succeeded || status.Outcome == nil {

@@ -80,7 +80,7 @@ func TestLifecycleStopIdempotent(t *testing.T) {
 }
 func TestLifecycleUnknownStopSettlesManagerJobs(t *testing.T) {
 	for _, settled := range []bool{false, true} {
-		t.Run(strings.ToLower(strings.TrimSpace(map[bool]string{false: "pending", true: "settled"}[settled])), func(t *testing.T) {
+		runVirtual(t, strings.ToLower(strings.TrimSpace(map[bool]string{false: "pending", true: "settled"}[settled])), func(t *testing.T) {
 			r := lifecycleRig(t, plan.StopApp)
 			r.executor.Systemd.(*systemd.Fake).StopFunc = func(context.Context, systemd.Unit) error {
 				r.active = false

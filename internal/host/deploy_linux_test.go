@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ShaulLavo/brine/internal/data"
 	"github.com/ShaulLavo/brine/internal/dispatch"
@@ -310,7 +309,7 @@ func TestDeploymentReviewSucceedsWhileLocksAndSQLiteWriteTxHeld(t *testing.T) {
 	reviewService.Inventory = &readOnlyInv
 	reviewService.Data = DataFacts{StateRoot: r.stateRoot, Store: ro, ExcludedRoots: PersistentExcludedRoots(t.TempDir(), r.stateRoot)}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), hangCap)
 	defer cancel()
 	if _, err := reviewService.DeploymentState(ctx, app); err != nil {
 		t.Fatalf("deploy_state blocked on held locks or BEGIN IMMEDIATE: %v", err)

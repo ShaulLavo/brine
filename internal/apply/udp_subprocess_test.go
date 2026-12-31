@@ -38,16 +38,27 @@ type udpSQLiteRig struct {
 	directory, operation, pauseStep, pauseOutcome string
 }
 
+// patient drops the product's five-second journal limit, and only that. These
+// tests interrupt the process and sync a real database, so a slow disk must not
+// look like a lost write. A write that never ends still fails.
+func patient(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), rigEffectTimeout)
+}
+
 func (r *udpSQLiteRig) GetOperation(ctx context.Context, id string) (Operation, error) {
 	return r.database.GetOperation(ctx, id)
 }
 func (r *udpSQLiteRig) SetOperationState(ctx context.Context, id string, state State) error {
+	ctx, cancel := patient(ctx)
+	defer cancel()
 	if err := r.database.SetOperationState(ctx, id, state); err != nil {
 		return err
 	}
 	return r.rig.SetOperationState(ctx, id, state)
 }
 func (r *udpSQLiteRig) AppendEvent(ctx context.Context, id string, event Event) (uint64, error) {
+	ctx, cancel := patient(ctx)
+	defer cancel()
 	sequence, err := r.database.AppendEvent(ctx, id, event)
 	if err != nil {
 		return 0, err
@@ -61,7 +72,7 @@ func (r *udpSQLiteRig) AppendEvent(ctx context.Context, id string, event Event) 
 			return 0, err
 		}
 		fmt.Println("UDP_BOUNDARY_DURABLE")
-		time.Sleep(time.Minute)
+		time.Sleep(rigEffectTimeout)
 	}
 	return sequence, nil
 }
@@ -236,7 +247,7 @@ func runUDPSubprocessBoundary(t *testing.T, mode, step, outcome string) {
 	if err := seedSQLiteUDP(t.Context(), directory); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), rigEffectTimeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^TestUDPSubprocessHelper$")
 	command.Env = append(os.Environ(), "BRINE_UDP_KILL_DIR="+directory, "BRINE_UDP_KILL_MODE="+mode, "BRINE_UDP_KILL_STEP="+step, "BRINE_UDP_KILL_OUTCOME="+outcome)
@@ -351,10 +362,10 @@ func runUDPSubprocessBoundary(t *testing.T, mode, step, outcome string) {
 		}
 		return
 	}
-	err = r.executor.Recover(t.Context(), assessment)
+	recoverErr := r.executor.Recover(t.Context(), assessment)
 	if want == ResumeForward || want == FinishSucceeded {
-		if err != nil {
-			t.Fatal(err)
+		if recoverErr != nil {
+			t.Fatal(recoverErr)
 		}
 	}
 	final, err := db.GetOperation(t.Context(), op.ID)
@@ -363,10 +374,10 @@ func runUDPSubprocessBoundary(t *testing.T, mode, step, outcome string) {
 	}
 	state, err := db.UDPPreparation(t.Context(), op.ID, p)
 	if err != nil || state == "prepared" || state == "unresolved" {
-		t.Fatal("terminal left unsettled UDP", final.State, state, err)
+		t.Fatal("terminal left unsettled UDP", final.State, state, err, recoverErr)
 	}
 	if final.State != Succeeded && final.State != RolledBack && final.State != Failed {
-		t.Fatal("not settled", final.State, state)
+		t.Fatal("not settled", final.State, state, recoverErr)
 	}
 }
 
@@ -378,7 +389,7 @@ func (r *udpSQLiteRig) pauseApplied(step string) error {
 		return err
 	}
 	fmt.Println("UDP_BOUNDARY_DURABLE")
-	time.Sleep(time.Minute)
+	time.Sleep(rigEffectTimeout)
 	return nil
 }
 func (r *udpSQLiteRig) PrepareUDP(ctx context.Context, id string, p plan.Plan) error {
@@ -388,6 +399,8 @@ func (r *udpSQLiteRig) PrepareUDP(ctx context.Context, id string, p plan.Plan) e
 	return r.pauseApplied("prepare_udp")
 }
 func (r *udpSQLiteRig) UDPPreparation(ctx context.Context, id string, p plan.Plan) (string, error) {
+	ctx, cancel := patient(ctx)
+	defer cancel()
 	return r.database.UDPPreparation(ctx, id, p)
 }
 func (r *udpSQLiteRig) RevertUDP(ctx context.Context, id string, p plan.Plan) error {

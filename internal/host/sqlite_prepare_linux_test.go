@@ -182,7 +182,7 @@ func TestSQLitePrepareCancelledUploadThenAbandon(t *testing.T) {
 		_, _ = io.Copy(io.Discard, req.Body)
 		select {
 		case <-req.Context().Done():
-		case <-time.After(10 * time.Second):
+		case <-time.After(hangCap):
 			t.Error("cancelled upload request stayed connected")
 		}
 	}
@@ -387,7 +387,7 @@ func TestSQLitePrepareDetachedLTXAndSnapshotSuccessorsThroughBackupStatus(t *tes
 			adapter.executor = &sqliteStatusExecutor{}
 			adapter.cli = &sqliteStatusCLI{}
 			adapter.listingBudget = 50 * time.Millisecond
-			adapter.timeBudget = time.Second
+			adapter.timeBudget = hangCap
 			adapter.probe = func(_ context.Context, _ restore.Destination, _ restore.Credentials) restore.RemoteProbe {
 				return restore.RemoteProbe{State: restore.RemoteReachable, ObservedAt: time.Now().UTC()}
 			}
