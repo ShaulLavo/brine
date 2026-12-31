@@ -1714,7 +1714,7 @@ present settles succeeded, definitely absent settles failed, unknown remains
 recovery-required. No value is read and no secret creation is replayed.
 
 This is not unconditional repair. Ambiguous ownership/writer state, changed
-policy/control generations, unproven failed/rollback prefixes, unavailable
+policy/control generations, unproven failed/rollback prefixes other than those below, unavailable
 staging or loaded-generation evidence, and uncertain deployment route
 publication still refuse without further effects. They need an operator to
 establish authoritative state; no DB editing, arbitrary host command or
@@ -1725,7 +1725,8 @@ suggests resolution inspection and diagnose directs the reader to status; the or
 visible, while the successor status and `recovery_of` report the repair outcome.
 
 Human status only offers resolution inspection for a complete supported forward
-or removal prefix. Unproven failures, completed rollback prefixes, missing evidence, uncertain deployment route
+or removal prefix, or a rollback whose last step started or checked the restored
+release. Other unproven failures, completed rollback prefixes, missing evidence, uncertain deployment route
 publication and partial journal pages do not receive unconditional resolve advice.
 Diagnose lacks step-prefix evidence and directs the operator to status instead.
 Resolution creation inspects at most 64 ancestors and 4096 family receipts;
@@ -1750,17 +1751,33 @@ Automatic rollback health checks probe the restored release's endpoints under th
 policy recorded in the running operation's plan. A policy edit made before that
 operation was planned doesn't fail them. An edit made during it does. Every
 health check compares the policy before its probes and again after they succeed,
-so an edit during the last probe can end neither in `rolled_back` nor in a new
-release. An edit after the last check applies from the next operation.
+so an edit during the last probe can neither commit a new release nor confirm a
+restored one. An edit after the last check applies from the next operation.
+
+A deployment that fails a health check this way rolls back like any other. With a
+previous release, that release is restored and checked under the same policy. If
+the policy is still edited then, only the check fails and the operation ends in
+`recovery_required`. Restore the policy the operation was approved with and run
+`brine resolve` on the latest receipt. It proves the restored unit, route and
+running service again, repeats the health check and ends in `rolled_back`. It
+repeats no finished step. The next deployment review is then admitted. While the
+policy still differs, resolve refuses and the operation stays
+`recovery_required`. The first deployment of an app has no release to restore or
+check. Its candidate, unit and route are removed and it ends in `rolled_back` with
+no release, whatever the policy says by then. A start or restart whose check fails
+ends in `failed`, and a new attempt is an ordinary plan.
 A proven pre-effect refusal journals the closed `effect_refused` step code.
 Inspection may remove only its matching durable intent/refusal pair from a private
 projection; original receipts remain unchanged. Generic `rollback_failed` is not
 proof of an unattempted effect. After fresh ownership, routing and writer/job
 checks, resolution or reconciliation can continue from the true preceding prefix.
-An ordered, completed pre-publication rollback prefix may be retained without
+An ordered, completed rollback prefix may be retained without
 replaying its completed effects; compatibility proof, restored predecessor
-artifacts and writer state are checked. Ambiguous, noncanonical or still-pending
-rollback outcomes remain recovery-required. Read-only failed health probes can
+artifacts, the committed route and writer state are checked. A published route
+must have been restored. After that prefix, a failed or uncertain
+`rollback_start` may start the stopped predecessor, or adopt it when it runs and is
+healthy, and `rollback_check` may probe again. Every other ambiguous, noncanonical
+or still-pending rollback outcome remains recovery-required. Read-only failed health probes can
 be inspected again; uncertain mutations are never converted into refusals.
 
 

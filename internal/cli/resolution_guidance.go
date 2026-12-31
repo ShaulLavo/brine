@@ -102,7 +102,28 @@ func resolutionPrefixSupported(op ops.Operation, events []ops.Event) bool {
 			return true
 		}
 	}
-	return false
+	return rollbackResumable(events)
+}
+
+// rollbackResumable reports whether every finished rollback step completed and
+// the last one only starts or probes the restored release.
+func rollbackResumable(events []ops.Event) bool {
+	finished := false
+	var last ops.StepPayload
+	for _, event := range events {
+		if event.Kind != "step" {
+			continue
+		}
+		var step ops.StepPayload
+		if ops.ValidateEvent(event) != nil || json.Unmarshal(event.Payload, &step) != nil {
+			return false
+		}
+		if strings.HasPrefix(last.Step, "rollback_") && step.Step != last.Step && !finished {
+			return false
+		}
+		last, finished = step, step.Outcome == "completed"
+	}
+	return !finished && (last.Step == "rollback_start" || last.Step == "rollback_check")
 }
 
 func hostRecoveryPending(events []ops.Event) bool {

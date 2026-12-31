@@ -62,8 +62,7 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 	defer func() { r.decision, r.boundary = r.Action, r.Step }()
 	forwardSteps := deploymentSteps(p, d)
 	var prefixOK bool
-	var refusedEffect bool
-	events, refusedEffect, prefixOK = ops.InspectionPrefix(events)
+	events, _, prefixOK = ops.InspectionPrefix(events)
 	if !prefixOK {
 		return r, nil
 	}
@@ -82,6 +81,9 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 	if p.UDP != nil && (p.Lifecycle == plan.StartApp || p.Lifecycle == plan.StopApp || p.Lifecycle == plan.RestartApp) {
 		return e.inspectUDPLifecycle(ctx, op, p, d, events, r)
 	}
+	if rolledBackEvents(events) {
+		return e.inspectRollback(ctx, op, p, d, events, r)
+	}
 	if op.State.IsTerminal() {
 		return r, nil
 	}
@@ -93,63 +95,12 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 	index := 0
 	validPrefix := true
 	var last stepPayload
-	rollbackCompleted := map[string]bool{}
-	var rollbackPath []string
-	rollbackIndex := 0
-	rollbackPending := false
 	for _, event := range events {
 		if event.Kind != "step" {
 			continue
 		}
 		var step stepPayload
 		if json.Unmarshal(event.Payload, &step) != nil {
-			return r, nil
-		}
-		rollbackStep := slices.Contains([]string{"rollback_quiesce", "check_compatibility", "rollback_unit", "rollback_reload", "rollback_start", "rollback_check", "rollback_route", "revert_udp", "rollback_udp_check", "rollback_udp"}, step.Step)
-		if refusedEffect && rollbackStep {
-			if rollbackPath == nil {
-				boundary := slices.Index(forwardSteps, r.Step)
-				if boundary >= slices.Index(forwardSteps, "publish_route") || boundary < 0 {
-					return r, nil
-				}
-				if boundary >= slices.Index(forwardSteps, "start_unit") {
-					rollbackPath = append(rollbackPath, "rollback_quiesce")
-					if p.Kind != plan.Create {
-						rollbackPath = append(rollbackPath, "check_compatibility")
-					}
-				}
-				if boundary >= slices.Index(forwardSteps, "install_unit") {
-					rollbackPath = append(rollbackPath, "rollback_unit", "rollback_reload")
-				}
-				if p.Kind != plan.Create {
-					rollbackPath = append(rollbackPath, "rollback_start", "rollback_check")
-				}
-				if p.UDP != nil {
-					rollbackPath = append(rollbackPath, "rollback_udp_check")
-					if udpPreparationNeeded(p) {
-						rollbackPath = append(rollbackPath, "rollback_udp")
-					}
-				}
-			}
-			if rollbackIndex >= len(rollbackPath) || step.Step != rollbackPath[rollbackIndex] {
-				return r, nil
-			}
-			switch step.Outcome {
-			case "completed":
-				if step.Step == "check_compatibility" && !slices.Contains([]string{"stateless_compatible", "compatibility_verified"}, step.Code) {
-					return r, nil
-				}
-				rollbackCompleted[step.Step] = true
-				rollbackIndex++
-				rollbackPending = false
-			case "intent", "unknown":
-				rollbackPending = true
-			default:
-				return r, nil
-			}
-			continue
-		}
-		if rollbackPath != nil {
 			return r, nil
 		}
 		last = step
@@ -166,16 +117,13 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 			validPrefix = false
 		}
 	}
-	if rollbackPending {
-		return r, nil
-	}
 	if r.Step == "" {
 		return r, nil
 	}
 	if !validPrefix && op.State != RollingBack {
 		return r, nil
 	}
-	x := &execution{executor: e, id: op.ID, plan: p, desired: d, state: op.State, recoveryRollback: rollbackCompleted, writerStartOwners: owners}
+	x := &execution{executor: e, id: op.ID, plan: p, desired: d, state: op.State, writerStartOwners: owners}
 	r.execution = x
 	x.udpPreparationIntent = r.completed["prepare_udp"] || r.Step == "prepare_udp"
 	if len(owners) > 0 {
@@ -234,18 +182,8 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 	if (p.Kind == plan.Create && x.hasPrevious) || (p.Kind != plan.Create && !x.hasPrevious) {
 		return r, nil
 	}
-	if x.hasPrevious {
-		if e.Plans == nil {
-			return r, nil
-		}
-		oldPlan, oldDesired, err := e.Plans.LoadPlan(evidence, x.previous.PlanID)
-		if err != nil {
-			return r, err
-		}
-		if oldPlan.Hash != x.previous.PlanID || !desiredMatches(oldPlan, oldDesired) || oldDesired.Health.StartupDeadlineSeconds < 1 || oldDesired.Health.StartupDeadlineSeconds > spec.MaxStartupDeadlineSeconds {
-			return r, nil
-		}
-		x.previousDesired = oldDesired
+	if known, err := x.loadPrevious(evidence); err != nil || !known {
+		return r, err
 	}
 	x.unit, err = quadlet.Render(d, p, *p.Image.ManifestDigest.Value)
 	if err != nil {
@@ -303,13 +241,7 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 	// Prove ownership before rollback can stop its service, not in rollback_unit.
 	if x.quiesced || x.installed {
 		hash, known := observedUnitHash(x.facts, p.App, x.unit.Name())
-		if !known || hash != x.unit.Hash() && hash != x.previousUnitHash() || x.installed && hash == "" && !rollbackCompleted["rollback_unit"] {
-			return r, nil
-		}
-	}
-	if rollbackCompleted["rollback_unit"] {
-		hash, known := observedUnitHash(x.facts, p.App, x.unit.Name())
-		if !known || hash != x.previousUnitHash() {
+		if !known || hash != x.unit.Hash() && hash != x.previousUnitHash() || x.installed && hash == "" {
 			return r, nil
 		}
 	}
@@ -326,7 +258,7 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 		return r, nil
 	}
 	rebuilt, canonicalErr := fresh.CanonicalBytes()
-	if len(rollbackCompleted) == 0 && buildErr == nil && canonicalErr == nil && bytes.Equal(original, rebuilt) {
+	if buildErr == nil && canonicalErr == nil && bytes.Equal(original, rebuilt) {
 		r.Action = ResumeForward
 	} else if x.quiesced || x.installed || prepared {
 		if !x.hasPrevious || (x.previous.CaddyGeneration == x.facts.Routing.Generation && x.previous.CaddyFile.Hash == x.facts.Routing.Files[x.previous.CaddyFile.Name]) {
@@ -340,9 +272,6 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 		// A read-only last step does not fence manager jobs or prove the writer.
 		// Every authorization needs a fresh, settled unit/container observation.
 		writer := x.waitWriter(evidence)
-		if rollbackCompleted["rollback_quiesce"] && !rollbackCompleted["rollback_start"] && writer != writerStopped || rollbackCompleted["rollback_start"] && writer != writerRunning {
-			r.Action = RequireRecovery
-		}
 		if writer != writerStopped && writer != writerRunning || x.quiesced && !x.started && writer != writerStopped || r.Action == ResumeForward && (x.started && writer != writerRunning || !x.hasPrevious && !x.started && writer != writerStopped) {
 			r.Action = RequireRecovery
 		}

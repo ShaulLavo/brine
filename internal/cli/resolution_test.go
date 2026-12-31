@@ -128,3 +128,28 @@ func TestResolutionGuidanceRecognizesProvenNoEffectRefusal(t *testing.T) {
 		t.Fatal("proven no-effect refusal suppressed inspection advice")
 	}
 }
+
+func TestResolutionGuidanceOffersAnotherRollbackCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps []ops.StepPayload
+		want  bool
+	}{
+		{"check failed", []ops.StepPayload{{Step: "rollback_start", Outcome: "completed"}, {Step: "rollback_check", Outcome: "intent"}, {Step: "rollback_check", Outcome: "failed", Code: "health_failed"}}, true},
+		{"start unknown", []ops.StepPayload{{Step: "rollback_unit", Outcome: "completed"}, {Step: "rollback_start", Outcome: "unknown", Code: "interrupted"}}, true},
+		{"unit unknown", []ops.StepPayload{{Step: "rollback_unit", Outcome: "unknown", Code: "interrupted"}}, false},
+		{"check after an unknown unit", []ops.StepPayload{{Step: "rollback_unit", Outcome: "unknown", Code: "interrupted"}, {Step: "rollback_check", Outcome: "failed", Code: "health_failed"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []ops.Event{}
+			for _, step := range append([]ops.StepPayload{{Step: "check_routed", Outcome: "failed", Code: "health_failed"}}, tc.steps...) {
+				payload, _ := json.Marshal(step)
+				events = append(events, ops.Event{Kind: "step", Payload: payload})
+			}
+			op := ops.Operation{ID: "receipt", Kind: ops.Deploy, State: ops.RecoveryRequired, PlanID: "fixture-plan"}
+			if got := resolutionPrefixSupported(op, events); got != tc.want {
+				t.Fatalf("resolve offered %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
