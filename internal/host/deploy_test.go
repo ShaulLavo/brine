@@ -393,13 +393,7 @@ type lockCheckingImages struct {
 }
 
 func (i *lockCheckingImages) Resolve(ctx context.Context, ref spec.ImageReference, p target.Platform) (plan.Image, error) {
-	wait, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
-	defer cancel()
-	lock, err := i.store.AcquireHostLock(wait)
-	if err == nil {
-		lock.Release()
-		i.t.Fatal("freshness read ran without host lock")
-	}
+	requireHostLockHeld(ctx, i.t, i.store, "freshness read ran without host lock")
 	i.checked = true
 	return i.delegate.Resolve(ctx, ref, p)
 }
@@ -448,13 +442,7 @@ func (c *countingOperationInventory) CollectPlanFor(ctx context.Context, id, pla
 }
 
 func (c *countingOperationInventory) recordRead(ctx context.Context, id, planID, app string, scoped bool) (target.Snapshot, error) {
-	wait, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
-	lock, err := c.store.AcquireHostLock(wait)
-	cancel()
-	if err == nil {
-		_ = lock.Release()
-		c.t.Fatal("operation-bound read ran without host lock")
-	}
+	requireHostLockHeld(ctx, c.t, c.store, "operation-bound read ran without host lock")
 	if c.maxReads > 0 && len(c.reads) >= c.maxReads {
 		return target.Snapshot{}, errors.New("refused unexpected second initial read")
 	}
@@ -476,13 +464,7 @@ type countingImages struct {
 
 func (i *countingImages) Resolve(ctx context.Context, ref spec.ImageReference, p target.Platform) (plan.Image, error) {
 	if i.requireLock {
-		wait, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
-		lock, err := i.store.AcquireHostLock(wait)
-		cancel()
-		if err == nil {
-			_ = lock.Release()
-			i.t.Fatal("image resolution ran without host lock")
-		}
+		requireHostLockHeld(ctx, i.t, i.store, "image resolution ran without host lock")
 	}
 	i.calls++
 	return i.delegate.Resolve(ctx, ref, p)

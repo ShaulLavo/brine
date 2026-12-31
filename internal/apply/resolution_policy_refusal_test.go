@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/ops"
@@ -48,6 +49,10 @@ func TestResolutionChangedPolicyNeverAuthorizesRollback(t *testing.T) {
 }
 
 func TestResolvePreEffectRefusalAfterJobClears(t *testing.T) {
+	synctest.Test(t, resolvePreEffectRefusalAfterJobClearsCase)
+}
+
+func resolvePreEffectRefusalAfterJobClearsCase(t *testing.T) {
 	r, source, successor, events := healthBoundaryResolution(t)
 	configureSettledRecoveryWriter(r)
 	r.events = append([]Event(nil), events...)
@@ -95,7 +100,7 @@ func TestResolveRefusalsAtEachRollbackBoundaryAfterJobsClear(t *testing.T) {
 			boundaries = append(boundaries, "rollback_start")
 		}
 		for _, boundary := range boundaries {
-			t.Run(fmt.Sprintf("previous=%v/%s", previous, boundary), func(t *testing.T) {
+			runVirtual(t, fmt.Sprintf("previous=%v/%s", previous, boundary), func(t *testing.T) {
 				r := newRig(t, previous)
 				r.failStep = "check_direct"
 				r.executor.EffectTimeout = 25 * time.Millisecond

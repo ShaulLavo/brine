@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/ops"
@@ -184,6 +185,10 @@ func TestRecoveryRefusesNewerCommittedGeneration(t *testing.T) {
 }
 
 func TestRecoveryInventoryTimeoutIsBounded(t *testing.T) {
+	synctest.Test(t, recoveryInventoryTimeoutIsBoundedCase)
+}
+
+func recoveryInventoryTimeoutIsBoundedCase(t *testing.T) {
 	r := newRig(t, false)
 	r.executor.EffectTimeout = 10 * time.Millisecond
 	r.executor.Facts = FactsFunc(func(ctx context.Context) (Facts, error) { <-ctx.Done(); return Facts{}, ctx.Err() })
@@ -262,6 +267,10 @@ func TestRecoveryAssessmentCannotBeReusedOrChanged(t *testing.T) {
 }
 
 func TestRecoveryPreflightKeepsEffectDeadline(t *testing.T) {
+	synctest.Test(t, recoveryPreflightKeepsEffectDeadlineCase)
+}
+
+func recoveryPreflightKeepsEffectDeadlineCase(t *testing.T) {
 	r := newRig(t, false)
 	configureSettledRecoveryWriter(r)
 	r.state = Preparing
@@ -284,7 +293,7 @@ func TestRecoveryPreflightKeepsEffectDeadline(t *testing.T) {
 	r.executor.EffectTimeout = 10 * time.Millisecond
 	start := time.Now()
 	err = r.executor.Recover(ctx, assessment)
-	if time.Since(start) > 200*time.Millisecond {
+	if time.Since(start) != r.executor.EffectTimeout {
 		t.Fatal("resumed preflight lost the per-effect deadline")
 	}
 	if !errors.Is(err, context.DeadlineExceeded) || r.state != RecoveryRequired || len(r.effects) != 0 {

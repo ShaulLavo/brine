@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/policy"
@@ -55,6 +56,10 @@ func TestHTTPHealthEndpointsAndRetries(t *testing.T) {
 	}
 }
 func TestHTTPHealthDeadlineAndNoRedirect(t *testing.T) {
+	synctest.Test(t, hTTPHealthDeadlineAndNoRedirectCase)
+}
+
+func hTTPHealthDeadlineAndNoRedirectCase(t *testing.T) {
 	d := policy.Desired{Health: policy.Health{Path: "/", ExpectedStatus: 200, StartupDeadlineSeconds: 1, TimeoutSeconds: 1}}
 	calls := 0
 	h := HTTPHealth{PollInterval: time.Millisecond, Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
@@ -76,10 +81,14 @@ func TestHTTPHealthDeadlineAndNoRedirect(t *testing.T) {
 
 func TestRoutedHealthDialsLocalCaddyWithDomainHostAndSNI(t *testing.T) {
 	for _, port := range []uint16{0, 9443} {
-		t.Run(strconv.Itoa(int(port)), func(t *testing.T) { testRoutedLocalCaddy(t, port, false) })
+		runVirtual(t, strconv.Itoa(int(port)), func(t *testing.T) { testRoutedLocalCaddy(t, port, false) })
 	}
 }
 func TestHealthyOtherDestinationCannotSatisfyLocalRoutedHealth(t *testing.T) {
+	synctest.Test(t, healthyOtherDestinationCannotSatisfyLocalRoutedHealthCase)
+}
+
+func healthyOtherDestinationCannotSatisfyLocalRoutedHealthCase(t *testing.T) {
 	testRoutedLocalCaddy(t, 443, true)
 }
 func testRoutedLocalCaddy(t *testing.T, port uint16, localUnavailable bool) {

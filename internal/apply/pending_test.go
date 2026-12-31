@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/podman"
@@ -76,7 +77,7 @@ func TestUnknownStartRunningWithoutJobEvidenceCannotContinue(t *testing.T) {
 func TestUnknownServiceActionWaitsForItsManagerJob(t *testing.T) {
 	for _, step := range []string{"quiesce_old", "rollback_quiesce", "start_unit", "rollback_start"} {
 		for _, settles := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/settles=%v", step, settles), func(t *testing.T) {
+			runVirtual(t, fmt.Sprintf("%s/settles=%v", step, settles), func(t *testing.T) {
 				r := newRig(t, true)
 				r.unknownStep = step
 				if strings.HasPrefix(step, "rollback_") {
@@ -165,7 +166,7 @@ func TestUnknownServiceActionWaitsForItsManagerJob(t *testing.T) {
 
 func TestUnitTransitionWaitsEvenWhenJobQueueIsEmpty(t *testing.T) {
 	for _, active := range []string{"activating", "deactivating"} {
-		t.Run(active, func(t *testing.T) {
+		runVirtual(t, active, func(t *testing.T) {
 			r := newRig(t, true)
 			stoppedOrRunningProbes(r)
 			reads := 0
@@ -201,6 +202,10 @@ func TestJobQueuedBetweenStateProbesCannotLookSettled(t *testing.T) {
 // Job observes every manager job on the unit, including a restart accepted
 // while the unknown-start direct-health probe was in flight.
 func TestPendingRestartAfterUnknownStartHealthCannotContinue(t *testing.T) {
+	synctest.Test(t, pendingRestartAfterUnknownStartHealthCannotContinueCase)
+}
+
+func pendingRestartAfterUnknownStartHealthCannotContinueCase(t *testing.T) {
 	r := newRig(t, true)
 	r.unknownStep = "start_unit"
 	stoppedOrRunningProbes(r)

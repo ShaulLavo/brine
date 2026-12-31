@@ -15,12 +15,13 @@ import (
 	"github.com/ShaulLavo/brine/internal/systemd"
 )
 
+// observerBoundRecovery stands for a recovery that outlasts its observer. It
+// fails at once, so running it inline shows without waiting for a deadline.
 type observerBoundRecovery struct{ calls int }
 
-func (r *observerBoundRecovery) Reconcile(ctx context.Context) (reconcile.Report, error) {
+func (r *observerBoundRecovery) Reconcile(context.Context) (reconcile.Report, error) {
 	r.calls++
-	<-ctx.Done()
-	return reconcile.Report{}, ctx.Err()
+	return reconcile.Report{}, context.DeadlineExceeded
 }
 func (*observerBoundRecovery) DryRun(context.Context) (reconcile.Report, error) {
 	return reconcile.Report{DryRun: true, Outcomes: []reconcile.Outcome{}}, nil
@@ -30,7 +31,7 @@ func TestRemoteReconcileAcceptsBeforeObserverDeadline(t *testing.T) {
 	r := newDeployRig(t)
 	inline := &observerBoundRecovery{}
 	r.server.Reconciler = inline
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), hangCap)
 	defer cancel()
 	args, _ := json.Marshal(dispatch.ReconcileArgs{DryRun: false})
 	request, _ := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "reconcile", RequestID: "recovery", Args: args})
@@ -52,7 +53,7 @@ func TestRemoteReconcileAcceptsBeforeObserverDeadline(t *testing.T) {
 
 func TestDetachedRecoveryOutlivesObserverAndIsPollable(t *testing.T) {
 	r := newDeployRig(t)
-	observer, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	observer, cancel := context.WithTimeout(context.Background(), hangCap)
 	defer cancel()
 	args, _ := json.Marshal(dispatch.ReconcileArgs{DryRun: false})
 	request, _ := dispatch.EncodeRequest(dispatch.Request{Source: "fixture+test", SchemaVersion: 1, Op: "reconcile", RequestID: "recovery", Args: args})
@@ -76,7 +77,7 @@ func TestDetachedRecoveryOutlivesObserverAndIsPollable(t *testing.T) {
 		}
 		return recovery(ctx, id)
 	}
-	worker, cancelWorker := context.WithTimeout(context.Background(), time.Minute)
+	worker, cancelWorker := context.WithTimeout(context.Background(), hangCap)
 	defer cancelWorker()
 	done := make(chan error, 1)
 	go func() { done <- r.runner.Run(worker, accepted.OperationID) }()
@@ -87,10 +88,10 @@ func TestDetachedRecoveryOutlivesObserverAndIsPollable(t *testing.T) {
 	case <-worker.Done():
 		t.Fatal(worker.Err())
 	}
-	<-observer.Done()
+	cancel()
 	select {
 	case err := <-done:
-		t.Fatalf("observer expiration canceled recovery: %v", err)
+		t.Fatalf("the end of the observer canceled recovery: %v", err)
 	default:
 	}
 	running := r.call(t, "operation", dispatch.OperationArgs{OperationID: accepted.OperationID}).Data.(jobs.Status)
@@ -112,7 +113,8 @@ func TestDetachedRecoveryOutlivesObserverAndIsPollable(t *testing.T) {
 
 func TestDetachedRecoveryLockTimeoutFailsWithoutInspection(t *testing.T) {
 	for _, fence := range []string{"host", "launch"} {
-		t.Run(fence, func(t *testing.T) {
+		// The virtual clock expires the worker only while it waits for the lock.
+		runVirtual(t, fence, func(t *testing.T) {
 			r := newDeployRig(t)
 			accepted := r.call(t, "reconcile", dispatch.ReconcileArgs{DryRun: false}).Data.(jobs.Accepted)
 			acquire := r.store.AcquireHostLock

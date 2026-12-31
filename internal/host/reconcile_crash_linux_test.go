@@ -97,7 +97,7 @@ func TestDispatcherReconcilesCrashedRunOp(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer read.Close()
-			childCtx, childCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			childCtx, childCancel := context.WithTimeout(context.Background(), hangCap)
 			defer childCancel()
 			child := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestRunOpCrashChild$")
 			child.Env = append(os.Environ(), "BRINE_CRASH_CHILD=1", "BRINE_CRASH_STATE="+dir, "BRINE_CRASH_OP="+accepted.OperationID, "BRINE_CRASH_STEP="+step)
@@ -130,13 +130,7 @@ func TestDispatcherReconcilesCrashedRunOp(t *testing.T) {
 			case <-childCtx.Done():
 				t.Fatal(childCtx.Err())
 			}
-			wait, stop := context.WithTimeout(childCtx, 20*time.Millisecond)
-			lock, lockErr := r.store.AcquireHostLock(wait)
-			stop()
-			if lockErr == nil {
-				lock.Release()
-				t.Fatal("runner did not hold the host lock at crash boundary")
-			}
+			requireHostLockHeld(childCtx, t, r.store, "runner did not hold the host lock at crash boundary")
 			if err := child.Process.Kill(); err != nil {
 				t.Fatal(err)
 			}
@@ -148,7 +142,7 @@ func TestDispatcherReconcilesCrashedRunOp(t *testing.T) {
 				t.Fatalf("child exited without SIGKILL: %v", child.ProcessState)
 			}
 			childCancel()
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), hangCap)
 			defer cancel()
 			before, err := r.store.GetOperation(ctx, accepted.OperationID)
 			if err != nil || before.State != ops.Preparing {
@@ -178,7 +172,7 @@ func TestDispatcherReconcilesCrashedRunOp(t *testing.T) {
 				t.Fatal("preview changed journal")
 			}
 			recoveryAccepted := r.call(t, "reconcile", dispatch.ReconcileArgs{DryRun: false}).Data.(jobs.Accepted)
-			worker, cancelWorker := context.WithTimeout(context.Background(), time.Minute)
+			worker, cancelWorker := context.WithTimeout(context.Background(), hangCap)
 			defer cancelWorker()
 			if step == "pull_image" {
 				engine := r.server.Reconciler.(reconcile.Reconciler)
@@ -199,7 +193,7 @@ func TestDispatcherReconcilesCrashedRunOp(t *testing.T) {
 			}
 			cancel()
 			cancelWorker()
-			observer, cancelObserver := context.WithTimeout(context.Background(), 10*time.Second)
+			observer, cancelObserver := context.WithTimeout(context.Background(), hangCap)
 			defer cancelObserver()
 			recovered, err := r.store.GetOperation(observer, accepted.OperationID)
 			if err != nil || recovered.State != want {

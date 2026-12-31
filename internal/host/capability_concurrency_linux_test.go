@@ -118,7 +118,7 @@ func holdSQLiteWriteTxAndLocks(t *testing.T, state *store.Store, stateDir string
 }
 
 func TestReadOnlyOperationsSucceedUnderSQLiteWriteTxAndHeldLocksWithoutStorageProbes(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), hangCap)
 	defer cancel()
 
 	// 1. Deployed app fixture for status, logs, operation, inventory, readiness, diagnose,

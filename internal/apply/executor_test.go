@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ShaulLavo/brine/internal/caddy"
@@ -58,6 +59,14 @@ type rig struct {
 }
 
 const rigEffectTimeout = 2 * time.Minute
+
+// runVirtual runs a subtest on a virtual clock. Time moves only while every
+// goroutine waits, so a short budget expires when the test makes a step wait and
+// never because the machine is slow.
+func runVirtual(t *testing.T, name string, test func(*testing.T)) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) { synctest.Test(t, test) })
+}
 
 func newRig(t testing.TB, update bool) *rig {
 	t.Helper()
@@ -124,7 +133,7 @@ func newRig(t testing.TB, update bool) *rig {
 	r.facts = Facts{Input: in, Routing: route}
 	// A hang cap, not a speed check: the file rigs publish to a real store on
 	// disk, which can take longer than a second on a loaded machine. Tests of
-	// budget expiry set their own short EffectTimeout.
+	// budget expiry set their own short EffectTimeout on a virtual clock.
 	r.executor = Executor{Journal: r, Releases: r, Plans: r, Facts: factsPurposeFunc(r.readFacts), Units: r, Routes: r, Health: r, Compatibility: r, EffectTimeout: rigEffectTimeout}
 	r.executor.Podman = &podman.Fake{
 		ContainerStateFunc: func(context.Context, podman.Name) (podman.ContainerState, error) {
@@ -928,7 +937,7 @@ func (r *rig) setLiveUnits(units []target.Unit) {
 }
 func TestPreflightTimeoutIsNotDrift(t *testing.T) {
 	for _, honorsContext := range []bool{false, true} {
-		t.Run(map[bool]string{false: "late_facts", true: "read_error"}[honorsContext], func(t *testing.T) {
+		runVirtual(t, map[bool]string{false: "late_facts", true: "read_error"}[honorsContext], func(t *testing.T) {
 			r := newRig(t, false)
 			r.executor.EffectTimeout = 10 * time.Millisecond
 			r.executor.Facts = FactsFunc(func(ctx context.Context) (Facts, error) {

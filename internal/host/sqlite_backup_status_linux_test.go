@@ -118,7 +118,7 @@ func sqliteStatusRig(t *testing.T, expiry *time.Time, credential bool) (*ServerF
 	reader.executor = &sqliteStatusExecutor{}
 	reader.cli = cli
 	reader.listingBudget = 20 * time.Millisecond
-	reader.timeBudget = time.Second
+	reader.timeBudget = hangCap
 	reader.probe = func(_ context.Context, _ restore.Destination, _ restore.Credentials) restore.RemoteProbe {
 		return restore.RemoteProbe{State: restore.RemoteNetworkUnavailable, ObservedAt: time.Now().UTC()}
 	}
@@ -302,7 +302,7 @@ func TestSQLiteStatusSlowListingIsPartialBeforeOverallDeadline(t *testing.T) {
 		<-ctx.Done()
 		return restore.RemoteProbe{State: restore.RemoteNetworkUnavailable, ObservedAt: time.Now().UTC()}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), hangCap)
 	defer cancel()
 	status, err := sqliteStatusDispatch(t, ctx, f, r)
 	if err != nil || ctx.Err() != nil || status.Remote.State != restore.RemoteNetworkUnavailable || status.Watermark.State != "known" {
@@ -360,7 +360,7 @@ func TestSQLiteStatusParentDisposalRefusesForeignOrNonemptyDirectory(t *testing.
 
 func sqliteStatusCancelDuringDryRun(t *testing.T, cli *sqliteStatusCLI) (context.Context, context.CancelFunc) {
 	t.Helper()
-	parent, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	parent, stop := context.WithTimeout(t.Context(), hangCap)
 	ctx, cancel := context.WithCancel(parent)
 	cli.entered = make(chan struct{})
 	done := make(chan struct{})

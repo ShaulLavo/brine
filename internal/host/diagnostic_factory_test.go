@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/ShaulLavo/brine/internal/diagnose"
 	"github.com/ShaulLavo/brine/internal/dispatch"
@@ -139,7 +138,7 @@ func TestProductionFactoryDiagnosisDoesNotTakeMutationLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), hangCap)
 	defer cancel()
 	if _, err := server.Diagnose.(diagnose.Reader).Store.AppNames(ctx); err != nil {
 		t.Fatalf("diagnosis blocked by mutation lock: %v", err)

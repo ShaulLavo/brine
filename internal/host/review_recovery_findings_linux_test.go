@@ -35,7 +35,7 @@ import (
 )
 
 func TestHostReviewAfterHistoricalReconcileAndSettledResolverSibling(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), hangCap)
 	defer cancel()
 
 	dir := filepath.Join(t.TempDir(), "state")
@@ -177,7 +177,7 @@ func TestPreviewDryRunContinuesStatelessRemovalAndReplicaRevision(t *testing.T) 
 }
 
 func testPreviewStatelessRemovalPreflight(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), hangCap)
 	defer cancel()
 
 	dir := filepath.Join(t.TempDir(), "state")
@@ -273,7 +273,7 @@ func testPreviewStatelessRemovalPreflight(t *testing.T) {
 }
 
 func testPreviewReplicaRevisionPrepareData(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), hangCap)
 	defer cancel()
 
 	f := activePreparationFixture(t)
@@ -591,7 +591,7 @@ func (l *noopJobLauncher) Launch(_ context.Context, id systemd.OperationID) erro
 func TestSQLiteRetireResolveMetadataSubmissionDoesNotBlockOnHostLock(t *testing.T) {
 	// A hang cap, not a speed limit: the host lock stays held for the whole
 	// submission, so a submission that waited on it could never succeed.
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), hangCap)
 	defer cancel()
 
 	source := newUnclaimedRemovalHostRigSource(t, false, false)

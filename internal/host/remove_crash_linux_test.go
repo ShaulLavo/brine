@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/ShaulLavo/brine/internal/apply"
 	"github.com/ShaulLavo/brine/internal/apps"
@@ -59,7 +58,7 @@ func TestRemoveRunOpSIGKILLConvergesEveryEffectBoundary(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer read.Close()
-			childCtx, childCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			childCtx, childCancel := context.WithTimeout(context.Background(), hangCap)
 			defer childCancel()
 			child := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestRemoveRunOpCrashChild$")
 			child.Env = append(os.Environ(), "BRINE_REMOVE_CRASH_CHILD=1", "BRINE_REMOVE_CRASH_STATE="+dir, "BRINE_REMOVE_CRASH_OP="+accepted.OperationID, "BRINE_REMOVE_CRASH_STEP="+step)
@@ -92,13 +91,7 @@ func TestRemoveRunOpSIGKILLConvergesEveryEffectBoundary(t *testing.T) {
 			case <-childCtx.Done():
 				t.Fatal(childCtx.Err())
 			}
-			wait, stop := context.WithTimeout(childCtx, 20*time.Millisecond)
-			lock, lockErr := h.store.AcquireHostLock(wait)
-			stop()
-			if lockErr == nil {
-				lock.Release()
-				t.Fatal("run-op did not hold mutation lock")
-			}
+			requireHostLockHeld(childCtx, t, h.store, "run-op did not hold mutation lock")
 			if err = child.Process.Kill(); err != nil {
 				t.Fatal(err)
 			}
@@ -110,7 +103,7 @@ func TestRemoveRunOpSIGKILLConvergesEveryEffectBoundary(t *testing.T) {
 				t.Fatal(child.ProcessState)
 			}
 			childCancel()
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), hangCap)
 			defer cancel()
 			op, err := h.store.GetOperation(ctx, accepted.OperationID)
 			if err != nil || op.State.IsTerminal() {
