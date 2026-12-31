@@ -203,32 +203,22 @@ func newDeployCmd(deps Dependencies, modes *machineModes, noInput *bool) *cobra.
 				return err
 			}
 		}
-		checkpointPlans := map[string]*dispatch.Planned{}
-		for i, step := range resume.journal.Steps {
-			if step.PlanID == "" {
-				continue
-			}
-			checked, err := flags.deploymentCheckpoint(cmd.Context(), deps, request, step)
-			if err != nil {
-				return err
-			}
-			if checked.Planned != nil {
-				checkpointPlans[step.Name] = checked.Planned
-			}
-			if step.OperationID != "" {
-				retry, err := flags.settledDeploymentFailure(cmd.Context(), deps, step, string(app.Name))
-				if err != nil {
-					return observe(i, err)
-				}
-				if step.Complete && retry {
-					return result.New(result.Conflict, nil)
-				}
-			}
-
+		reviewed, err := flags.reviewDeploymentJournal(cmd.Context(), deps, request, resume.journal.Steps, string(app.Name))
+		if err != nil {
+			return observe(reviewed.observed, err)
 		}
+		checkpointPlans := reviewed.plans
 		state, err := flags.deploymentState(cmd.Context(), deps, request)
 		if err != nil {
 			return err
+		}
+		if reviewed.retired {
+			if deploymentFenced(state) {
+				return result.New(result.RecoveryRequired, nil)
+			}
+			// Settled work is not authority under another policy. The empty journal
+			// makes this invocation review and approve every step again.
+			resume.journal = deploymentJournal{Steps: []deploymentStep{}}
 		}
 		report.Review.State = state
 		if len(state.Databases) != len(app.Databases) {
@@ -879,7 +869,20 @@ func deploymentFenced(s dispatch.DeploymentState) bool {
 	return false
 }
 
+// deploymentCheckpoint admits a retained step for a new effect, so a step
+// reviewed under another policy refuses.
 func (f operationFlags) deploymentCheckpoint(ctx context.Context, deps Dependencies, request dispatch.PlanArgs, step deploymentStep) (dispatch.DeploymentCheckpoint, error) {
+	checked, err := f.readDeploymentCheckpoint(ctx, deps, request, step)
+	if err != nil {
+		return dispatch.DeploymentCheckpoint{}, err
+	}
+	if checked.PolicyChanged {
+		return dispatch.DeploymentCheckpoint{}, result.New(result.Conflict, nil)
+	}
+	return checked, nil
+}
+
+func (f operationFlags) readDeploymentCheckpoint(ctx context.Context, deps Dependencies, request dispatch.PlanArgs, step deploymentStep) (dispatch.DeploymentCheckpoint, error) {
 	response, err := f.call(ctx, deps, "deploy_checkpoint", dispatch.DeploymentCheckpointArgs{Spec: request.Spec, SchemaArtifacts: request.SchemaArtifacts, Files: request.Files, PlanID: step.PlanID, Step: step.Name, Database: step.Database})
 	if err != nil {
 		return dispatch.DeploymentCheckpoint{}, err

@@ -236,6 +236,7 @@ Brine keeps a private journal of each step's plan ID, idempotency key and operat
 - starts a fresh attempt after a release that ended `failed` or `rolled_back`;
 - stops with exit 6 when a step is `recovery_required`, until a `brine resolve` in that operation's family ends `succeeded` or `rolled_back`. Then it plans again from the server's state: a release the resolve committed needs nothing more, and one it rolled back gets a fresh attempt;
 - applies nothing when the new plan is `no-op`, so a repeat of a finished deploy exits 0 and does not apply changes.
+- reviews every step again when the operator policy changed after a deploy that finished or ended in a settled failure. A deploy that stopped halfway refuses with `conflict` instead.
 
 Changing `brine.toml` or a file it delivers starts a new journal, and the next run is a new deployment.
 

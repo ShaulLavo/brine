@@ -311,6 +311,26 @@ func Normalize(input spec.App, p Policy) (Desired, error) {
 	return d, nil
 }
 
+// UnderPolicyOf replaces everything the operator policy contributed to d with
+// what it contributed to current. Two results with equal canonical bytes came
+// from the same app input, whichever policies normalized them. Resources count
+// as policy input only when the app requested none and took the ceilings.
+func (d Desired) UnderPolicyOf(current Desired, app spec.App) Desired {
+	d.PolicyVersion, d.PolicyHash = current.PolicyVersion, current.PolicyHash
+	d.AppPorts, d.MinimumFreeDiskBytes = current.AppPorts, current.MinimumFreeDiskBytes
+	d.PersistentRoots, d.Backup = current.PersistentRoots, current.Backup
+	d.BackupDestinations, d.BackupRetention = current.BackupDestinations, current.BackupRetention
+	if app.Resources == nil {
+		d.Resources = current.Resources
+	}
+	if d.UDP != nil && current.UDP != nil {
+		udp := *d.UDP
+		udp.Grant = current.UDP.Grant
+		d.UDP = &udp
+	}
+	return d
+}
+
 // CheckSecret is the same app-scoped reference gate used by Normalize. It also
 // works before an app has a release, so first deployment can bind a secret.
 func (p Policy) CheckSecret(app spec.Name, ref spec.SecretReference) error {

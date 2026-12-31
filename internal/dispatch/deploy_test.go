@@ -74,9 +74,10 @@ func TestDeploymentCheckpointProtocolIsStrictAndReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, raw := range []string{
-		`{"plan_id":"` + id + `","review_hash":"bad","planned":null}`,
-		`{"plan_id":"` + id + `","review_hash":"` + id + `","planned":null,"app":"forged"}`,
-		`{"plan_id":"` + id + `","review_hash":"` + id + `","planned":{"plan_id":"sha256:` + strings.Repeat("b", 64) + `","kind":"create","diff":null,"conflicts":[],"schema_artifacts":[]}}`,
+		`{"plan_id":"` + id + `","review_hash":"bad","planned":null,"policy_changed":false}`,
+		`{"plan_id":"` + id + `","review_hash":"` + id + `","planned":null}`,
+		`{"plan_id":"` + id + `","review_hash":"` + id + `","planned":null,"policy_changed":false,"app":"forged"}`,
+		`{"plan_id":"` + id + `","review_hash":"` + id + `","planned":{"plan_id":"sha256:` + strings.Repeat("b", 64) + `","kind":"create","diff":null,"conflicts":[],"schema_artifacts":[]},"policy_changed":false}`,
 	} {
 		if _, err := decodeDeploymentCheckpoint([]byte(raw)); err == nil {
 			t.Fatal("invalid checkpoint accepted", raw)

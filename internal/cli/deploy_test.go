@@ -26,6 +26,11 @@ import (
 var deploymentStepNames = []string{"preparation", "credentials", "initialization", "release"}
 
 type firstDeployHost struct {
+	// policyRevision counts operator edits; planPolicies records the one each
+	// retained plan was reviewed under.
+	policyRevision                     int
+	planPolicies                       map[string]int
+	fenced                             bool
 	databases                          []string
 	credentialStates                   map[string]bool
 	initializedStates                  map[string]bool
@@ -68,7 +73,7 @@ func (h *firstDeployHost) Call(ctx context.Context, _ transport.Target, r dispat
 		if json.Unmarshal(r.Args, &q) != nil {
 			h.t.Fatal("invalid checkpoint query")
 		}
-		checked := dispatch.DeploymentCheckpoint{PlanID: q.PlanID, ReviewHash: reviewHash}
+		checked := dispatch.DeploymentCheckpoint{PlanID: q.PlanID, ReviewHash: reviewHash, PolicyChanged: h.planPolicies[q.PlanID] != h.policyRevision}
 		switch q.Step {
 		case "preparation", "release":
 			p, ok := h.checkpointPlans[q.PlanID]
@@ -116,12 +121,13 @@ func (h *firstDeployHost) Call(ctx context.Context, _ transport.Target, r dispat
 				credentials = h.credentialStates[name]
 				initialized = h.initializedStates[name]
 			}
-			databases = append(databases, dispatch.DeploymentDatabase{Name: name, Prepared: h.prepared, Credentials: credentials, Initialized: initialized})
+			databases = append(databases, dispatch.DeploymentDatabase{Name: name, Prepared: h.prepared, Credentials: credentials, Initialized: initialized, Fenced: h.fenced})
 		}
 		return success(dispatch.DeploymentState{ReviewHash: reviewHash, Databases: databases})
 	case "data_prepare_plan":
 		p := dispatch.Planned{PlanID: hash, Kind: plan.Create, Conflicts: []plan.Diagnostic{}}
 		h.checkpointPlans[p.PlanID] = p
+		h.planPolicies[p.PlanID] = h.policyRevision
 		return success(p)
 	case "plan":
 		kind := plan.Create
@@ -135,6 +141,7 @@ func (h *firstDeployHost) Call(ctx context.Context, _ transport.Target, r dispat
 		}
 		p := dispatch.Planned{PlanID: id, Kind: kind, Conflicts: []plan.Diagnostic{}}
 		h.checkpointPlans[p.PlanID] = p
+		h.planPolicies[p.PlanID] = h.policyRevision
 		return success(p)
 	case "backup_credentials_plan":
 		receipt := h.credential
@@ -154,6 +161,7 @@ func (h *firstDeployHost) Call(ctx context.Context, _ transport.Target, r dispat
 			receipt.PlanID = "sha256:" + hex.EncodeToString(sum[:])
 		}
 		h.credentialPlans[receipt.PlanID] = receipt
+		h.planPolicies[receipt.PlanID] = h.policyRevision
 		return success(backupcredentials.Plan{Requester: receipt.Requester, ID: receipt.PlanID, Kind: backupcredentials.Kind, Scope: receipt.Scope, Version: receipt.Version})
 	case "data_init_plan":
 		var request dispatch.DataInitPlanArgs
@@ -189,6 +197,7 @@ func (h *firstDeployHost) Call(ctx context.Context, _ transport.Target, r dispat
 			h.t.Fatal("invalid init fixture")
 		}
 		h.initPlans[p.ID] = string(initializer.Definition.Database)
+		h.planPolicies[p.ID] = h.policyRevision
 		return success(p)
 	case "operation":
 		var args dispatch.OperationArgs
@@ -355,7 +364,7 @@ func deploymentFixture(t *testing.T) (*firstDeployHost, Dependencies, []string, 
 	}
 	out, stderr := &bytes.Buffer{}, &bytes.Buffer{}
 	deps := testDependencies(t, out, stderr)
-	host := &firstDeployHost{checkpointPlans: map[string]dispatch.Planned{}, t: t, accepted: map[string]jobs.Status{}, counts: map[string]int{}, credential: backupCredentialReceipt(t), credentialStates: map[string]bool{}, initializedStates: map[string]bool{}, credentialPlans: map[string]backupcredentials.Receipt{}, initPlans: map[string]string{}}
+	host := &firstDeployHost{checkpointPlans: map[string]dispatch.Planned{}, planPolicies: map[string]int{}, t: t, accepted: map[string]jobs.Status{}, counts: map[string]int{}, credential: backupCredentialReceipt(t), credentialStates: map[string]bool{}, initializedStates: map[string]bool{}, credentialPlans: map[string]backupcredentials.Receipt{}, initPlans: map[string]string{}}
 	deps.LoadOperationTarget = func(string, string) (transport.Target, error) { return transport.Target{Name: "fixture"}, nil }
 	deps.OperationClient = host
 	args := []string{"deploy", filepath.Join(dir, "brine.toml"), "--target", "fixture", "--config-dir", filepath.Join(dir, "targets"), "--backup-credentials", credentialFile, "--yes", "--json"}
