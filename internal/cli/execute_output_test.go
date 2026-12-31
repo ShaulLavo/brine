@@ -119,3 +119,14 @@ func checkCompleteFinalOutput(t *testing.T, kind string, data []byte, err error)
 		t.Fatalf("invalid final JSON: %s", data)
 	}
 }
+
+func TestHelpWriteFailure(t *testing.T) {
+	for _, args := range [][]string{{"version", "--help"}, {"help", "version"}} {
+		var diagnostics bytes.Buffer
+		deps := testDependencies(t, failingWriter{io.ErrClosedPipe}, &diagnostics)
+		err := Execute(deps, args)
+		if result.ExitCode(err) != 1 || !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("%v: expected stdout failure, got %v", args, err)
+		}
+	}
+}

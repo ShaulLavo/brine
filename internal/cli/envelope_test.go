@@ -181,6 +181,25 @@ func TestExplicitFalseAndFlagTerminator(t *testing.T) {
 	}
 }
 
+func TestCommandGroupArguments(t *testing.T) {
+	for _, group := range []string{"data", "completion"} {
+		var out, diagnostics bytes.Buffer
+		err := Execute(testDependencies(t, &out, &diagnostics), []string{group, "typo", "--json"})
+		var response result.Envelope
+		if decodeErr := json.Unmarshal(out.Bytes(), &response); decodeErr != nil {
+			t.Fatal(decodeErr)
+		}
+		if result.ExitCode(err) != 2 || response.OK || response.Error == nil || response.Error.Code != result.InvalidUsage {
+			t.Errorf("%s typo: exit %d, error %+v", group, result.ExitCode(err), response.Error)
+		}
+		out.Reset()
+		err = Execute(testDependencies(t, &out, &diagnostics), []string{group})
+		if err != nil || !strings.Contains(out.String(), "Usage:") {
+			t.Errorf("%s: expected group help, got %q, %v", group, out.String(), err)
+		}
+	}
+}
+
 func TestCompletionArgumentUsage(t *testing.T) {
 	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
 		for _, machine := range []bool{false, true} {

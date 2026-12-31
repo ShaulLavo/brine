@@ -59,6 +59,23 @@ func ExecuteWithRuntime(deps Dependencies, args []string, lifecycle RuntimeLifec
 	root := NewRootCommand(deps)
 	root.SetArgs(append([]string{}, args...))
 
+	// Cobra sends non-runnable groups straight to help before validating args.
+	// Its help callback cannot return an error, including a failed stdout write.
+	var helpErr error
+	renderHelp := root.HelpFunc()
+	root.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		explicit, _ := cmd.Flags().GetBool("help")
+		if !explicit && !cmd.Runnable() && cmd.Flags().NArg() != 0 {
+			helpErr = result.New(result.InvalidUsage, nil)
+			return
+		}
+		if !buffered {
+			buffered = true
+			cmd.SetOut(humanOutput(&output))
+		}
+		renderHelp(cmd, args)
+	})
+
 	name := "brine"
 	var command *cobra.Command
 	var err error
@@ -67,6 +84,9 @@ func ExecuteWithRuntime(deps Dependencies, args []string, lifecycle RuntimeLifec
 		err = result.New(result.InvalidUsage, nil)
 	} else {
 		command, err = root.ExecuteC()
+		if err == nil {
+			err = helpErr
+		}
 	}
 	if command != nil {
 		name = command.CommandPath()
