@@ -86,6 +86,9 @@ type Routes interface {
 	Publish(context.Context, caddy.State, plan.Plan, policy.Desired) (caddy.Result, error)
 	Restore(context.Context, caddy.State, caddy.State) error
 }
+
+// Health probes a release's endpoints. The policy identity in the desired input
+// is the running operation's, which a restored release's plan may predate.
 type Health interface {
 	Check(context.Context, policy.Desired, target.Port, bool) error
 }

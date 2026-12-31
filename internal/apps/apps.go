@@ -242,12 +242,9 @@ func (s Service) Rollback(ctx context.Context, app, id string) (RollbackPlan, er
 	}
 	// Bind the target release's recorded secret versions, never newer ones.
 	input := plan.Input{Desired: desired, Snapshot: snap, Image: release.Image, State: state, SecretExact: append([]plan.SecretBinding{}, release.Secrets...)}
-	if udpRollbackInvolved(input, stored) {
-		input, err = s.udpRollbackInput(ctx, input, stored)
-		if err != nil {
-			return RollbackPlan{}, err
-		}
-		desired = input.Desired
+	input, err = s.rollbackInput(ctx, input, stored)
+	if err != nil {
+		return RollbackPlan{}, err
 	}
 	p, err := plan.Build(input)
 	if err != nil {
@@ -256,7 +253,7 @@ func (s Service) Rollback(ctx context.Context, app, id string) (RollbackPlan, er
 	if p.Kind == plan.NoOp {
 		return RollbackPlan{}, result.New(result.RollbackNoOp, nil)
 	}
-	planID, err := s.Store.SavePlan(ctx, p, desired)
+	planID, err := s.Store.SavePlan(ctx, p, input.Desired)
 	if err != nil {
 		return RollbackPlan{}, err
 	}
