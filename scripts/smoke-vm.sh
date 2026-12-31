@@ -8,10 +8,10 @@
 # the baseline release are cached in BRINE_SMOKE_CACHE.
 set -euo pipefail
 
-image_build=20261130-2678
+image_build=20261231-2709
 image_name=debian-13-genericcloud-amd64-$image_build.qcow2
 image_url=https://cloud.debian.org/images/cloud/trixie/$image_build/$image_name
-image_sha512=f5bb8e84eb2b99de53f38b2cfaad68364bdcebace3007235c367678f03b628d18b09fc20ee214c25c85a6f3e6eb4cdb68fce9978337e8939ca1f35d76ecf8407
+image_sha512=4ed4ca0324d7467c10414767eb175df9f72e8e848c3d5fcc708de1809980fadbda640d108b25124ec2b575391229f24392d95e6ee3c7f4039f7c42dbf70ab4cd
 # The upgrade leg starts from this release. Its SHA-256 is from the release's
 # attested SHA256SUMS.
 baseline_version=0.1.77
