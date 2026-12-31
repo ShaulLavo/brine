@@ -40,8 +40,12 @@ type udpSQLiteRig struct {
 
 // patient drops the product's five-second journal limit, and only that. These
 // tests interrupt the process and sync a real database, so a slow disk must not
-// look like a lost write. A write that never ends still fails.
+// look like a lost write. A write that never ends still fails, and so does a
+// call with a context that was already canceled.
 func patient(ctx context.Context) (context.Context, context.CancelFunc) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return context.WithCancel(ctx)
+	}
 	return context.WithTimeout(context.WithoutCancel(ctx), rigEffectTimeout)
 }
 
