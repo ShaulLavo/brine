@@ -102,6 +102,8 @@ var (
 	safeRoot       = regexp.MustCompile(`^/[a-zA-Z0-9_./-]+$`)
 )
 
+var errRootChanged = errors.New("caddy: root config changed since publication")
+
 // Manager confines all filesystem operations to an existing owned directory.
 // The caller must hold the host mutation lock through Observe/Apply and commit.
 // The mutex only serializes calls on this handle, not independent processes.
@@ -194,6 +196,9 @@ func generationNumber(name string) (uint64, error) {
 	return strconv.ParseUint(strings.TrimPrefix(name, "gen-"), 10, 64)
 }
 func gen(n uint64) string { return "gen-" + strconv.FormatUint(n, 10) }
+
+// candidateName is the saved root config that a generation was published with.
+func candidateName(generation string) string { return "candidate-" + generation + ".caddy" }
 func hashFiles(files map[string][]byte) map[string]string {
 	hashes := make(map[string]string, len(files))
 	for name, content := range files {
@@ -577,8 +582,8 @@ func (m *Manager) Apply(ctx context.Context, main []byte, expected State, change
 	if err = m.step(&result, "generation-synced"); err != nil {
 		return result, err
 	}
-	candidateName := "candidate-" + name + ".caddy"
-	if err = m.write(candidateName, candidate, 0600); err != nil {
+	rootCandidate := candidateName(name)
+	if err = m.write(rootCandidate, candidate, 0600); err != nil {
 		return result, err
 	}
 	if err = m.syncDir("."); err != nil {
@@ -588,7 +593,7 @@ func (m *Manager) Apply(ctx context.Context, main []byte, expected State, change
 		return result, err
 	}
 	result.Stage = "validate"
-	err = m.validateCandidate(ctx, filepath.Join(m.path, candidateName), sites, expected.Sites, commandTimeout, func() error {
+	err = m.validateCandidate(ctx, filepath.Join(m.path, rootCandidate), sites, expected.Sites, commandTimeout, func() error {
 		if err := m.step(&result, "validated"); err != nil {
 			return err
 		}
@@ -672,7 +677,7 @@ func (m *Manager) prune(previous, current uint64) error {
 		if err := m.root.Remove(entry.Name()); err != nil {
 			return err
 		}
-		candidate := "candidate-" + entry.Name() + ".caddy"
+		candidate := candidateName(entry.Name())
 		if info, err := m.root.Lstat(candidate); err == nil {
 			if !info.Mode().IsRegular() {
 				return errors.New("caddy: unsafe candidate entry")
@@ -688,7 +693,9 @@ func (m *Manager) prune(previous, current uint64) error {
 }
 
 // Restore validates a retained generation and points current back to it. Both
-// current and retained bytes must still match journaled hashes. A failed or
+// current and retained bytes must still match journaled hashes, and the main
+// config must be the one the installed generation was published with. It may
+// differ from the one the retained generation was published with. A failed or
 // interrupted publication stops this handle; only reconciliation may continue.
 func (m *Manager) Restore(ctx context.Context, main []byte, installed, previous State) (err error) {
 	m.mu.Lock()
@@ -722,18 +729,10 @@ func (m *Manager) Restore(ctx context.Context, main []byte, installed, previous 
 	if err != nil {
 		return err
 	}
-	candidate, err := candidateRoot(main, m.path, gen(previous.Generation))
-	if err != nil {
+	if err = m.checkPublishedRoot(main, installed.Generation); err != nil {
 		return err
 	}
-	name := "candidate-" + gen(previous.Generation) + ".caddy"
-	if err = m.restoreCandidate(name, candidate); err != nil {
-		return err
-	}
-	if err = m.syncDir("."); err != nil {
-		return err
-	}
-	if err = m.validateCandidate(ctx, filepath.Join(m.path, name), sites, installed.Sites, commandTimeout, nil); err != nil {
+	if err = m.validateFresh(ctx, "restore", main, previous.Generation, sites, installed.Sites); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
@@ -757,31 +756,46 @@ func (m *Manager) Restore(ctx context.Context, main []byte, installed, previous 
 	return err
 }
 
-func (m *Manager) restoreCandidate(name string, candidate []byte) error {
-	err := m.write(name, candidate, 0600)
-	if !errors.Is(err, os.ErrExist) {
+// checkPublishedRoot proves that the main config still holds the bytes that the
+// installed generation was validated and published with. Its saved candidate is
+// the only record of them, so a missing or different candidate refuses.
+func (m *Manager) checkPublishedRoot(main []byte, installed uint64) error {
+	want, err := candidateRoot(main, m.path, gen(installed))
+	if err != nil {
 		return err
 	}
+	name := candidateName(gen(installed))
 	info, err := m.root.Lstat(name)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxFileBytes {
-		return errors.New("caddy: unsafe restore candidate")
+	if !info.Mode().IsRegular() || info.Size() != int64(len(want)) {
+		return errRootChanged
 	}
-	f, err := m.root.Open(name)
+	published, err := m.root.ReadFile(name)
 	if err != nil {
 		return err
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
-	closeErr := f.Close()
-	if err != nil || closeErr != nil {
-		return errors.Join(err, closeErr)
-	}
-	if !bytes.Equal(data, candidate) {
-		return errors.New("caddy: restore candidate drift")
+	if !bytes.Equal(published, want) {
+		return errRootChanged
 	}
 	return nil
+}
+
+// validateFresh validates a generation that already exists on disk against the
+// current main config. The private candidate lives only for this check.
+func (m *Manager) validateFresh(ctx context.Context, purpose string, main []byte, generation uint64, next, previous map[string]Site) error {
+	candidate, err := candidateRoot(main, m.path, gen(generation))
+	if err != nil {
+		return err
+	}
+	name := purpose + "-" + gen(generation) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".caddy"
+	if err := m.write(name, candidate, 0600); err != nil {
+		return err
+	}
+	// A leftover private copy is never read again, so failed removal is harmless.
+	defer func() { _ = m.root.Remove(name) }()
+	return m.validateCandidate(ctx, filepath.Join(m.path, name), next, previous, commandTimeout, nil)
 }
 
 // SettleWithdrawal is forward reconciliation, not proof of a previous reload.
@@ -815,16 +829,7 @@ func (m *Manager) SettleWithdrawal(ctx context.Context, main []byte, before, obs
 	if err != nil {
 		return err
 	}
-	candidate, err := candidateRoot(main, m.path, gen(observed.Generation))
-	if err != nil {
-		return err
-	}
-	name := "reconcile-" + gen(observed.Generation) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".caddy"
-	if err = m.write(name, candidate, 0600); err != nil {
-		return err
-	}
-	defer m.root.Remove(name)
-	if err = m.validateCandidate(ctx, filepath.Join(m.path, name), sites, before.Sites, commandTimeout, nil); err != nil {
+	if err = m.validateFresh(ctx, "reconcile", main, observed.Generation, sites, before.Sites); err != nil {
 		return err
 	}
 	actual, _, err = m.observe()

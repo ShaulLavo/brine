@@ -1,6 +1,7 @@
 package caddy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,11 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/ShaulLavo/brine/internal/spec"
 )
+
+// candidateGeneration finds the generation in saved and private candidate names.
+var candidateGeneration = regexp.MustCompile(`gen-[0-9]+`)
 
 type fakeValidator struct {
 	paths      []string
@@ -47,7 +52,7 @@ func (f *fakeValidator) Adapt(ctx context.Context, path string) ([]byte, error) 
 	if f.adapted != nil {
 		return f.adapted, nil
 	}
-	generation := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "candidate-"), ".caddy")
+	generation := candidateGeneration.FindString(filepath.Base(path))
 	entries, err := os.ReadDir(filepath.Join(filepath.Dir(path), generation))
 	if err != nil {
 		return nil, err
@@ -679,14 +684,52 @@ func TestRestoreUnknownReloadStops(t *testing.T) {
 	}
 }
 
+func editMain(t *testing.T, main []byte, from, to string) []byte {
+	t.Helper()
+	edited := bytes.Replace(main, []byte(from), []byte(to), 1)
+	if bytes.Equal(edited, main) {
+		t.Fatal("main config edit changed nothing")
+	}
+	return edited
+}
+
+func TestRestoreAfterEarlierMainConfigEdit(t *testing.T) {
+	m, root, main, before, v, r := setup(t)
+	first, err := m.Apply(context.Background(), main, before, Put(fixtureSite(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	main = editMain(t, main, "respond ok", "respond hello")
+	second, err := m.Apply(context.Background(), main, first.Next, Put(otherSite(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Restore(context.Background(), main, second.Next, first.Next); err != nil {
+		t.Fatal(err)
+	}
+	requireCurrent(t, root, "gen-1")
+	validated := string(v.roots[len(v.roots)-1])
+	if want := strings.Replace(string(main), "/current/", "/gen-1/", 1); validated != want || r.calls != 3 {
+		t.Fatalf("restored after %d reloads with candidate %q, want %q", r.calls, validated, want)
+	}
+	if v.paths[len(v.paths)-1] != v.adaptPaths[len(v.adaptPaths)-1] {
+		t.Fatal("validated and adapted different candidates")
+	}
+	if _, err := os.Stat(v.paths[len(v.paths)-1]); !os.IsNotExist(err) {
+		t.Fatal("private restore candidate left behind", err)
+	}
+}
+
 func TestRestoreRefusalsPreserveInstalledGeneration(t *testing.T) {
-	for _, fault := range []string{"validation", "adaptation", "retained-drift", "current-drift"} {
+	for _, fault := range []string{"validation", "adaptation", "retained-drift", "current-drift", "main-edit", "published-root-missing", "published-root-replaced"} {
 		t.Run(fault, func(t *testing.T) {
 			m, root, main, before, v, r := setup(t)
 			first, err := m.Apply(context.Background(), main, before, Put(fixtureSite(t)))
 			if err != nil {
 				t.Fatal(err)
 			}
+			// An edit between the deployments must not weaken any refusal.
+			main = editMain(t, main, "respond ok", "respond hello")
 			second, err := m.Apply(context.Background(), main, first.Next, Put(otherSite(t)))
 			if err != nil {
 				t.Fatal(err)
@@ -702,6 +745,20 @@ func TestRestoreRefusalsPreserveInstalledGeneration(t *testing.T) {
 				}
 			case "current-drift":
 				second.Next.Files = map[string]string{}
+			case "main-edit":
+				main = editMain(t, main, "respond hello", "respond later")
+			case "published-root-missing":
+				if err := os.Remove(filepath.Join(root, "candidate-gen-2.caddy")); err != nil {
+					t.Fatal(err)
+				}
+			case "published-root-replaced":
+				candidate := filepath.Join(root, "candidate-gen-2.caddy")
+				if err := os.Rename(candidate, filepath.Join(root, "moved")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("moved", candidate); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := m.Restore(context.Background(), main, second.Next, first.Next); err == nil {
 				t.Fatal("restore accepted drift")

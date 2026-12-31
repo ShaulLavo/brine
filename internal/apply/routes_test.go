@@ -74,6 +74,11 @@ func TestGenerationRoutesDelegatesValidatedCandidateAndRestore(t *testing.T) {
 	if _, err := routes.Publish(context.Background(), baseline, r.plan, r.desired); !errors.Is(err, injected) {
 		t.Fatalf("publish %v", err)
 	}
+	// Restoring needs the root config that the installed generation was published with.
+	published := []byte("import " + root + "/gen-0/*.caddy\n")
+	if err := os.WriteFile(filepath.Join(root, "candidate-gen-0.caddy"), published, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := routes.Restore(context.Background(), baseline, baseline); !errors.Is(err, injected) {
 		t.Fatalf("restore %v", err)
 	}

@@ -927,6 +927,8 @@ Enroll each host with affirmative operator action and a read-only inventory. Ref
 
 Caddy is the host's packaged service. Brine owns only its generation directories under `/etc/caddy/brine/`, validates the complete candidate config before each change, reloads through a polkit-scoped `systemctl reload caddy.service`, serializes changes, detects drift by hash, and preserves all unrelated site configuration (D4). Apps never reach the admin API. Before publication, generation directories explicitly receive mode 0755 and generated app route files 0644 so the separate Caddy service account can read them even when the writer's umask is 0077. Complete root candidate files stay private 0600 because they may contain unrelated operator configuration; detached jobs retain their private umask.
 
+A failed deployment restores the previous route generation only after validating it as a complete candidate built from the current main Caddyfile. The main file must still be the one that deployment published its route with. An edit made before the deployment doesn't block the restore. An edit made after publication, or a changed file in either generation, refuses and leaves the operation `recovery_required`.
+
 Rootless does **not** mean safe for an untrusted agent. A deployment identity that can SSH freely and control Podman can bypass Brine checks and can alter its own app data. Autonomous production mode requires an operator-owned policy and the restricted dispatcher (`brine host serve` as a forced SSH command, D1), whose permissions exclude root, host deletion, raw Podman/Caddy control and cloud teardown.
 
 ## Database and recovery
