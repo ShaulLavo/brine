@@ -196,6 +196,16 @@ func (f *deploymentEngineFixture) finish() {
 	}
 }
 
+// allowAnotherRun admits one more detached run, whose pull succeeds. The runner
+// before it must have finished.
+func (f *deploymentEngineFixture) allowAnotherRun() {
+	f.finish()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.launches, f.pullFail = nil, false
+	f.pulling, f.done = make(chan struct{}), make(chan struct{})
+}
+
 func (f *deploymentEngineFixture) record(effect string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

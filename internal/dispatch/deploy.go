@@ -127,10 +127,15 @@ type deploymentCheckpointArgs struct {
 	Request DeploymentCheckpointArgs
 	App     spec.App
 }
+
+// DeploymentCheckpoint describes a retained step the host still recognizes.
+// PolicyChanged means the step was reviewed under another operator policy: it is
+// evidence about past work and never a plan to continue with.
 type DeploymentCheckpoint struct {
-	PlanID     string   `json:"plan_id"`
-	ReviewHash string   `json:"review_hash"`
-	Planned    *Planned `json:"planned"`
+	PlanID        string   `json:"plan_id"`
+	ReviewHash    string   `json:"review_hash"`
+	Planned       *Planned `json:"planned"`
+	PolicyChanged bool     `json:"policy_changed"`
 }
 type DeploymentCheckpointReader interface {
 	DeploymentCheckpoint(context.Context, spec.App, DeploymentCheckpointArgs) (DeploymentCheckpoint, error)
@@ -157,7 +162,7 @@ func decodeDeploymentCheckpointArgs(raw json.RawMessage) (any, error) {
 	return deploymentCheckpointArgs{Request: q, App: app.(spec.App)}, nil
 }
 func decodeDeploymentCheckpoint(raw json.RawMessage) (DeploymentCheckpoint, error) {
-	f, err := strictjson.Object(raw, "plan_id", "review_hash", "planned")
+	f, err := strictjson.Object(raw, "plan_id", "review_hash", "planned", "policy_changed")
 	if err != nil {
 		return DeploymentCheckpoint{}, err
 	}

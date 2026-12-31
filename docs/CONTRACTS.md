@@ -1799,7 +1799,8 @@ review and approve it. An interactive release presents the new diff and asks
 again before using its exact plan hash.
 It carries the exact locally reviewed initializer,
 and the host independently validates its retained plan. A changed policy or
-spec stops the sequence; the original reviewed intent is not silently replaced.
+spec stops a sequence in progress; the original reviewed intent is not silently
+replaced.
 
 Each step has an independent host operation journal and detached job. The client
 also retains only plan IDs, operation IDs, idempotency keys and completion flags
@@ -1816,6 +1817,15 @@ target, normalized desired input, database and step. Retained preparation
 reviews come from their host plans, never fabricated client plan summaries.
 Operation references, including completed ones, must match the app and retained
 plan before the client uses them.
+
+`deploy_checkpoint` compares a retained step reviewed under another policy with
+the same app, target, step and spec, ignoring only the values that policy
+supplies, and reports it as `policy_changed`. Such a step never admits an effect.
+A rerun retires the client journal, and reviews and approves every step again,
+only when every retained step passes that comparison and the workflow is settled:
+it completed, a step ended in a settled failure, or nothing was ever submitted. A
+sequence stopped between steps, or a request whose acceptance is unknown, refuses
+with `conflict`. A held fence refuses with `recovery_required`.
 
 A rerun polls unfinished work before advancing. Explicitly settled failed or
 rolled-back work can receive a fresh plan only after affirmative unfenced host
