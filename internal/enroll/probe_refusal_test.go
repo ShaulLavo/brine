@@ -31,6 +31,19 @@ func (r scriptedRunner) CaptureStdout(ctx context.Context, _ int, path string, a
 
 const uidmapPolicy = "uidmap:\n  Installed: (none)\n  Candidate: 1:4.17.4-2\n"
 
+func TestAptPreviewDistinguishesRejectionFromEmptyOutput(t *testing.T) {
+	for _, tt := range []struct{ listing, want string }{
+		{"Inst libdbus-1-3 [1.16.2-2] (1.16.6-0+deb13u1 Debian:13/stable [amd64])\n", "apt transaction upgrades an existing package or cannot be parsed"},
+		{"0 upgraded, 0 newly installed.\n", "apt preview did not bind the missing packages"},
+	} {
+		runner := scriptedRunner{"apt-get --simulate --no-remove --no-install-recommends install dbus-user-session": tt.listing}
+		_, err := Prober{Runner: runner}.previewInstall(t.Context(), []string{"dbus-user-session"})
+		if err == nil || err.Error() != tt.want {
+			t.Errorf("preview of %q: got %v, want %q", tt.listing, err, tt.want)
+		}
+	}
+}
+
 func TestFailedAptPreviewNamesUninstallablePackages(t *testing.T) {
 	for _, tt := range []aptCase{
 		{"unknown package", scriptedRunner{"apt-cache policy uidmap": uidmapPolicy, "apt-cache policy polkitd": ""}, refused("package_install.polkitd", "missing")},
