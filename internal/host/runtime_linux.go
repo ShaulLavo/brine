@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
@@ -93,7 +94,7 @@ func Open(ctx context.Context, authenticated string) (_ *Runtime, err error) {
 	}
 	closers = append(closers, permits.Close)
 	preparation := DataPreparation{Runner: localexec.ExecRunner{}, State: state, StateRoot: stateDir, Home: runner.home, Permits: permits.Reader, Publisher: replication.ArtifactPublisher{StateRoot: stateDir, UnitRoot: filepath.Join(runner.home, ".config/systemd/user")}, Services: replication.NewServices(session).WithStateRoot(stateDir), Units: runtimeSystemd, RegistryAuth: registryauth.RunnerAuthFile(runner.uid)}
-	engine := apply.Executor{UDPReservations: state, UDPChecks: udpProof{store: state, inventory: collector}, PersistentData: preparation, WriterStarts: DataWriterStarts{Store: state}, Compatibility: DataCompatibility{Store: state}, Journal: state, Releases: releases{state}, Plans: state, Podman: podman.NewWithPullSession(session, pullSession).WithRegistryAuth(registryauth.RunnerAuthFile(runner.uid)), Systemd: runtimeSystemd, Units: units, Files: appfiles.Store{Home: runner.home}, Health: policyHealth{loader}, Routes: apply.GenerationRoutes{
+	engine := apply.Executor{UDPReservations: state, UDPChecks: udpProof{store: state, inventory: collector}, PersistentData: preparation, WriterStarts: DataWriterStarts{Store: state}, Compatibility: DataCompatibility{Store: state}, Journal: state, Releases: releases{state}, Plans: state, Podman: podman.NewWithPullSession(session, pullSession).WithRegistryAuth(registryauth.RunnerAuthFile(runner.uid)), Systemd: runtimeSystemd, Units: units, Files: appfiles.Store{Home: runner.home}, Health: policyHealth{loader: loader}, Routes: apply.GenerationRoutes{
 		Manager: manager,
 		Main:    func(ctx context.Context) ([]byte, error) { return trustedRead(ctx, "/etc/caddy/Caddyfile", 1<<20) },
 		Site: func(d policy.Desired, port target.Port) (caddy.Site, error) {
@@ -173,17 +174,34 @@ func (quadletValidator) Validate(ctx context.Context, candidate quadlet.Candidat
 	return nil
 }
 
-type policyHealth struct{ loader PolicyLoader }
+type policyHealth struct {
+	loader    PolicyLoader
+	transport http.RoundTripper // Nil uses the forced loopback transport.
+}
 
+// Check requires the policy hash of d before and after the probe. An operator
+// edits the policy without the host lock, and a probe can wait for minutes.
 func (h policyHealth) Check(ctx context.Context, d policy.Desired, port target.Port, routed bool) error {
-	p, err := h.loader.Load(ctx)
+	p, err := h.approved(ctx, d)
 	if err != nil {
 		return err
 	}
-	if p.Hash() != d.PolicyHash || p.CaddyPort() == 0 {
-		return errors.New("host: health policy drift")
+	if err := (apply.HTTPHealth{CaddyPort: p.CaddyPort(), Transport: h.transport}).Check(ctx, d, port, routed); err != nil {
+		return err
 	}
-	return (apply.HTTPHealth{CaddyPort: p.CaddyPort()}).Check(ctx, d, port, routed)
+	_, err = h.approved(ctx, d)
+	return err
+}
+
+func (h policyHealth) approved(ctx context.Context, d policy.Desired) (policy.Policy, error) {
+	p, err := h.loader.Load(ctx)
+	if err != nil {
+		return policy.Policy{}, err
+	}
+	if p.Hash() != d.PolicyHash || p.CaddyPort() == 0 {
+		return policy.Policy{}, errors.New("host: health policy drift")
+	}
+	return p, nil
 }
 
 type lazyUnits struct {

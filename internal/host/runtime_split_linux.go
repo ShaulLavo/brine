@@ -225,7 +225,7 @@ func composePreviewRuntime(ctx context.Context, deps previewDeps) (_ *Runtime, e
 		Podman:          runtimePodman,
 		Systemd:         runtimeSystemd,
 		Units:           previewUnits{home: deps.runner.home},
-		Health:          policyHealth{deps.loader},
+		Health:          policyHealth{loader: deps.loader},
 	}
 	if udpCollector, ok := collector.(udpProofCollector); ok {
 		engine.UDPChecks = udpProof{store: state, inventory: udpCollector}
