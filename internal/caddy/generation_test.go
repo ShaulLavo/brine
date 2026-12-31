@@ -1,6 +1,7 @@
 package caddy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -658,6 +659,51 @@ func TestRestoreRetainedGeneration(t *testing.T) {
 	}
 	if len(v.paths) != 3 || r.calls != 3 {
 		t.Fatalf("validation/reload calls %d/%d", len(v.paths), r.calls)
+	}
+}
+
+// An operator may edit the main config, or lose the saved candidate, between two
+// publications. The restore validates the previous generation with today's file.
+func TestRestoreUsesTheCurrentMainConfig(t *testing.T) {
+	const saved = "candidate-gen-1.caddy"
+	for name, edit := range map[string]func(root string, main []byte) ([]byte, error){
+		"unedited": func(_ string, main []byte) ([]byte, error) { return main, nil },
+		"edited": func(_ string, main []byte) ([]byte, error) {
+			return bytes.Replace(main, []byte("respond ok"), []byte("respond hello"), 1), nil
+		},
+		"saved candidate changed": func(root string, main []byte) ([]byte, error) {
+			return main, os.WriteFile(filepath.Join(root, saved), []byte("changed"), 0600)
+		},
+		"saved candidate lost": func(root string, main []byte) ([]byte, error) {
+			return main, os.Remove(filepath.Join(root, saved))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, root, main, before, _, r := setup(t)
+			first, err := m.Apply(t.Context(), main, before, Put(fixtureSite(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if main, err = edit(root, main); err != nil {
+				t.Fatal(err)
+			}
+			second, err := m.Apply(t.Context(), main, first.Next, Put(otherSite(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = m.Restore(t.Context(), main, second.Next, first.Next); err != nil {
+				t.Fatal(err)
+			}
+			requireCurrent(t, root, "gen-1")
+			want, err := candidateRoot(main, root, "gen-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			validated, err := os.ReadFile(filepath.Join(root, saved)) // #nosec G304 -- Fixture candidate in a test directory.
+			if err != nil || !bytes.Equal(validated, want) || r.calls != 3 {
+				t.Fatalf("restore validated %q with %d reloads, want %q: %v", validated, r.calls, want, err)
+			}
+		})
 	}
 }
 
