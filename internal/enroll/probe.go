@@ -142,10 +142,13 @@ func (p Prober) previewInstall(ctx context.Context, missing []string) ([]Package
 		return nil, p.uninstallable(ctx, missing)
 	}
 	installs, err := aptInstalls(out)
+	if err != nil {
+		return nil, err
+	}
 	if len(installs) == 0 {
 		return nil, errors.New("apt preview did not bind the missing packages")
 	}
-	return installs, err
+	return installs, nil
 }
 
 func (p Prober) uninstallable(ctx context.Context, missing []string) error {
