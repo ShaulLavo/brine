@@ -17,7 +17,7 @@ func TestSnippetShadowRefusesBeforeStaging(t *testing.T) {
 				main = append(main, []byte("import imported\n")...)
 			}
 			before := diskImage(t, root)
-			if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err == nil {
+			if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err == nil {
 				t.Fatal("shadowing snippet accepted")
 			}
 			if !equalDisk(before, diskImage(t, root)) || len(v.paths) != 0 || r.calls != 0 {
@@ -33,7 +33,7 @@ func TestOtherBrineReferencesRefuseBeforeStaging(t *testing.T) {
 			t.Run(strconv.Itoa(i)+strconv.FormatBool(installed), func(t *testing.T) {
 				m, root, main, state, v, r := setup(t)
 				if installed {
-					first, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+					first, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -43,7 +43,7 @@ func TestOtherBrineReferencesRefuseBeforeStaging(t *testing.T) {
 				before := diskImage(t, root)
 				calls := r.calls
 				validations := len(v.paths)
-				if _, err := m.Apply(context.Background(), main, state, Put(otherSite(t))); err == nil {
+				if _, err := m.Apply(context.Background(), fixed(main), state, Put(otherSite(t))); err == nil {
 					t.Fatal("second reference to mutable Brine config accepted")
 				}
 				if !equalDisk(before, diskImage(t, root)) || len(v.paths) != validations || r.calls != calls {
@@ -87,7 +87,7 @@ func TestSemanticMissingSiteBlocksPublication(t *testing.T) {
 	m, root, main, state, v, r := setup(t)
 	v.adapted = []byte(`{"apps":{"http":{"servers":{}}}}`)
 	before := current(t, root)
-	result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+	result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 	if err == nil || result.Outcome != Unchanged {
 		t.Fatal("missing adapted site accepted", result, err)
 	}

@@ -929,6 +929,8 @@ Caddy is the host's packaged service. Brine owns only its generation directories
 
 A failed deployment restores the previous route generation only after validating it as a complete candidate built from the current main Caddyfile. The main file must still be the one that deployment published its route with. An edit made before the deployment doesn't block the restore. An edit made after publication, or a changed file in either generation, refuses and leaves the operation `recovery_required`.
 
+Operators can save these files without Brine's host lock, and a reload reads whatever is on disk at that moment. Every publication, restore, withdrawal and fallback after a failed reload therefore compares the main file, the selected generation and the generations involved with what Caddy validated. It does so before switching, right before the reload and right after it. A difference before the reload stops it. A difference found right after ends in `recovery_required`, because Caddy may have loaded a file that was never validated.
+
 Rootless does **not** mean safe for an untrusted agent. A deployment identity that can SSH freely and control Podman can bypass Brine checks and can alter its own app data. Autonomous production mode requires an operator-owned policy and the restricted dispatcher (`brine host serve` as a forced SSH command, D1), whose permissions exclude root, host deletion, raw Podman/Caddy control and cloud teardown.
 
 ## Database and recovery

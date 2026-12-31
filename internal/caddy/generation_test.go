@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,6 +29,7 @@ type fakeValidator struct {
 	adaptErr   error
 	adaptPaths []string
 	adaptFn    func(context.Context, string) ([]byte, error)
+	afterAdapt func()
 }
 
 func (f *fakeValidator) Validate(_ context.Context, path string) error {
@@ -43,6 +45,9 @@ func (f *fakeValidator) Validate(_ context.Context, path string) error {
 func (f *fakeValidator) Adapt(ctx context.Context, path string) ([]byte, error) {
 	f.adaptCalls++
 	f.adaptPaths = append(f.adaptPaths, path)
+	if f.afterAdapt != nil {
+		defer f.afterAdapt()
+	}
 	if f.adaptFn != nil {
 		return f.adaptFn(ctx, path)
 	}
@@ -93,6 +98,10 @@ func (f *fakeReloader) Reload(context.Context) error {
 		return f.errors[f.calls-1]
 	}
 	return nil
+}
+
+func fixed(main []byte) MainConfig {
+	return func(context.Context) ([]byte, error) { return main, nil }
 }
 
 func setup(t *testing.T) (*Manager, string, []byte, State, *fakeValidator, *fakeReloader) {
@@ -146,7 +155,7 @@ func otherSite(t *testing.T) Site {
 func TestGenerationTransitions(t *testing.T) {
 	m, root, main, state, v, r := setup(t)
 	original := append([]byte(nil), main...)
-	first, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+	first, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 	if err != nil || first.Outcome != Applied {
 		t.Fatalf("%+v %v", first, err)
 	}
@@ -162,7 +171,7 @@ func TestGenerationTransitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := m.Apply(context.Background(), main, first.Next, Put(otherSite(t)))
+	second, err := m.Apply(context.Background(), fixed(main), first.Next, Put(otherSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +188,7 @@ func TestGenerationTransitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	third, err := m.Apply(context.Background(), main, second.Next, Put(changed))
+	third, err := m.Apply(context.Background(), fixed(main), second.Next, Put(changed))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +196,7 @@ func TestGenerationTransitions(t *testing.T) {
 	if reflect.DeepEqual(updated, oldBytes) {
 		t.Fatal("update ignored")
 	}
-	fourth, err := m.Apply(context.Background(), main, third.Next, Remove("hello"))
+	fourth, err := m.Apply(context.Background(), fixed(main), third.Next, Remove("hello"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +230,7 @@ func TestValidateFailureDoesNotActivate(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			m, root, main, state, v, r := setup(t)
 			v.err = errors.New(reason)
-			result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+			result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 			if err == nil || result.Outcome != Unchanged {
 				t.Fatal("validation failure accepted")
 			}
@@ -251,7 +260,7 @@ func TestRootImportRefusals(t *testing.T) {
 			case "unsafe removal":
 				change = Remove("../outside")
 			}
-			if _, err := m.Apply(context.Background(), main, state, change); err == nil {
+			if _, err := m.Apply(context.Background(), fixed(main), state, change); err == nil {
 				t.Fatal("unsafe root/change accepted")
 			}
 			requireCurrent(t, root, "gen-0")
@@ -268,7 +277,7 @@ func TestReloadFailureRollsBack(t *testing.T) {
 	r.errors = []error{errors.New("reload refused")}
 	var seen []string
 	r.observe = func() { seen = append(seen, current(t, root)) }
-	result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+	result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 	if err == nil || result.Outcome != RolledBack || result.Current != 0 {
 		t.Fatalf("%+v %v", result, err)
 	}
@@ -283,7 +292,7 @@ func TestReloadFailureRollsBack(t *testing.T) {
 func TestRollbackReloadFailureRequiresRecovery(t *testing.T) {
 	m, root, main, state, _, r := setup(t)
 	r.errors = []error{errors.New("first"), errors.New("second")}
-	result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+	result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 	if err == nil || result.Outcome != RecoveryRequired {
 		t.Fatalf("%+v %v", result, err)
 	}
@@ -301,7 +310,7 @@ func TestReloadUnknownLeavesDiskUntouched(t *testing.T) {
 			}
 			var before map[string]string
 			r.observe = func() { before = diskImage(t, root) }
-			result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+			result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 			var unknown *UnknownOutcomeError
 			if !errors.As(err, &unknown) || result.Outcome != Unknown {
 				t.Fatalf("%+v %v", result, err)
@@ -310,7 +319,7 @@ func TestReloadUnknownLeavesDiskUntouched(t *testing.T) {
 			if !reflect.DeepEqual(before, diskImage(t, root)) {
 				t.Fatal("disk touched after unknown reload")
 			}
-			if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err == nil {
+			if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err == nil {
 				t.Fatal("blind retry accepted")
 			}
 		})
@@ -354,7 +363,7 @@ func TestCrashCheckpoints(t *testing.T) {
 				}
 				return nil
 			}
-			result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+			result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 			if !errors.Is(err, sentinel) {
 				t.Fatalf("step not reached %s %+v %v", step, result, err)
 			}
@@ -385,7 +394,7 @@ func TestDriftRefusesMutation(t *testing.T) {
 	for _, kind := range []string{"bytes", "added", "missing", "generation", "symlink", "directory"} {
 		t.Run(kind, func(t *testing.T) {
 			m, root, main, state, v, r := setup(t)
-			first, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+			first, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -415,7 +424,7 @@ func TestDriftRefusesMutation(t *testing.T) {
 			if err := m.CheckDrift(first.Next); err == nil {
 				t.Fatal("drift missed")
 			}
-			if _, err := m.Apply(context.Background(), main, first.Next, Remove("hello")); err == nil {
+			if _, err := m.Apply(context.Background(), fixed(main), first.Next, Remove("hello")); err == nil {
 				t.Fatal("drift overwritten")
 			}
 			if len(v.paths) != before || r.calls != 1 {
@@ -433,11 +442,11 @@ func TestInactiveCrashRetrySkipsOrphan(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err == nil {
+	if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err == nil {
 		t.Fatal("crash not injected")
 	}
 	m.checkpoint = nil
-	result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+	result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +485,7 @@ func TestFilesystemFailuresStayConfined(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err == nil {
+			if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err == nil {
 				t.Fatal("filesystem conflict accepted")
 			}
 			b, err := os.ReadFile(outside)
@@ -507,7 +516,7 @@ func TestRollbackFilesystemCrash(t *testing.T) {
 				}
 				return nil
 			}
-			result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+			result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 			if err == nil || result.Outcome != RecoveryRequired || r.calls != 1 {
 				t.Fatalf("%+v %v", result, err)
 			}
@@ -526,18 +535,18 @@ func TestRollbackFilesystemCrash(t *testing.T) {
 func TestStaleStateAndValidationTimeout(t *testing.T) {
 	m, root, main, state, v, r := setup(t)
 	v.err = fmt.Errorf("wrapped: %w", context.DeadlineExceeded)
-	result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+	result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 	var unknown *UnknownOutcomeError
 	if err == nil || errors.As(err, &unknown) || result.Outcome != Unchanged {
 		t.Fatal("validation timeout marked reload unknown")
 	}
 	requireCurrent(t, root, "gen-0")
 	v.err = nil
-	first, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+	first, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Apply(context.Background(), main, state, Remove("hello")); err == nil {
+	if _, err := m.Apply(context.Background(), fixed(main), state, Remove("hello")); err == nil {
 		t.Fatal("stale state accepted")
 	}
 	if r.calls != 1 || first.Current != 2 {
@@ -554,7 +563,7 @@ func TestAbsoluteCurrentAndCommentedImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	main = append([]byte("# import "+root+"/current/*.caddy\n"), main...)
-	if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err != nil {
+	if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -564,7 +573,7 @@ func TestPreCanceledDoesNotWrite(t *testing.T) {
 	before := diskImage(t, root)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := m.Apply(ctx, main, state, Put(fixtureSite(t))); !errors.Is(err, context.Canceled) {
+	if _, err := m.Apply(ctx, fixed(main), state, Put(fixtureSite(t))); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(before, diskImage(t, root)) || len(v.paths) != 0 || r.calls != 0 {
@@ -576,7 +585,7 @@ func TestInlineAndMultilineRelativeImportsRefused(t *testing.T) {
 	for _, line := range []string{":8081 { import extra/*.caddy }\n", "import\nextra/*.caddy\n"} {
 		m, root, main, state, _, r := setup(t)
 		main = append(main, []byte(line)...)
-		if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err == nil {
+		if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err == nil {
 			t.Fatal("relative import accepted")
 		}
 		requireCurrent(t, root, "gen-0")
@@ -588,7 +597,7 @@ func TestInlineAndMultilineRelativeImportsRefused(t *testing.T) {
 
 func TestPartialGenerationNeverSelected(t *testing.T) {
 	m, root, main, state, _, _ := setup(t)
-	first, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+	first, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +608,7 @@ func TestPartialGenerationNeverSelected(t *testing.T) {
 		}
 		return nil
 	}
-	result, err := m.Apply(context.Background(), main, first.Next, Put(otherSite(t)))
+	result, err := m.Apply(context.Background(), fixed(main), first.Next, Put(otherSite(t)))
 	if !errors.Is(err, sentinel) || result.Outcome != Unchanged {
 		t.Fatal(result, err)
 	}
@@ -612,7 +621,7 @@ func TestPartialGenerationNeverSelected(t *testing.T) {
 		t.Fatal("partial write not exercised")
 	}
 	m.checkpoint = nil
-	retry, err := m.Apply(context.Background(), main, first.Next, Put(otherSite(t)))
+	retry, err := m.Apply(context.Background(), fixed(main), first.Next, Put(otherSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,14 +635,14 @@ func TestPartialGenerationNeverSelected(t *testing.T) {
 
 func TestPruneFailureStillReportsApplied(t *testing.T) {
 	m, root, main, state, _, r := setup(t)
-	first, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+	first, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(filepath.Join(root, "gen-0/unexpected"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	result, err := m.Apply(context.Background(), main, first.Next, Put(otherSite(t)))
+	result, err := m.Apply(context.Background(), fixed(main), first.Next, Put(otherSite(t)))
 	if err == nil || result.Outcome != Applied || r.calls != 2 {
 		t.Fatal(result, err)
 	}
@@ -651,12 +660,12 @@ func TestPruneFailureStillReportsApplied(t *testing.T) {
 
 func TestRestoreRetainedGeneration(t *testing.T) {
 	m, root, main, before, v, r := setup(t)
-	published, err := m.Apply(context.Background(), main, before, Put(fixtureSite(t)))
+	published, err := m.Apply(context.Background(), fixed(main), before, Put(fixtureSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := m.Restore(context.Background(), main, published.Next, before); err != nil {
+		if err := m.Restore(context.Background(), fixed(main), published.Next, before); err != nil {
 			t.Fatal(err)
 		}
 		requireCurrent(t, root, "gen-0")
@@ -668,18 +677,18 @@ func TestRestoreRetainedGeneration(t *testing.T) {
 
 func TestRestoreUnknownReloadStops(t *testing.T) {
 	m, root, main, before, _, r := setup(t)
-	published, err := m.Apply(context.Background(), main, before, Put(fixtureSite(t)))
+	published, err := m.Apply(context.Background(), fixed(main), before, Put(fixtureSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.errors = []error{nil, context.DeadlineExceeded}
-	err = m.Restore(context.Background(), main, published.Next, before)
+	err = m.Restore(context.Background(), fixed(main), published.Next, before)
 	var unknown *UnknownOutcomeError
 	if !errors.As(err, &unknown) {
 		t.Fatalf("want unknown, got %v", err)
 	}
 	requireCurrent(t, root, "gen-0")
-	if err = m.Restore(context.Background(), main, published.Next, before); err == nil || r.calls != 2 {
+	if err = m.Restore(context.Background(), fixed(main), published.Next, before); err == nil || r.calls != 2 {
 		t.Fatalf("retried unknown reload: %v calls %d", err, r.calls)
 	}
 }
@@ -695,16 +704,16 @@ func editMain(t *testing.T, main []byte, from, to string) []byte {
 
 func TestRestoreAfterEarlierMainConfigEdit(t *testing.T) {
 	m, root, main, before, v, r := setup(t)
-	first, err := m.Apply(context.Background(), main, before, Put(fixtureSite(t)))
+	first, err := m.Apply(context.Background(), fixed(main), before, Put(fixtureSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	main = editMain(t, main, "respond ok", "respond hello")
-	second, err := m.Apply(context.Background(), main, first.Next, Put(otherSite(t)))
+	second, err := m.Apply(context.Background(), fixed(main), first.Next, Put(otherSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Restore(context.Background(), main, second.Next, first.Next); err != nil {
+	if err := m.Restore(context.Background(), fixed(main), second.Next, first.Next); err != nil {
 		t.Fatal(err)
 	}
 	requireCurrent(t, root, "gen-1")
@@ -724,13 +733,13 @@ func TestRestoreRefusalsPreserveInstalledGeneration(t *testing.T) {
 	for _, fault := range []string{"validation", "adaptation", "retained-drift", "current-drift", "main-edit", "published-root-missing", "published-root-replaced"} {
 		t.Run(fault, func(t *testing.T) {
 			m, root, main, before, v, r := setup(t)
-			first, err := m.Apply(context.Background(), main, before, Put(fixtureSite(t)))
+			first, err := m.Apply(context.Background(), fixed(main), before, Put(fixtureSite(t)))
 			if err != nil {
 				t.Fatal(err)
 			}
 			// An edit between the deployments must not weaken any refusal.
 			main = editMain(t, main, "respond ok", "respond hello")
-			second, err := m.Apply(context.Background(), main, first.Next, Put(otherSite(t)))
+			second, err := m.Apply(context.Background(), fixed(main), first.Next, Put(otherSite(t)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -760,7 +769,7 @@ func TestRestoreRefusalsPreserveInstalledGeneration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := m.Restore(context.Background(), main, second.Next, first.Next); err == nil {
+			if err := m.Restore(context.Background(), fixed(main), second.Next, first.Next); err == nil {
 				t.Fatal("restore accepted drift")
 			}
 			requireCurrent(t, root, "gen-2")
@@ -768,5 +777,28 @@ func TestRestoreRefusalsPreserveInstalledGeneration(t *testing.T) {
 				t.Fatalf("reload ran after refusal: %d", r.calls)
 			}
 		})
+	}
+}
+
+func TestInterruptedCheckLeavesNothingAfterTheNextPublication(t *testing.T) {
+	m, root, main, before, _, _ := setup(t)
+	leftovers := []string{"restore-gen-0-1.caddy", "rollback-gen-1-22.caddy", "reconcile-gen-12-333.caddy"}
+	for _, name := range append(slices.Clone(leftovers), "restore-gen-0.caddy", "notes.caddy") {
+		if err := os.WriteFile(filepath.Join(root, name), main, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.Apply(context.Background(), fixed(main), before, Put(fixtureSite(t))); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range leftovers {
+		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Fatal("private copy left behind", name, err)
+		}
+	}
+	for _, name := range []string{"restore-gen-0.caddy", "notes.caddy", candidateName("gen-1")} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatal("removed a file that is no private copy", err)
+		}
 	}
 }

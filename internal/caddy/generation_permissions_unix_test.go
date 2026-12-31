@@ -37,7 +37,7 @@ func TestGenerationReadableWithPrivateJobUmask(t *testing.T) {
 			}
 		}
 	}
-	if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err != nil {
+	if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err != nil {
 		t.Fatal(err)
 	}
 	if reload.calls != 1 {

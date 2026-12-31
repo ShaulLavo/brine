@@ -15,7 +15,7 @@ func TestQuotedTextCannotMasqueradeAsBrineImport(t *testing.T) {
 			m, root, _, state, v, r := setup(t)
 			main := []byte(":8080 {\n respond " + quote + "hello\nimport " + root + "/current/*.caddy\nworld" + quote + "\n}\n")
 			before := diskImage(t, root)
-			if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err == nil {
+			if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err == nil {
 				t.Fatal("quoted fake import accepted")
 			}
 			if !equalDisk(before, diskImage(t, root)) || len(v.paths) != 0 || r.calls != 0 {
@@ -42,7 +42,7 @@ func TestImportArgumentsAreNotDirectives(t *testing.T) {
 			m, root, _, state, v, r := setup(t)
 			main := []byte(":8080 {\n respond " + body + "\n}\nimport " + root + "/current/*.caddy\n")
 			want := bytes.Replace(main, []byte(root+"/current/*.caddy"), []byte(root+"/gen-1/*.caddy"), 1)
-			if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err != nil {
+			if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err != nil {
 				t.Fatal("ordinary response argument refused", err)
 			}
 			if len(v.roots) != 1 || !bytes.Equal(v.roots[0], want) || r.calls != 1 {
@@ -100,7 +100,7 @@ func TestHeredocsAndEnvironmentExpansionRefuseBeforeStaging(t *testing.T) {
 		m, root, _, state, v, r := setup(t)
 		body = strings.ReplaceAll(body, "%ROOT%", root)
 		main := []byte(":8080 {\n" + body + "\n}\nimport " + root + "/current/*.caddy\n")
-		if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err == nil {
+		if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err == nil {
 			t.Fatal("unsupported preprocessing accepted")
 		}
 		entries, err := os.ReadDir(root)

@@ -36,6 +36,10 @@ type Validator interface {
 	Adapt(ctx context.Context, candidate string) ([]byte, error)
 }
 
+// MainConfig reads the current main Caddyfile. Operators edit that file without
+// the host lock, so the manager reads it again around every reload.
+type MainConfig func(context.Context) ([]byte, error)
+
 // Reloader runs only systemctl reload caddy.service, never reload-or-restart.
 type Reloader interface {
 	Reload(ctx context.Context) error
@@ -102,7 +106,16 @@ var (
 	safeRoot       = regexp.MustCompile(`^/[a-zA-Z0-9_./-]+$`)
 )
 
-var errRootChanged = errors.New("caddy: root config changed since publication")
+var errRootChanged = errors.New("caddy: root config changed since validation")
+
+// Purposes of a private candidate that exists only while Caddy checks it.
+const (
+	restorePurpose   = "restore"
+	rollbackPurpose  = "rollback"
+	reconcilePurpose = "reconcile"
+)
+
+var privateCandidate = regexp.MustCompile(`^(?:` + restorePurpose + `|` + rollbackPurpose + `|` + reconcilePurpose + `)-gen-(?:0|[1-9][0-9]*)-[0-9]+\.caddy$`)
 
 // Manager confines all filesystem operations to an existing owned directory.
 // The caller must hold the host mutation lock through Observe/Apply and commit.
@@ -169,25 +182,69 @@ func compareState(observed, expected State) error {
 }
 
 func (m *Manager) observe() (State, map[string][]byte, error) {
-	target, err := m.root.Readlink("current")
+	n, err := m.selected()
 	if err != nil {
 		return State{}, nil, err
 	}
-	if filepath.IsAbs(target) {
-		if filepath.Dir(target) != m.path {
-			return State{}, nil, errors.New("caddy: current escapes owned root")
-		}
-		target = filepath.Base(target)
-	}
-	n, err := generationNumber(target)
-	if err != nil {
-		return State{}, nil, err
-	}
-	files, err := m.readGeneration(target)
+	files, err := m.readGeneration(gen(n))
 	if err != nil {
 		return State{}, nil, err
 	}
 	return State{Generation: n, Files: hashFiles(files)}, files, nil
+}
+
+// selected reads which generation current points to.
+func (m *Manager) selected() (uint64, error) {
+	target, err := m.root.Readlink("current")
+	if err != nil {
+		return 0, err
+	}
+	if filepath.IsAbs(target) {
+		if filepath.Dir(target) != m.path {
+			return 0, errors.New("caddy: current escapes owned root")
+		}
+		target = filepath.Base(target)
+	}
+	return generationNumber(target)
+}
+
+// evidence is everything on disk that a validated candidate stands for.
+type evidence struct {
+	config      MainConfig
+	main        []byte
+	generations []State
+}
+
+// verify compares the evidence with the disk again. It runs after validation
+// and before current moves, right before Caddy reloads, and right after, because
+// a reload reads the files that are on disk at that moment. An edit inside the
+// reload itself cannot be prevented, only reported. The main config is read
+// last because operators edit it far more often than a managed file.
+func (m *Manager) verify(ctx context.Context, e evidence, selected uint64) error {
+	n, err := m.selected()
+	if err != nil {
+		return err
+	}
+	if n != selected {
+		return errors.New("caddy: generation drift")
+	}
+	for _, want := range e.generations {
+		files, err := m.readGeneration(gen(want.Generation))
+		if err != nil {
+			return err
+		}
+		if !maps.Equal(hashFiles(files), want.Files) {
+			return errors.New("caddy: generation drift")
+		}
+	}
+	main, err := e.config(ctx)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(main, e.main) {
+		return errRootChanged
+	}
+	return nil
 }
 func generationNumber(name string) (uint64, error) {
 	if !generationName.MatchString(name) {
@@ -487,7 +544,7 @@ func unknown(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || (errors.As(err, &timeout) && timeout.Timeout())
 }
 
-func (m *Manager) Apply(ctx context.Context, main []byte, expected State, change Change) (result Result, err error) {
+func (m *Manager) Apply(ctx context.Context, config MainConfig, expected State, change Change) (result Result, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	result = Result{Outcome: Unchanged, Previous: expected.Generation, Current: expected.Generation, Stage: "preflight"}
@@ -524,6 +581,11 @@ func (m *Manager) Apply(ctx context.Context, main []byte, expected State, change
 		return result, err
 	}
 	next, err := m.nextGeneration(observed.Generation)
+	if err != nil {
+		return result, err
+	}
+	previous := State{Generation: observed.Generation, Files: observed.Files, Sites: maps.Clone(sites)}
+	main, err := config(ctx)
 	if err != nil {
 		return result, err
 	}
@@ -609,7 +671,14 @@ func (m *Manager) Apply(ctx context.Context, main []byte, expected State, change
 	if err = ctx.Err(); err != nil {
 		return result, err
 	}
+	disk := evidence{config: config, main: main, generations: []State{previous, result.Next}}
+	if err = m.verify(ctx, disk, previous.Generation); err != nil {
+		return result, err
+	}
 	if err = m.point(name, ".current-"+name, &result, ""); err != nil {
+		return result, err
+	}
+	if err = m.verify(ctx, disk, next); err != nil {
 		return result, err
 	}
 	result.Stage = "reload"
@@ -619,22 +688,16 @@ func (m *Manager) Apply(ctx context.Context, main []byte, expected State, change
 			return result, &UnknownOutcomeError{Stage: result.Stage, Cause: err}
 		}
 		reloadErr := err
-		if err = m.point(gen(observed.Generation), ".rollback-"+name, &result, "rollback-"); err != nil {
-			return result, errors.Join(reloadErr, err)
-		}
-		result.Stage = "rollback-reload"
-		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout)
-		err = m.reload(rollbackCtx)
-		cancel()
-		if unknown(err) {
-			result.Outcome = Unknown
-			return result, &UnknownOutcomeError{Stage: result.Stage, Cause: errors.Join(reloadErr, err)}
-		}
-		if err != nil {
+		// Each command keeps its own timeout, so the fallback stays bounded.
+		if err = m.fallBack(context.WithoutCancel(ctx), rollbackPurpose, disk, result.Next, previous, &result); err != nil {
 			return result, errors.Join(reloadErr, err)
 		}
 		result.Outcome = RolledBack
 		return result, reloadErr
+	}
+	result.Stage = "confirm"
+	if err = m.verify(context.WithoutCancel(ctx), disk, next); err != nil {
+		return result, err
 	}
 	result.Outcome = Applied
 	if err = m.step(&result, "reloaded"); err != nil {
@@ -661,6 +724,13 @@ func (m *Manager) prune(previous, current uint64) error {
 		return closeErr
 	}
 	for _, entry := range entries {
+		// An interrupted check leaves its private candidate behind.
+		if entry.Type().IsRegular() && privateCandidate.MatchString(entry.Name()) {
+			if err := m.root.Remove(entry.Name()); err != nil {
+				return err
+			}
+			continue
+		}
 		n, err := generationNumber(entry.Name())
 		if err != nil || n == previous || n == current || n > current {
 			continue
@@ -692,12 +762,48 @@ func (m *Manager) prune(previous, current uint64) error {
 	return m.syncDir(".")
 }
 
+// fallBack validates previous as a complete candidate and makes it current
+// again. A changed file refuses before current moves. Any later error leaves the
+// served generation uncertain.
+func (m *Manager) fallBack(ctx context.Context, purpose string, disk evidence, installed, previous State, result *Result) error {
+	result.Stage = purpose + "-validate"
+	if err := m.validateFresh(ctx, purpose, disk.main, previous.Generation, previous.Sites, installed.Sites); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := m.verify(ctx, disk, result.Current); err != nil {
+		return err
+	}
+	result.Outcome = RecoveryRequired
+	if result.Current != previous.Generation {
+		if err := m.point(gen(previous.Generation), "."+purpose+"-"+gen(installed.Generation), result, purpose+"-"); err != nil {
+			return err
+		}
+	}
+	if err := m.verify(ctx, disk, previous.Generation); err != nil {
+		return err
+	}
+	result.Stage = purpose + "-reload"
+	if err := m.reload(ctx); err != nil {
+		if !unknown(err) {
+			return err
+		}
+		result.Outcome = Unknown
+		return &UnknownOutcomeError{Stage: result.Stage, Cause: err}
+	}
+	result.Stage = purpose + "-confirm"
+	return m.verify(context.WithoutCancel(ctx), disk, previous.Generation)
+}
+
 // Restore validates a retained generation and points current back to it. Both
-// current and retained bytes must still match journaled hashes, and the main
-// config must be the one the installed generation was published with. It may
-// differ from the one the retained generation was published with. A failed or
-// interrupted publication stops this handle; only reconciliation may continue.
-func (m *Manager) Restore(ctx context.Context, main []byte, installed, previous State) (err error) {
+// installed and retained bytes must still match journaled hashes, even when
+// current already selects the retained generation. The main config must be the
+// one the installed generation was published with. It may differ from the one
+// the retained generation was published with. A failed or interrupted
+// publication stops this handle; only reconciliation may continue.
+func (m *Manager) Restore(ctx context.Context, config MainConfig, installed, previous State) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if installed.Files == nil || previous.Files == nil {
@@ -729,30 +835,18 @@ func (m *Manager) Restore(ctx context.Context, main []byte, installed, previous 
 	if err != nil {
 		return err
 	}
+	main, err := config(ctx)
+	if err != nil {
+		return err
+	}
 	if err = m.checkPublishedRoot(main, installed.Generation); err != nil {
 		return err
 	}
-	if err = m.validateFresh(ctx, "restore", main, previous.Generation, sites, installed.Sites); err != nil {
-		return err
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	// After pointer promotion an error leaves the served generation uncertain.
-	defer func() {
-		if err != nil {
-			m.stopped = true
-		}
-	}()
-	result := Result{Current: observed.Generation}
-	if observed.Generation != previous.Generation {
-		if err = m.point(gen(previous.Generation), ".restore-"+gen(installed.Generation), &result, "restore-"); err != nil {
-			return err
-		}
-	}
-	if err = m.reload(ctx); unknown(err) {
-		return &UnknownOutcomeError{Stage: "restore-reload", Cause: err}
-	}
+	previous.Sites = sites
+	disk := evidence{config: config, main: main, generations: []State{installed, previous}}
+	result := Result{Outcome: Unchanged, Current: observed.Generation}
+	err = m.fallBack(ctx, restorePurpose, disk, installed, previous, &result)
+	m.stopped = err != nil && result.Outcome != Unchanged
 	return err
 }
 
@@ -793,7 +887,7 @@ func (m *Manager) validateFresh(ctx context.Context, purpose string, main []byte
 	if err := m.write(name, candidate, 0600); err != nil {
 		return err
 	}
-	// A leftover private copy is never read again, so failed removal is harmless.
+	// A leftover private copy is never read again and pruning removes it.
 	defer func() { _ = m.root.Remove(name) }()
 	return m.validateCandidate(ctx, filepath.Join(m.path, name), next, previous, commandTimeout, nil)
 }
@@ -801,7 +895,7 @@ func (m *Manager) validateFresh(ctx context.Context, purpose string, main []byte
 // SettleWithdrawal is forward reconciliation, not proof of a previous reload.
 // After exact disk read-back it validates the complete candidate again and makes
 // a fresh reload-only request. No unit is stopped until this request succeeds.
-func (m *Manager) SettleWithdrawal(ctx context.Context, main []byte, before, observed State, app spec.Name) error {
+func (m *Manager) SettleWithdrawal(ctx context.Context, config MainConfig, before, observed State, app spec.Name) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopped {
@@ -829,20 +923,21 @@ func (m *Manager) SettleWithdrawal(ctx context.Context, main []byte, before, obs
 	if err != nil {
 		return err
 	}
-	if err = m.validateFresh(ctx, "reconcile", main, observed.Generation, sites, before.Sites); err != nil {
-		return err
-	}
-	actual, _, err = m.observe()
+	main, err := config(ctx)
 	if err != nil {
 		return err
 	}
-	if err = compareState(actual, observed); err != nil {
+	if err = m.validateFresh(ctx, reconcilePurpose, main, observed.Generation, sites, before.Sites); err != nil {
 		return err
 	}
 	if err = m.syncDir(gen(observed.Generation)); err != nil {
 		return err
 	}
 	if err = m.syncDir("."); err != nil {
+		return err
+	}
+	disk := evidence{config: config, main: main, generations: []State{observed}}
+	if err = m.verify(ctx, disk, observed.Generation); err != nil {
 		return err
 	}
 	if err = m.reload(ctx); err != nil {
@@ -852,5 +947,7 @@ func (m *Manager) SettleWithdrawal(ctx context.Context, main []byte, before, obs
 		}
 		return err
 	}
-	return nil
+	err = m.verify(context.WithoutCancel(ctx), disk, observed.Generation)
+	m.stopped = err != nil
+	return err
 }

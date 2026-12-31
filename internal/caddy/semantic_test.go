@@ -70,7 +70,7 @@ func TestSemanticAdaptRefusalsBlockPublication(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, root, main, state, v, r := setup(t)
 			v.adapted = []byte(adapted)
-			result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+			result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 			if err == nil || result.Outcome != Unchanged || result.Stage != "adapt" {
 				t.Fatal(result, err)
 			}
@@ -86,7 +86,7 @@ func TestAdaptErrorsDoNotPublish(t *testing.T) {
 	for _, cause := range []error{errors.New("adapter refused"), context.DeadlineExceeded, context.Canceled} {
 		m, root, main, state, v, r := setup(t)
 		v.adaptErr = cause
-		result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+		result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 		if !errors.Is(err, cause) || result.Outcome != Unchanged || result.Stage != "adapt" {
 			t.Fatal(result, err)
 		}
@@ -97,7 +97,7 @@ func TestAdaptErrorsDoNotPublish(t *testing.T) {
 	}
 	m, _, main, state, v, _ := setup(t)
 	v.err = errors.New("invalid candidate")
-	if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err == nil || v.adaptCalls != 0 {
+	if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err == nil || v.adaptCalls != 0 {
 		t.Fatal("adapt ran before successful validation")
 	}
 }
@@ -105,7 +105,7 @@ func TestAdaptErrorsDoNotPublish(t *testing.T) {
 func TestStaleAdaptedHostsCannotSurviveUpdateOrRemoval(t *testing.T) {
 	for _, remove := range []bool{false, true} {
 		m, root, main, state, v, r := setup(t)
-		first, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+		first, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,7 +121,7 @@ func TestStaleAdaptedHostsCannotSurviveUpdateOrRemoval(t *testing.T) {
 			}
 			change = Put(site)
 		}
-		result, err := m.Apply(context.Background(), main, first.Next, change)
+		result, err := m.Apply(context.Background(), fixed(main), first.Next, change)
 		if err == nil || result.Outcome != Unchanged {
 			t.Fatal("old adapted host retained", result, err)
 		}
@@ -145,7 +145,7 @@ func TestSiteManifestBoundToCommittedGeneration(t *testing.T) {
 	for _, kind := range []string{"missing", "wrong site", "wrong filename", "zero"} {
 		t.Run(kind, func(t *testing.T) {
 			m, root, main, state, v, r := setup(t)
-			first, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+			first, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -160,7 +160,7 @@ func TestSiteManifestBoundToCommittedGeneration(t *testing.T) {
 				first.Next.Sites["hello.caddy"] = Site{}
 			}
 			before := diskImage(t, root)
-			if _, err := m.Apply(context.Background(), main, first.Next, Put(otherSite(t))); err == nil {
+			if _, err := m.Apply(context.Background(), fixed(main), first.Next, Put(otherSite(t))); err == nil {
 				t.Fatal("unbound site manifest accepted")
 			}
 			if !equalDisk(before, diskImage(t, root)) || len(v.paths) != 1 || v.adaptCalls != 1 || r.calls != 1 {
@@ -169,7 +169,7 @@ func TestSiteManifestBoundToCommittedGeneration(t *testing.T) {
 		})
 	}
 	m, root, main, state, _, _ := setup(t)
-	first, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+	first, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,10 +180,10 @@ func TestSiteManifestBoundToCommittedGeneration(t *testing.T) {
 	if observed.Sites != nil {
 		t.Fatal("Observe invented route authorization")
 	}
-	if _, err := m.Apply(context.Background(), main, observed, Put(otherSite(t))); err == nil {
+	if _, err := m.Apply(context.Background(), fixed(main), observed, Put(otherSite(t))); err == nil {
 		t.Fatal("disk hashes alone authorized routes")
 	}
-	second, err := m.Apply(context.Background(), main, first.Next, Put(otherSite(t)))
+	second, err := m.Apply(context.Background(), fixed(main), first.Next, Put(otherSite(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestOtherRootImportsRefuse(t *testing.T) {
 	// An external absolute import can declare snippets whose names are Brine paths.
 	main = append(main, []byte("import /operator/*.caddy\n")...)
 	before := diskImage(t, root)
-	if _, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t))); err == nil {
+	if _, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t))); err == nil {
 		t.Fatal("uninspectable external import accepted")
 	}
 	if !equalDisk(before, diskImage(t, root)) || len(v.paths) != 0 || r.calls != 0 {
@@ -222,7 +222,7 @@ func TestAdaptContextCancellationDoesNotPublish(t *testing.T) {
 		cancel()
 		return []byte(adaptedGolden), nil
 	}
-	result, err := m.Apply(ctx, main, state, Put(fixtureSite(t)))
+	result, err := m.Apply(ctx, fixed(main), state, Put(fixtureSite(t)))
 	if !errors.Is(err, context.Canceled) || result.Outcome != Unchanged {
 		t.Fatal(result, err)
 	}
@@ -267,7 +267,7 @@ func TestLoggingHostFieldDoesNotBlockPublication(t *testing.T) {
 	}
 	v.adapted = adapted
 	main = append([]byte("{\n log default {\n  format filter {\n   wrap json\n   fields {\n    host delete\n   }\n  }\n }\n}\n"), main...)
-	result, err := m.Apply(context.Background(), main, state, Put(fixtureSite(t)))
+	result, err := m.Apply(context.Background(), fixed(main), state, Put(fixtureSite(t)))
 	if err != nil || result.Outcome != Applied {
 		t.Fatal("unrelated logging host field blocked publication", result, err)
 	}

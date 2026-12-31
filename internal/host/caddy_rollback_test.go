@@ -25,11 +25,22 @@ var candidateGeneration = regexp.MustCompile(`gen-[0-9]+`)
 
 // adaptingCaddy accepts every candidate and adapts the app file that the
 // candidate's generation holds, as Caddy would.
-type adaptingCaddy struct{}
+type adaptingCaddy struct {
+	// adapted and reloading run at the end of a validation and during a reload.
+	adapted, reloading func()
+}
 
-func (adaptingCaddy) Validate(context.Context, string) error { return nil }
-func (adaptingCaddy) Reload(context.Context) error           { return nil }
-func (adaptingCaddy) Adapt(_ context.Context, path string) ([]byte, error) {
+func (*adaptingCaddy) Validate(context.Context, string) error { return nil }
+func (c *adaptingCaddy) Reload(context.Context) error {
+	if c.reloading != nil {
+		c.reloading()
+	}
+	return nil
+}
+func (c *adaptingCaddy) Adapt(_ context.Context, path string) ([]byte, error) {
+	if c.adapted != nil {
+		defer c.adapted()
+	}
 	raw, err := os.ReadFile(filepath.Join(filepath.Dir(path), candidateGeneration.FindString(filepath.Base(path)), "hello.caddy")) // #nosec G304 -- Fixture generation in a test directory.
 	if err != nil {
 		return nil, err
@@ -65,6 +76,8 @@ func TestFailedDeployRestoresRouteAgainstCurrentCaddyfile(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		before, main string
+		validating   string
+		reloading    string
 		drift        string
 		state        ops.State
 		current      string
@@ -72,6 +85,8 @@ func TestFailedDeployRestoresRouteAgainstCurrentCaddyfile(t *testing.T) {
 		{name: "unchanged", state: ops.RolledBack, current: restored},
 		{name: "edited before the deploy", before: "respond hello", state: ops.RolledBack, current: restored},
 		{name: "edited during the deploy", before: "respond hello", main: "respond later", state: ops.RecoveryRequired, current: refused},
+		{name: "edited while the restore is validated", before: "respond hello", validating: "respond later", state: ops.RecoveryRequired, current: refused},
+		{name: "edited while the restore reloads", before: "respond hello", reloading: "respond later", state: ops.RecoveryRequired, current: restored},
 		{name: "restored generation drift", before: "respond hello", drift: "gen-1", state: ops.RecoveryRequired, current: refused},
 		{name: "installed generation drift", before: "respond hello", drift: "gen-2", state: ops.RecoveryRequired, current: refused},
 	} {
@@ -84,7 +99,8 @@ func TestFailedDeployRestoresRouteAgainstCurrentCaddyfile(t *testing.T) {
 			if err := os.Symlink("gen-0", filepath.Join(root, "current")); err != nil {
 				t.Fatal(err)
 			}
-			manager, err := caddy.NewManager(root, adaptingCaddy{}, adaptingCaddy{})
+			server := &adaptingCaddy{}
+			manager, err := caddy.NewManager(root, server, server)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,6 +119,12 @@ func TestFailedDeployRestoresRouteAgainstCurrentCaddyfile(t *testing.T) {
 			executor.Engine.Health = failingRoute{during: func() {
 				if tc.main != "" {
 					site = tc.main
+				}
+				if tc.validating != "" {
+					server.adapted = func() { site = tc.validating }
+				}
+				if tc.reloading != "" {
+					server.reloading = func() { site = tc.reloading }
 				}
 				if tc.drift == "" {
 					return
