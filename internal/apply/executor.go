@@ -371,7 +371,12 @@ func (x *execution) stop(ctx context.Context) error {
 	}
 	return nil
 }
+
+// check probes the endpoints of d under the policy this operation was approved
+// with. A restored release may record an older policy, and only a policy change
+// during the operation is drift.
 func (x *execution) check(ctx context.Context, d policy.Desired, port target.Port, routed bool) error {
+	d.PolicyVersion, d.PolicyHash = x.desired.PolicyVersion, x.desired.PolicyHash
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(d.Health.StartupDeadlineSeconds)*time.Second)
 	defer cancel()
 	active, err := x.executor.Systemd.IsActive(ctx, x.service)

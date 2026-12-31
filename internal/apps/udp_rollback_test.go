@@ -2,7 +2,6 @@ package apps
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"slices"
 	"strings"
@@ -34,7 +33,7 @@ func TestUDPRollbackRestoresHistoricalEndpointUnderCurrentGrant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			service.LoadPolicy = func(context.Context) (policy.Policy, error) { return pol, nil }
+			service.LoadPolicy = loadPolicy(pol)
 			desired := s.desired["old-plan"]
 			grant := policy.UDPGrant{App: "hello", Exposure: spec.UDPPublic, BindAddress: "192.0.2.10", ClientAddress: "historical.example.test", HostPorts: policy.PortRange{Min: 4433, Max: 4433}}
 			desired.UDP = &policy.UDPDesired{ContainerPort: 7777, Exposure: spec.UDPPublic, Grant: grant}

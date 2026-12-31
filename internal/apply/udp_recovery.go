@@ -23,53 +23,12 @@ func udpCompensationEvents(events []Event) bool {
 	return false
 }
 
-func udpCompensationPrefix(events []Event, p plan.Plan, d policy.Desired) (stepPayload, string, map[string]bool, bool) {
-	forward := deploymentSteps(p, d)
-	index := 0
-	boundary := ""
-	completed := map[string]bool{}
-	var last stepPayload
-	compensation := false
-	var path []string
-	rollbackIndex := 0
-	for _, event := range events {
-		if event.Kind != "step" {
-			continue
-		}
-		if ops.ValidateEvent(event) != nil || json.Unmarshal(event.Payload, &last) != nil {
-			return last, boundary, completed, false
-		}
-		rollbackStep := slices.Contains([]string{"rollback_quiesce", "check_compatibility", "rollback_route", "rollback_unit", "rollback_reload", "rollback_start", "rollback_check", "rollback_udp_check", "rollback_udp", "revert_udp"}, last.Step)
-		if rollbackStep && !compensation {
-			path = udpCompensationPath(p, forward, boundary)
-		}
-		compensation = compensation || rollbackStep
-		valid := true
-		if !compensation {
-			index, boundary, valid = udpForwardStep(forward, index, last)
-		}
-		if !valid {
-			return last, boundary, completed, false
-		}
-		if !compensation {
-			continue
-		}
-		if rollbackIndex >= len(path) || last.Step != path[rollbackIndex] {
-			return last, boundary, completed, false
-		}
-		if last.Outcome == "completed" {
-			completed[last.Step] = true
-			rollbackIndex++
-		}
-	}
-	return last, boundary, completed, compensation
-}
-
 func (e *Executor) inspectUDPCompensation(ctx context.Context, op Operation, p plan.Plan, d policy.Desired, events []Event, r Recovery) (Recovery, error) {
 	if op.State.IsTerminal() || p.Hash != op.PlanID || !desiredMatches(p, d) || len(p.Conflicts) != 0 || e.Facts == nil || e.Releases == nil || e.Plans == nil || e.UDPReservations == nil {
 		return r, nil
 	}
-	last, boundary, completed, valid := udpCompensationPrefix(events, p, d)
+	history, valid := readRollback(events, p, d)
+	last, completed := history.last, history.completed
 	r.Step = last.Step
 	if !valid || !slices.Contains([]string{"revert_udp", "rollback_udp_check", "rollback_udp"}, last.Step) {
 		return r, nil
@@ -108,7 +67,7 @@ func (e *Executor) inspectUDPCompensation(ctx context.Context, op Operation, p p
 		return r, nil
 	}
 	forward := deploymentSteps(p, d)
-	at := slices.Index(forward, boundary)
+	at := slices.Index(forward, history.boundary)
 	if at < 0 {
 		return r, nil
 	}
@@ -127,7 +86,7 @@ func (e *Executor) inspectUDPCompensation(ctx context.Context, op Operation, p p
 	}
 	x.quiesced = x.hasPrevious && at >= slices.Index(forward, "quiesce_old")
 	x.installed = at >= slices.Index(forward, "install_unit")
-	x.started = at >= slices.Index(forward, "start_unit")
+	x.started = history.started
 	if x.started && !completed["rollback_quiesce"] || x.installed && (!completed["rollback_unit"] || !completed["rollback_reload"]) || x.hasPrevious && (!completed["rollback_start"] || !completed["rollback_check"]) || x.started && x.hasPrevious && !completed["check_compatibility"] {
 		return r, nil
 	}
@@ -238,43 +197,6 @@ func (e *Executor) inspectUDPLifecycle(ctx context.Context, op Operation, p plan
 	return r, nil
 }
 
-func udpCompensationPath(p plan.Plan, forward []string, boundary string) []string {
-	at := slices.Index(forward, boundary)
-	if at < slices.Index(forward, "quiesce_old") {
-		return []string{"revert_udp"}
-	}
-	path := []string{}
-	if at >= slices.Index(forward, "start_unit") {
-		path = append(path, "rollback_quiesce")
-		if p.Kind != plan.Create {
-			path = append(path, "check_compatibility")
-		}
-	}
-	if at >= slices.Index(forward, "publish_route") {
-		path = append(path, "rollback_route")
-	}
-	if at >= slices.Index(forward, "install_unit") {
-		path = append(path, "rollback_unit", "rollback_reload")
-	}
-	if p.Kind != plan.Create {
-		path = append(path, "rollback_start", "rollback_check")
-	}
-	path = append(path, "rollback_udp_check")
-	if udpPreparationNeeded(p) {
-		path = append(path, "rollback_udp")
-	}
-	return path
-}
-
-func udpForwardStep(steps []string, index int, last stepPayload) (int, string, bool) {
-	if index >= len(steps) || last.Step != steps[index] {
-		return index, last.Step, false
-	}
-	if last.Outcome == "completed" {
-		index++
-	}
-	return index, last.Step, true
-}
 func (x *execution) resolveUDPLifecycleBoundary(ctx context.Context, r *Recovery) bool {
 	switch r.Step {
 	case "preflight", "check_direct", "check_udp":

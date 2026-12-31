@@ -8,26 +8,10 @@ import (
 	"github.com/ShaulLavo/brine/internal/result"
 )
 
-func udpRollbackInvolved(in plan.Input, selected plan.Plan) bool {
-	if selected.UDP != nil || in.Desired.UDP != nil {
-		return true
-	}
-	for _, r := range in.State.Releases {
-		if r.App == string(in.Desired.Name) && r.UDP != nil {
-			return true
-		}
-	}
-	if in.State.UDP == nil {
-		return false
-	}
-	for _, r := range in.State.UDP.Reservations {
-		if r.App == string(in.Desired.Name) {
-			return true
-		}
-	}
-	return false
-}
-func (s Service) udpRollbackInput(ctx context.Context, in plan.Input, selected plan.Plan) (plan.Input, error) {
+// rollbackInput authorizes a recorded release under the current policy. The
+// recorded app, image and secret versions stay exact, and so does a recorded
+// UDP endpoint. Apply rebuilds the plan under the same policy.
+func (s Service) rollbackInput(ctx context.Context, in plan.Input, selected plan.Plan) (plan.Input, error) {
 	if s.LoadPolicy == nil {
 		return in, result.New(result.DependencyMissing, nil)
 	}

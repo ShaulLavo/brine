@@ -253,7 +253,7 @@ func attachRemovalHost(r *deployRig, h *removalHost) *removalHost {
 	r.runner.Recovery = recoveryJob(reconciler)
 	r.server.Reconciler = reconciler
 	r.server.Config = apps.Service{Store: r.store, Inventory: h, LoadPolicy: r.policy.Load}
-	r.server.Apps = apps.Service{Store: r.store, Inventory: h}
+	r.server.Apps = r.server.Config.(apps.Service)
 	return h
 }
 func TestConnectedRemoveNoOpAndStalePlan(t *testing.T) {

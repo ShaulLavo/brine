@@ -75,6 +75,7 @@ func secretHistory(t *testing.T, refs []policy.Secret) (Service, *store.Store, t
 	(*snap.Apps.Value)[0].Secrets = target.Known([]target.Secret{tokenV1, tokenV2, tokenV3, keyV1, keyV2})
 	service.Store = db
 	service.Inventory = inventory{snap}
+	service.LoadPolicy = loadPolicy(editedPolicy(t, `["hello-token"]`, `["key", "token"]`))
 	return service, db, snap, ids
 }
 

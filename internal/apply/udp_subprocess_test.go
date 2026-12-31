@@ -339,10 +339,10 @@ func runUDPSubprocessBoundary(t *testing.T, mode, step, outcome string) {
 		want = FinishSucceeded
 	}
 	if assessment.Action != want {
-		last, boundary, completed, valid := udpCompensationPrefix(events, p, d)
+		history, valid := readRollback(events, p, d)
 		x := execution{executor: &r.executor, plan: p}
 		hash, known := observedUnitHash(r.facts, p.App, p.App+".container")
-		t.Fatalf("action %s, want %s; prefix %v %s %s %v; runtime hash=%q known=%v writer=%v", assessment.Action, want, valid, boundary, last.Step, completed, hash, known, x.inspectWriter(t.Context()))
+		t.Fatalf("action %s, want %s; prefix %v %s %s %v; runtime hash=%q known=%v writer=%v", assessment.Action, want, valid, history.boundary, history.last.Step, history.completed, hash, known, x.inspectWriter(t.Context()))
 	}
 	if want == RequireRecovery {
 		state, err := db.UDPPreparation(t.Context(), op.ID, p)

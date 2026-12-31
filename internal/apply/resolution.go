@@ -23,8 +23,7 @@ func (e *Executor) InspectResolution(ctx context.Context, successor, source Oper
 	}
 	var prefixOK bool
 	originalEvents := events
-	var refusedEffect bool
-	events, refusedEffect, prefixOK = ops.InspectionPrefix(events)
+	events, _, prefixOK = ops.InspectionPrefix(events)
 	if !prefixOK {
 		return refused, nil
 	}
@@ -42,7 +41,7 @@ func (e *Executor) InspectResolution(ctx context.Context, successor, source Oper
 		if json.Unmarshal(event.Payload, &step) != nil {
 			return refused, nil
 		}
-		if (refusedEffect || p.UDP != nil) && slices.Contains([]string{"rollback_quiesce", "rollback_unit", "rollback_reload", "rollback_start", "rollback_check", "check_compatibility", "rollback_route", "revert_udp", "rollback_udp_check", "rollback_udp"}, step.Step) {
+		if slices.Contains(rollbackSteps, step.Step) {
 			continue
 		}
 		if p.Lifecycle == plan.RemoveApp {
