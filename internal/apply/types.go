@@ -87,6 +87,12 @@ type Routes interface {
 	Restore(context.Context, caddy.State, caddy.State) error
 }
 
+// RouteRecovery finds the generations of a publication or restore that did not
+// finish. It only reads, and refuses when files or the main config changed.
+type RouteRecovery interface {
+	Interrupted(ctx context.Context, committed caddy.State, p plan.Plan, d policy.Desired) (installed, previous caddy.State, err error)
+}
+
 // Health probes a release's endpoints. The policy identity in the desired input
 // is the running operation's, which a restored release's plan may predate.
 type Health interface {

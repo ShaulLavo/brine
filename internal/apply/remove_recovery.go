@@ -47,7 +47,8 @@ func (e *Executor) inspectRemoveRecovery(ctx context.Context, op Operation, p pl
 			return r, nil
 		}
 		r.Step = last.Step
-		if last.Outcome == "failed" && !udpRemovalFailedStep(p, last.Step) {
+		// Disk read-back below tells whether a failed withdrawal is still applied.
+		if last.Outcome == "failed" && last.Step != "withdraw_route" && !udpRemovalFailedStep(p, last.Step) {
 			return r, nil
 		}
 		switch last.Outcome {

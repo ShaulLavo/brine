@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -67,6 +68,28 @@ func TestRemovalPreparedWALChangeAtFirstRenameDoesNotMoveTree(t *testing.T) {
 	}
 	if r.prep.heldFences() != 1 {
 		t.Fatal("released original fence")
+	}
+	r.noWriterEffects(t)
+}
+
+// A withdrawal that was refused before its reload leaves the runtime intact, so
+// the archive can be abandoned and the app stays as it was.
+func TestRemovalWithRefusedWithdrawalCanBeAbandoned(t *testing.T) {
+	r := newRemovalHostRig(t)
+	if _, err := r.service.Prepare(t.Context(), "hello", r.plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.recorder.withdrawErr = errors.New("main config changed")
+	if _, err := r.service.Retire(t.Context(), r.plan.ArchiveID); err == nil {
+		t.Fatal("refused withdrawal retired the app")
+	}
+	r.resolve(t, "abandon")
+	d, err := r.service.Abandon(t.Context(), r.plan.ArchiveID)
+	if err != nil || d.Stage != archive.Abandoned || r.receipt(t).Outcome != "abandoned" {
+		t.Fatal("abandon after a refused withdrawal", d, err)
+	}
+	if r.recorder.retired || r.inventory.removed || data.VerifyUnarchivedTree(r.plan.Trees[0], r.plan.Candidate.Incarnation, r.plan.ArchiveID) != nil {
+		t.Fatal("abandoned archive changed the app")
 	}
 	r.noWriterEffects(t)
 }

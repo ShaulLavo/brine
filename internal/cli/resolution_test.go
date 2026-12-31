@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -129,7 +130,7 @@ func TestResolutionGuidanceRecognizesProvenNoEffectRefusal(t *testing.T) {
 	}
 }
 
-func TestResolutionGuidanceOffersAnotherRollbackCheck(t *testing.T) {
+func TestResolutionGuidanceOffersAnotherRollbackStep(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		steps []ops.StepPayload
@@ -137,6 +138,9 @@ func TestResolutionGuidanceOffersAnotherRollbackCheck(t *testing.T) {
 	}{
 		{"check failed", []ops.StepPayload{{Step: "rollback_start", Outcome: "completed"}, {Step: "rollback_check", Outcome: "intent"}, {Step: "rollback_check", Outcome: "failed", Code: "health_failed"}}, true},
 		{"start unknown", []ops.StepPayload{{Step: "rollback_unit", Outcome: "completed"}, {Step: "rollback_start", Outcome: "unknown", Code: "interrupted"}}, true},
+		{"route restore failed", []ops.StepPayload{{Step: "check_compatibility", Outcome: "completed", Code: "stateless_compatible"}, {Step: "rollback_route", Outcome: "failed", Code: "rollback_failed"}}, true},
+		{"publication needs a rollback", []ops.StepPayload{{Step: "publish_route", Outcome: "failed", Code: "rollback_failed"}}, true},
+		{"publication unknown", []ops.StepPayload{{Step: "publish_route", Outcome: "unknown", Code: "reload_unknown"}}, false},
 		{"unit unknown", []ops.StepPayload{{Step: "rollback_unit", Outcome: "unknown", Code: "interrupted"}}, false},
 		{"check after an unknown unit", []ops.StepPayload{{Step: "rollback_unit", Outcome: "unknown", Code: "interrupted"}, {Step: "rollback_check", Outcome: "failed", Code: "health_failed"}}, false},
 	} {
@@ -151,5 +155,24 @@ func TestResolutionGuidanceOffersAnotherRollbackCheck(t *testing.T) {
 				t.Fatalf("resolve offered %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestResolutionGuidanceOffersAFailedWithdrawal(t *testing.T) {
+	op := ops.Operation{ID: "receipt", Kind: ops.Deploy, State: ops.RecoveryRequired, PlanID: "fixture-plan"}
+	for step, want := range map[string]bool{"withdraw_route": true, "stop_unit": false} {
+		events := []ops.Event{}
+		path := []string{"preflight", "withdraw_route", "stop_unit"}
+		for _, name := range path[:slices.Index(path, step)+1] {
+			payload := ops.StepPayload{Step: name, Outcome: "completed"}
+			if name == step {
+				payload.Outcome, payload.Code = "failed", "route_invalid"
+			}
+			raw, _ := json.Marshal(payload)
+			events = append(events, ops.Event{Kind: "step", Payload: raw})
+		}
+		if got := resolutionPrefixSupported(op, events); got != want {
+			t.Fatalf("%s: resolve offered %v, want %v", step, got, want)
+		}
 	}
 }

@@ -21,8 +21,11 @@
 // Apply. Operators don't take that lock, and a reload reads whatever is on disk.
 // So the manager compares the main file, current and every generation involved
 // with what it validated: before current moves, right before the reload and right
-// after it. An earlier change refuses. A change during the reload is reported and
-// requires recovery, because nothing can stop systemd from reading it.
+// after it. A change before the reload refuses and current goes back, so nothing
+// has changed. A change during the reload of a published or restored route is
+// reported and requires recovery, because nothing can stop systemd from reading
+// it. A withdrawal skips the check after the reload. Its route is gone whichever
+// version of the other files Caddy loaded.
 // Expected State comes from committed
 // control state. Its Sites manifest contains NewSite values reconstructed from
 // committed desired state; each rendered site must equal its selected file.
@@ -57,21 +60,24 @@
 //
 // A known reload failure validates the old generation against the same main file,
 // restores the old pointer and reloads again, all under separate bounded
-// contexts. A changed file or an invalid old candidate leaves the new pointer and
-// reports recovery_required. Failure during rollback leaves both generations
-// and reports recovery_required. A timeout or cancellation during either reload
+// contexts. A changed file or an invalid old candidate restores the pointer without
+// a reload and reports recovery_required. Failure during rollback leaves both
+// generations and reports recovery_required. A timeout or cancellation during either reload
 // returns UnknownOutcomeError and unknown_outcome. No further filesystem write,
 // rollback, cleanup, or pruning occurs, and that manager rejects further Apply.
 // On initial reload timeout current remains new; on rollback reload timeout it
 // remains old. Inspect what Caddy actually serves before any repair or retry.
 // A fresh manager can inspect disk, but is not proof of completed reconciliation.
-// Service observation and durable reconciliation belong to later apply phases.
+// Interrupted finds the two generations of an unfinished publication or restore,
+// and Restore validates and reloads the previous one again. Service observation
+// and durable reconciliation belong to later apply phases.
 //
 // After confirmed success, pruning retains the new and immediately previous
 // generation. A pruning error still returns applied, so callers must not retry
 // publication as though reload failed. A crash while pruning only affects older
 // inactive generations. Pruning also removes the private candidates that an
-// interrupted restore, rollback or reconciliation left behind. Validation and reload failures retain staged evidence.
+// interrupted restore, rollback or reconciliation left behind. Validation and
+// reload failures retain staged evidence.
 // Unused temporary symlinks from a crash may remain for later reconciliation.
 // Unexpected generation entries refuse pruning instead of recursive deletion.
 // The host lock and operator-controlled root protect against competing writes;

@@ -100,6 +100,7 @@ func (x *execution) remove(ctx context.Context, completed map[string]bool, settl
 		return x.terminal(ctx, RecoveryRequired, errors.New("apply: removal runtime adapters required"))
 	}
 	before := removalRouting(x.plan, x.facts)
+	withdrawal := caddy.Unknown
 	steps := []struct {
 		name   string
 		state  State
@@ -112,6 +113,7 @@ func (x *execution) remove(ctx context.Context, completed map[string]bool, settl
 				return routes.SettleWithdrawal(ctx, before, x.facts.Routing, x.plan.App)
 			}
 			result, err := routes.Withdraw(ctx, before, x.plan.App)
+			withdrawal = result.Outcome
 			if result.Outcome == caddy.Unknown {
 				return &Error{Step: "withdraw_route", Code: "reload_unknown", Cause: err}
 			}
@@ -165,9 +167,16 @@ func (x *execution) remove(ctx context.Context, completed map[string]bool, settl
 		if completed[step.name] {
 			continue
 		}
-		if err := x.step(ctx, step.name, step.state, step.code, step.effect); err != nil {
-			return x.terminal(ctx, RecoveryRequired, err)
+		err := x.step(ctx, step.name, step.state, step.code, step.effect)
+		if err == nil {
+			continue
 		}
+		// The route still stands and nothing else has changed, so this removal is
+		// over. A resumed one, or one that reserved UDP, has effects to settle.
+		if step.name == "withdraw_route" && completed == nil && !x.udpPreparationIntent && (withdrawal == caddy.Unchanged || withdrawal == caddy.RolledBack) {
+			return x.terminal(ctx, Failed, err)
+		}
+		return x.terminal(ctx, RecoveryRequired, err)
 	}
 	return x.terminal(ctx, Succeeded, nil)
 }

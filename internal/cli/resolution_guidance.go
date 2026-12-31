@@ -95,7 +95,11 @@ func resolutionPrefixSupported(op ops.Operation, events []ops.Event) bool {
 				index++
 			case "intent", "unknown":
 			default:
-				valid = false
+				// Resolve reads the disk to tell whether a withdrawal applied.
+				valid = step.Step == "withdraw_route"
+			}
+			if !valid {
+				break
 			}
 		}
 		if valid && last != "" && last != "publish_route" && last != "check_routed" {
@@ -106,7 +110,8 @@ func resolutionPrefixSupported(op ops.Operation, events []ops.Event) bool {
 }
 
 // rollbackResumable reports whether every finished rollback step completed and
-// the last one only starts or probes the restored release.
+// the last one only restores the route, starts or probes the restored release.
+// A publication that needs such a rollback counts too.
 func rollbackResumable(events []ops.Event) bool {
 	finished := false
 	var last ops.StepPayload
@@ -123,7 +128,10 @@ func rollbackResumable(events []ops.Event) bool {
 		}
 		last, finished = step, step.Outcome == "completed"
 	}
-	return !finished && (last.Step == "rollback_start" || last.Step == "rollback_check")
+	if last.Step == "publish_route" {
+		return last.Outcome == "failed" && last.Code == "rollback_failed"
+	}
+	return !finished && slices.Contains([]string{"rollback_route", "rollback_start", "rollback_check"}, last.Step)
 }
 
 func hostRecoveryPending(events []ops.Event) bool {

@@ -421,35 +421,44 @@ func candidateRoot(main []byte, root, next string) ([]byte, error) {
 	return candidate, nil
 }
 
-func (m *Manager) nextGeneration(current uint64) (uint64, error) {
+// generations lists every retained generation in ascending order.
+func (m *Manager) generations() ([]uint64, error) {
 	dir, err := m.root.Open(".")
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	entries, err := dir.ReadDir(-1)
 	closeErr := dir.Close()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if closeErr != nil {
-		return 0, closeErr
+		return nil, closeErr
 	}
-	highest := current
+	numbers := []uint64{}
 	for _, entry := range entries {
 		if !generationName.MatchString(entry.Name()) {
 			continue
 		}
 		n, err := generationNumber(entry.Name())
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return 0, errors.New("caddy: unsafe generation entry")
+			return nil, errors.New("caddy: unsafe generation entry")
 		}
-		if n > highest {
-			highest = n
-		}
+		numbers = append(numbers, n)
 	}
+	slices.Sort(numbers)
+	return numbers, nil
+}
+
+func (m *Manager) nextGeneration(current uint64) (uint64, error) {
+	numbers, err := m.generations()
+	if err != nil {
+		return 0, err
+	}
+	highest := slices.Max(append(numbers, current))
 	if highest == ^uint64(0) {
 		return 0, errors.New("caddy: generation exhausted")
 	}
@@ -679,7 +688,12 @@ func (m *Manager) Apply(ctx context.Context, config MainConfig, expected State, 
 		return result, err
 	}
 	if err = m.verify(ctx, disk, next); err != nil {
-		return result, err
+		// Nothing was reloaded, so with current back nothing has changed.
+		undoErr := m.undo(next, previous.Generation, &result)
+		if undoErr == nil {
+			result.Outcome = Unchanged
+		}
+		return result, errors.Join(err, undoErr)
 	}
 	result.Stage = "reload"
 	if err = m.reload(ctx); err != nil {
@@ -690,14 +704,22 @@ func (m *Manager) Apply(ctx context.Context, config MainConfig, expected State, 
 		reloadErr := err
 		// Each command keeps its own timeout, so the fallback stays bounded.
 		if err = m.fallBack(context.WithoutCancel(ctx), rollbackPurpose, disk, result.Next, previous, &result); err != nil {
-			return result, errors.Join(reloadErr, err)
+			err = errors.Join(reloadErr, err)
+			if result.Stage == rollbackPurpose+"-validate" {
+				// Never leave current on a generation that Caddy failed to load.
+				err = errors.Join(err, m.undo(next, previous.Generation, &result))
+			}
+			return result, err
 		}
 		result.Outcome = RolledBack
 		return result, reloadErr
 	}
-	result.Stage = "confirm"
-	if err = m.verify(context.WithoutCancel(ctx), disk, next); err != nil {
-		return result, err
+	// A withdrawn route is gone whichever version of the other files Caddy loaded.
+	if change.site.name != "" {
+		result.Stage = "confirm"
+		if err = m.verify(context.WithoutCancel(ctx), disk, next); err != nil {
+			return result, err
+		}
 	}
 	result.Outcome = Applied
 	if err = m.step(&result, "reloaded"); err != nil {
@@ -708,6 +730,24 @@ func (m *Manager) Apply(ctx context.Context, config MainConfig, expected State, 
 	}
 	err = m.step(&result, "pruned")
 	return result, err
+}
+
+// undo points current back from a generation that was never served. It leaves a
+// pointer that somebody moved elsewhere alone.
+func (m *Manager) undo(from, to uint64, result *Result) error {
+	n, err := m.selected()
+	if err != nil {
+		return err
+	}
+	if n != from {
+		return errors.New("caddy: generation drift")
+	}
+	stage := result.Stage
+	err = m.point(gen(to), ".undo-"+gen(from), result, "undo-")
+	if err == nil {
+		result.Stage = stage
+	}
+	return err
 }
 
 func (m *Manager) prune(previous, current uint64) error {
@@ -778,7 +818,12 @@ func (m *Manager) fallBack(ctx context.Context, purpose string, disk evidence, i
 	}
 	result.Outcome = RecoveryRequired
 	if result.Current != previous.Generation {
-		if err := m.point(gen(previous.Generation), "."+purpose+"-"+gen(installed.Generation), result, purpose+"-"); err != nil {
+		link := "." + purpose + "-" + gen(installed.Generation)
+		// An interrupted attempt leaves this link behind. It was never current.
+		if err := m.root.Remove(link); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := m.point(gen(previous.Generation), link, result, purpose+"-"); err != nil {
 			return err
 		}
 	}
@@ -850,9 +895,65 @@ func (m *Manager) Restore(ctx context.Context, config MainConfig, installed, pre
 	return err
 }
 
+// Interrupted finds the two generations that Restore needs when a publication of
+// site or its restore did not finish. committed holds the routes before that
+// publication. It only reads. Changed files, a missing generation or an edited
+// main config refuse.
+func (m *Manager) Interrupted(ctx context.Context, config MainConfig, committed State, site Site) (installed, previous State, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return installed, previous, errors.New("caddy: reopen manager before reconciliation")
+	}
+	content, err := Render(site)
+	if err != nil {
+		return installed, previous, err
+	}
+	numbers, err := m.generations()
+	if err != nil {
+		return installed, previous, err
+	}
+	if len(numbers) < 2 {
+		return installed, previous, errors.New("caddy: interrupted generations required")
+	}
+	app, newest := string(site.name)+".caddy", numbers[len(numbers)-1]
+	installed = State{Generation: newest, Files: maps.Clone(committed.Files), Sites: maps.Clone(committed.Sites)}
+	maps.Copy(installed.Files, hashFiles(map[string][]byte{app: content}))
+	installed.Sites[app] = site
+	if !m.holds(newest, installed.Files) {
+		return installed, previous, errors.New("caddy: published generation drift")
+	}
+	main, err := config(ctx)
+	if err != nil {
+		return installed, previous, err
+	}
+	if err = m.checkPublishedRoot(main, newest); err != nil {
+		return installed, previous, err
+	}
+	current, err := m.selected()
+	if err != nil {
+		return installed, previous, err
+	}
+	// current is on the published generation or already back on the previous one.
+	for _, n := range slices.Backward(numbers[:len(numbers)-1]) {
+		if (current == newest || current == n) && m.holds(n, committed.Files) {
+			previous = State{Generation: n, Files: committed.Files, Sites: committed.Sites}
+			return installed, previous, nil
+		}
+	}
+	return installed, previous, errors.New("caddy: no retained generation holds the committed routes")
+}
+
+func (m *Manager) holds(generation uint64, hashes map[string]string) bool {
+	files, err := m.readGeneration(gen(generation))
+	return err == nil && maps.Equal(hashFiles(files), hashes)
+}
+
 // checkPublishedRoot proves that the main config still holds the bytes that the
 // installed generation was validated and published with. Its saved candidate is
-// the only record of them, so a missing or different candidate refuses.
+// the only record of them, so a missing or different candidate refuses. Only this
+// first comparison reads the candidate. From then on the main config itself is
+// compared with the bytes that matched, so a candidate removed later is harmless.
 func (m *Manager) checkPublishedRoot(main []byte, installed uint64) error {
 	want, err := candidateRoot(main, m.path, gen(installed))
 	if err != nil {
@@ -947,7 +1048,5 @@ func (m *Manager) SettleWithdrawal(ctx context.Context, config MainConfig, befor
 		}
 		return err
 	}
-	err = m.verify(context.WithoutCancel(ctx), disk, observed.Generation)
-	m.stopped = err != nil
-	return err
+	return nil
 }

@@ -927,9 +927,22 @@ Enroll each host with affirmative operator action and a read-only inventory. Ref
 
 Caddy is the host's packaged service. Brine owns only its generation directories under `/etc/caddy/brine/`, validates the complete candidate config before each change, reloads through a polkit-scoped `systemctl reload caddy.service`, serializes changes, detects drift by hash, and preserves all unrelated site configuration (D4). Apps never reach the admin API. Before publication, generation directories explicitly receive mode 0755 and generated app route files 0644 so the separate Caddy service account can read them even when the writer's umask is 0077. Complete root candidate files stay private 0600 because they may contain unrelated operator configuration; detached jobs retain their private umask.
 
-A failed deployment restores the previous route generation only after validating it as a complete candidate built from the current main Caddyfile. The main file must still be the one that deployment published its route with. An edit made before the deployment doesn't block the restore. An edit made after publication, or a changed file in either generation, refuses and leaves the operation `recovery_required`.
+A failed deployment restores the previous route generation only after validating it as a complete candidate built from the current main Caddyfile. The main file must still be the one that deployment published its route with, and `candidate-gen-N.caddy` holds those bytes. The restore compares the two once, before it validates anything. From then on it compares the main file with the bytes that matched, so losing the copy during a restore does no harm. An edit made before the deployment doesn't block the restore. An edit made after publication, a missing copy, or a changed file in either generation refuses.
 
-Operators can save these files without Brine's host lock, and a reload reads whatever is on disk at that moment. Every publication, restore, withdrawal and fallback after a failed reload therefore compares the main file, the selected generation and the generations involved with what Caddy validated. It does so before switching, right before the reload and right after it. A difference before the reload stops it. A difference found right after ends in `recovery_required`, because Caddy may have loaded a file that was never validated.
+Operators can save these files without Brine's host lock, and a reload reads whatever is on disk at that moment. Every publication, restore, withdrawal and fallback after a failed reload therefore compares the main file, the selected generation and the generations involved with what Caddy validated. It does so before switching and right before the reload. A publication, restore or fallback compares them once more right after the reload, because Caddy may have loaded a file that was never validated. A withdrawal doesn't: its route is gone whichever version of the other files Caddy loaded.
+
+A difference has one of these results:
+
+| When | Result | Way out |
+| --- | --- | --- |
+| Publication, before the reload | `current` goes back, the deployment rolls back and ends in `rolled_back` | Deploy again |
+| Publication, during the reload or after a failed one | `recovery_required`, the new release keeps running | Restore the files, then `brine resolve` |
+| Route restore, at any point | `recovery_required`, the app is stopped | Restore the files, then `brine resolve` |
+| Withdrawal, before the reload | `current` goes back, the removal ends in `failed` and the app keeps running | Remove again |
+| Withdrawal, after a failed reload, or in a resumed or UDP removal | `recovery_required` | `brine resolve` once no edit is in progress |
+| SQLite archive retirement, before the reload | `recovery_required`, the app's files are unchanged | `brine archive sqlite resolve OPERATION_ID --abandon`, then retire again |
+
+"Restore the files" means the main Caddyfile that `candidate-gen-N.caddy` shows for the newest generation, except for its import path, and the original app files. If that copy itself is lost or changed, write it again from the approved Caddyfile, with the import path of its generation. After the resolution the Caddyfile edit can be made again. Until the files match, resolve refuses without stopping, reloading or starting anything.
 
 Rootless does **not** mean safe for an untrusted agent. A deployment identity that can SSH freely and control Podman can bypass Brine checks and can alter its own app data. Autonomous production mode requires an operator-owned policy and the restricted dispatcher (`brine host serve` as a forced SSH command, D1), whose permissions exclude root, host deletion, raw Podman/Caddy control and cloud teardown.
 
@@ -1648,7 +1661,10 @@ control generation, unrelated releases/routes, unit hash and writer/job evidence
 must still agree. Killed intent boundaries are journaled as `unknown` before
 settlement. Disk publication never proves a past Caddy reload: a fresh complete
 validated generation and reload settles an interrupted route withdrawal before
-any stop. Unknown file deletion is re-observed, then safely re-entered through
+any stop. A withdrawal that failed before its reload changed nothing, so a first
+attempt without a UDP reservation ends in `failed`. In a resumed removal or one
+that reserved UDP it stays `recovery_required`, and resolve reads the disk to
+decide between withdrawing and settling. Unknown file deletion is re-observed, then safely re-entered through
 the content-addressed synchronized deletion adapter; daemon-reload is convergent.
 Only the immutable retirement receipt proves a committed removal. Unresolved or
 foreign state remains `recovery_required`; removal never invokes deployment
@@ -1729,8 +1745,8 @@ suggests resolution inspection and diagnose directs the reader to status; the or
 visible, while the successor status and `recovery_of` report the repair outcome.
 
 Human status only offers resolution inspection for a complete supported forward
-or removal prefix, or a rollback whose last step started or checked the restored
-release. Other unproven failures, completed rollback prefixes, missing evidence, uncertain deployment route
+or removal prefix, or a rollback whose last step restored the route, or started or checked the
+restored release. Other unproven failures, completed rollback prefixes, missing evidence, uncertain deployment route
 publication and partial journal pages do not receive unconditional resolve advice.
 Diagnose lacks step-prefix evidence and directs the operator to status instead.
 Resolution creation inspects at most 64 ancestors and 4096 family receipts;
@@ -1778,7 +1794,11 @@ checks, resolution or reconciliation can continue from the true preceding prefix
 An ordered, completed rollback prefix may be retained without
 replaying its completed effects; compatibility proof, restored predecessor
 artifacts, the committed route and writer state are checked. A published route
-must have been restored. After that prefix, a failed or uncertain
+must have been restored, or both of its generations and the main Caddyfile must
+still hold the published and the committed bytes. In that case a failed or
+uncertain `rollback_route` validates and reloads the committed generation again.
+The same applies to a `publish_route` that failed with `rollback_failed`, whose
+rollback starts from its first step. After the restored route, a failed or uncertain
 `rollback_start` may start the stopped predecessor, or adopt it when it runs and is
 healthy, and `rollback_check` may probe again. Every other ambiguous, noncanonical
 or still-pending rollback outcome remains recovery-required. Read-only failed health probes can

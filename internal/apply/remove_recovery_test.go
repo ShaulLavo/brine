@@ -194,3 +194,36 @@ func TestRemoveRecoveryInspectSucceedsWithoutRoutesAdapterAndRecoverRefuses(t *t
 		t.Fatalf("expected Recover without Routes adapter to refuse cleanly, got state=%s err=%v", r.state, err)
 	}
 }
+
+// A removal that reserved UDP keeps its reservation when the withdrawal is
+// refused, so resolve continues from there.
+func TestResolveContinuesUDPRemovalAfterRefusedWithdrawal(t *testing.T) {
+	u := newUDPRig(t, "retain")
+	var err error
+	u.release.Units = u.release.Units[:1]
+	u.facts.Input.State.Releases[0].Units = u.release.Units
+	u.setLiveUnits(u.release.Units)
+	u.facts.Input.Desired = u.oldDesired
+	u.plan, err = plan.BuildRemove(u.facts.Input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.desired = u.facts.Input.Desired
+	u.executor.Facts = FactsFunc(func(context.Context) (Facts, error) { return u.facts, nil })
+	configureSettledRecoveryWriter(u.rig)
+	u.failStep = "withdraw_route"
+	if err = u.executor.Run(t.Context(), "source", u.plan, u.desired); err == nil || u.state != RecoveryRequired || !u.active {
+		t.Fatal(u.state, u.active, err)
+	}
+	u.failStep, u.effects = "", nil
+	source := Operation{ID: "source", Kind: ops.Deploy, PlanID: u.plan.Hash, State: RecoveryRequired}
+	successor := Operation{ID: "operation", Kind: ops.Resolve, RecoveryOf: source.ID, PlanID: u.plan.Hash, State: Queued}
+	assessment, err := u.executor.InspectResolution(t.Context(), successor, source, u.plan, u.desired, u.events)
+	if err != nil || assessment.Action != ResumeForward {
+		t.Fatal(assessment.Action, err)
+	}
+	u.state, u.operationKind = Queued, ops.Resolve
+	if err = u.executor.Recover(t.Context(), assessment); err != nil || u.state != Succeeded || u.prepared != 1 || u.active {
+		t.Fatal(u.state, u.prepared, u.active, err)
+	}
+}

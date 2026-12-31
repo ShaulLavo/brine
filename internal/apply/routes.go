@@ -36,6 +36,17 @@ func (r GenerationRoutes) Restore(ctx context.Context, installed, previous caddy
 	return r.Manager.Restore(ctx, r.Main, installed, previous)
 }
 
+func (r GenerationRoutes) Interrupted(ctx context.Context, committed caddy.State, p plan.Plan, d policy.Desired) (installed, previous caddy.State, err error) {
+	if r.Manager == nil || r.Main == nil || r.Site == nil {
+		return installed, previous, errors.New("apply: Caddy adapters required")
+	}
+	site, err := r.Site(d, p.HostPort)
+	if err != nil {
+		return installed, previous, err
+	}
+	return r.Manager.Interrupted(ctx, r.Main, committed, site)
+}
+
 func (r GenerationRoutes) Withdraw(ctx context.Context, before caddy.State, app string) (caddy.Result, error) {
 	if r.Manager == nil || r.Main == nil {
 		return caddy.Result{}, errors.New("apply: Caddy adapters required")

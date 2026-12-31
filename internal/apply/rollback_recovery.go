@@ -17,18 +17,26 @@ import (
 
 var rollbackSteps = []string{"rollback_quiesce", "check_compatibility", "rollback_route", "rollback_unit", "rollback_reload", "rollback_start", "rollback_check", "rollback_udp_check", "rollback_udp", "revert_udp"}
 
-// repeatableRollbackSteps may run again after a failed or unknown outcome.
+// repeatableRollbackSteps may run again after a failed or unknown outcome. A
+// restore validates and reloads again from whichever generation is current.
 // Starting a stopped service and probing health repeat no finished change.
-var repeatableRollbackSteps = []string{"rollback_start", "rollback_check"}
+var repeatableRollbackSteps = []string{"rollback_route", "rollback_start", "rollback_check"}
+
+// unsettledPublication reports a publication after which Caddy may serve either
+// generation. Compensation did not start, because it needs unchanged files.
+func unsettledPublication(step stepPayload) bool {
+	return step.Step == "publish_route" && step.Outcome == "failed" && step.Code == "rollback_failed"
+}
 
 func rolledBackEvents(events []Event) bool {
 	return slices.ContainsFunc(events, func(event Event) bool {
 		var step stepPayload
-		return event.Kind == "step" && json.Unmarshal(event.Payload, &step) == nil && slices.Contains(rollbackSteps, step.Step)
+		return event.Kind == "step" && json.Unmarshal(event.Payload, &step) == nil && (slices.Contains(rollbackSteps, step.Step) || unsettledPublication(step))
 	})
 }
 
-// rollbackHistory is a journal prefix that ends inside a rollback.
+// rollbackHistory is a journal prefix that ends inside a rollback, or right
+// before one that a publication needs.
 type rollbackHistory struct {
 	// boundary is the forward step that the rollback started from.
 	boundary           string
@@ -57,6 +65,7 @@ func readRollback(events []Event, p plan.Plan, d policy.Desired) (rollbackHistor
 				return h, false
 			}
 			h.boundary = step.Step
+			h.published = h.published || unsettledPublication(step)
 			if step.Outcome == "completed" {
 				h.published = h.published || step.Step == "publish_route"
 				index++
@@ -81,7 +90,8 @@ func readRollback(events []Event, p plan.Plan, d policy.Desired) (rollbackHistor
 		h.completed[step.Step] = true
 		undone++
 	}
-	return h, path != nil
+	h.started = h.started || unsettledPublication(h.last)
+	return h, path != nil || unsettledPublication(h.last)
 }
 
 func (h rollbackHistory) path(p plan.Plan, forward []string) []string {
@@ -123,7 +133,7 @@ func (e *Executor) inspectRollback(ctx context.Context, op Operation, p plan.Pla
 	}
 	h, valid := readRollback(events, p, d)
 	r.Step = h.last.Step
-	if !valid || h.last.Outcome != "completed" && !slices.Contains(repeatableRollbackSteps, h.last.Step) {
+	if !valid || h.last.Outcome != "completed" && !slices.Contains(repeatableRollbackSteps, h.last.Step) && !unsettledPublication(h.last) {
 		return r, nil
 	}
 	x := &execution{executor: e, id: op.ID, plan: p, desired: d, state: op.State, recoveryRollback: h.completed, writerStartOwners: r.resolutionOwners}
@@ -159,7 +169,7 @@ func (e *Executor) inspectRollback(ctx context.Context, op Operation, p plan.Pla
 	x.quiesced = x.hasPrevious && at >= slices.Index(forward, "quiesce_old")
 	x.installed = at >= slices.Index(forward, "install_unit")
 	x.started = h.started
-	if !x.rollbackUnitObserved() || !x.rollbackRouteObserved(h) {
+	if !x.rollbackUnitObserved() || !x.rollbackRouteObserved(evidence, h) {
 		return r, nil
 	}
 	if !x.rollbackWriterObserved(ctx, evidence, &r) {
@@ -209,12 +219,21 @@ func (x *execution) rollbackUnitObserved() bool {
 }
 
 // rollbackRouteObserved requires the committed route on disk. A published route
-// that was not restored yet has no recorded generation to return to.
-func (x *execution) rollbackRouteObserved(h rollbackHistory) bool {
-	if h.published && !h.completed["rollback_route"] {
+// that was not restored yet needs both of its generations unchanged.
+func (x *execution) rollbackRouteObserved(ctx context.Context, h rollbackHistory) bool {
+	if !h.published || h.completed["rollback_route"] {
+		return x.verifyRoutingFacts() == nil
+	}
+	routes, ok := x.executor.Routes.(RouteRecovery)
+	if !ok {
 		return false
 	}
-	return x.verifyRoutingFacts() == nil
+	installed, previous, err := routes.Interrupted(ctx, x.facts.Routing, x.plan, x.desired)
+	if err != nil {
+		return false
+	}
+	x.route, x.facts.Routing, x.published = installed, previous, true
+	return true
 }
 
 // rollbackWriterObserved settles manager jobs and compares the writer with the

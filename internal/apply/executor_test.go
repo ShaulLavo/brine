@@ -27,6 +27,7 @@ import (
 var injected = errors.New("injected failure with private app output")
 
 type rig struct {
+	interruptedErr  error
 	operationKind   ops.Kind
 	executor        Executor
 	plan            plan.Plan

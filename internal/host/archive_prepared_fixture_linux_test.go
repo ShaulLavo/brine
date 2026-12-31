@@ -64,6 +64,7 @@ type removalRecorder struct {
 	calls              []string
 	unitName, unitHash string
 	beforeWithdraw     func()
+	withdrawErr        error
 	newWriter          bool
 }
 
@@ -109,6 +110,9 @@ func (r *removalRecorder) Withdraw(_ context.Context, before caddy.State, app st
 	}
 	if r.beforeWithdraw != nil {
 		r.beforeWithdraw()
+	}
+	if r.withdrawErr != nil {
+		return caddy.Result{Outcome: caddy.Unchanged}, r.withdrawErr
 	}
 	r.calls = append(r.calls, "withdraw "+app)
 	r.inventory.removed = true

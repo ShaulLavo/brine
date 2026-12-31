@@ -2,12 +2,17 @@ package apply
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ShaulLavo/brine/internal/caddy"
 	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
+	"github.com/ShaulLavo/brine/internal/quadlet"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -70,6 +75,72 @@ func TestRollbackCheckRunsAgainWithoutRepeatingFinishedSteps(t *testing.T) {
 					if !slices.Contains([]string{"rollback_udp_check", "previous_udp", "candidate_udp_absent", "rollback_udp"}, effect) {
 						t.Fatal("repeated a finished step", r.effects)
 					}
+				}
+			})
+		}
+	}
+}
+
+// Interrupted reports the generations of the last publication, like the real
+// manager does for unchanged files.
+func (r *rig) Interrupted(_ context.Context, committed caddy.State, p plan.Plan, d policy.Desired) (installed, previous caddy.State, err error) {
+	return caddy.State{Generation: committed.Generation + 1, Files: maps.Clone(committed.Files)}, committed, r.interruptedErr
+}
+
+func TestInterruptedRouteChangesContinueWithTheRollback(t *testing.T) {
+	for _, udp := range []string{"", "create", "retain", "move", "release"} {
+		for _, tc := range []struct {
+			name, step, outcome, code string
+			quiesced                  bool
+		}{
+			{name: "restore failed", step: "rollback_route", outcome: "failed", code: "rollback_failed", quiesced: true},
+			{name: "crashed during the restore", step: "rollback_route", outcome: "intent", quiesced: true},
+			{name: "crashed after an unsettled publication", step: "publish_route", outcome: "failed", code: "rollback_failed"},
+		} {
+			t.Run("udp "+udp+", "+tc.name, func(t *testing.T) {
+				r := newRig(t, true)
+				if udp != "" {
+					r = newUDPRig(t, udp).rig
+				}
+				r.executor.Facts = FactsFunc(func(context.Context) (Facts, error) { return r.facts, nil })
+				r.failStep = "check_routed"
+				if tc.step == "publish_route" {
+					r.failStep = tc.step
+				}
+				// The first pass only records an ordinary rollback's journal.
+				if err := r.executor.Run(t.Context(), "operation", r.plan, r.desired); err == nil || r.state != RolledBack {
+					t.Fatalf("ended %s: %v", r.state, err)
+				}
+				at := slices.IndexFunc(r.events, func(event Event) bool { return strings.Contains(string(event.Payload), `"`+tc.step+`"`) })
+				events := slices.Clone(r.events[:at+1])
+				if tc.outcome != "intent" {
+					payload, _ := json.Marshal(ops.StepPayload{Step: tc.step, Outcome: tc.outcome, Code: tc.code})
+					events = append(events, Event{Kind: "step", Payload: payload})
+				}
+				unit, err := quadlet.Render(r.desired, r.plan, *r.plan.Image.ManifestDigest.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.setLiveUnits([]target.Unit{{Name: unit.Name(), Hash: unit.Hash()}})
+				r.failStep, r.effects, r.active, r.state = "", nil, !tc.quiesced, Checking
+				if tc.quiesced {
+					r.state = RollingBack
+				}
+				op := Operation{ID: "operation", Kind: ops.Deploy, PlanID: r.plan.Hash, State: r.state}
+
+				r.interruptedErr = injected
+				refused, err := r.executor.InspectRecovery(t.Context(), op, r.plan, r.desired, events)
+				if err != nil || refused.Action != RequireRecovery {
+					t.Fatal("changed files accepted", refused.Action, err)
+				}
+				r.interruptedErr = nil
+				assessment, err := r.executor.InspectRecovery(t.Context(), op, r.plan, r.desired, events)
+				if err != nil || assessment.Action != RestorePrevious || len(r.effects) != 0 {
+					t.Fatal(assessment.Action, err, r.effects)
+				}
+				_ = r.executor.Recover(t.Context(), assessment)
+				if r.state != RolledBack || r.active != r.hasRelease || !slices.Contains(r.effects, "rollback_route") || slices.Contains(r.effects, "rollback_quiesce") == tc.quiesced {
+					t.Fatalf("ended %s, active %v, effects %v", r.state, r.active, r.effects)
 				}
 			})
 		}

@@ -65,6 +65,9 @@ func (r *rig) Remove(context.Context, string, string) error {
 }
 func (r *rig) Withdraw(_ context.Context, before caddy.State, app string) (caddy.Result, error) {
 	err := r.hit("withdraw_route")
+	if err != nil && r.unknownStep == "withdraw_route" {
+		return caddy.Result{Outcome: caddy.Unknown}, err
+	}
 	if err != nil {
 		return caddy.Result{Outcome: caddy.Unchanged}, err
 	}
@@ -164,7 +167,11 @@ func TestRemoveFailureNeverRestartsOrDeletesUncertainWriter(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			r := newRemoveRig(t)
 			r.failStep = step
-			if err := r.executor.Run(context.Background(), "operation", r.plan, r.desired); err == nil || r.state != RecoveryRequired {
+			want := RecoveryRequired
+			if step == "withdraw_route" {
+				want = Failed // The route still stands, so nothing is uncertain.
+			}
+			if err := r.executor.Run(context.Background(), "operation", r.plan, r.desired); err == nil || r.state != want {
 				t.Fatal(err, r.state)
 			}
 			if r.effects[len(r.effects)-1] != step {

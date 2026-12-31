@@ -67,6 +67,21 @@ type editWindow struct {
 	from, to        string
 	switched        string
 	files           []string
+	// undone operations point current back when nothing was reloaded.
+	undone bool
+	// A withdrawal is complete once Caddy reloaded.
+	withdraws bool
+}
+
+// refused describes the state after an edit at moment.
+func (w editWindow) refused(moment string) (current string, usable bool) {
+	if w.name == "failed reload" {
+		return w.to, false
+	}
+	if moment == afterAdapt || moment == afterSwitch && w.undone {
+		return w.from, true
+	}
+	return w.to, false
 }
 
 func editWindows() []editWindow {
@@ -74,11 +89,16 @@ func editWindows() []editWindow {
 		return r.m.Restore(t.Context(), r.config, r.second, r.first)
 	}
 	publish := func(t *testing.T, r *editRig) error {
+		_, err := r.m.Apply(t.Context(), r.config, r.second, Put(otherSite(t)))
+		return err
+	}
+	withdraw := func(t *testing.T, r *editRig) error {
 		_, err := r.m.Apply(t.Context(), r.config, r.second, Remove("other"))
 		return err
 	}
 	return []editWindow{
-		{name: "publish", run: publish, checks: 1, reloads: 1, from: "gen-2", to: "gen-3", switched: "current-synced", files: []string{"main", "gen-2/other.caddy", "gen-3/hello.caddy"}},
+		{name: "publish", run: publish, checks: 1, reloads: 1, from: "gen-2", to: "gen-3", switched: "current-synced", files: []string{"main", "gen-2/other.caddy", "gen-3/hello.caddy"}, undone: true},
+		{name: "withdraw", run: withdraw, checks: 1, reloads: 1, from: "gen-2", to: "gen-3", switched: "current-synced", files: []string{"main", "gen-2/other.caddy", "gen-3/hello.caddy"}, undone: true, withdraws: true},
 		{name: "failed reload", prepare: func(_ *testing.T, r *editRig) {
 			r.r.errors = []error{nil, nil, errors.New("reload refused")}
 		}, run: publish, checks: 2, reloads: 2, from: "gen-3", to: "gen-2", switched: "rollback-current-synced", files: []string{"main", "gen-2/other.caddy", "gen-3/hello.caddy"}},
@@ -89,7 +109,7 @@ func editWindows() []editWindow {
 			}
 		}, run: restore, checks: 1, reloads: 1, from: "gen-1", to: "gen-1", files: []string{"main", "gen-1/hello.caddy", "gen-2/other.caddy"}},
 		{name: "settle withdrawal", prepare: func(t *testing.T, r *editRig) {
-			if err := publish(t, r); err != nil {
+			if err := withdraw(t, r); err != nil {
 				t.Fatal(err)
 			}
 		}, run: func(t *testing.T, r *editRig) error {
@@ -98,7 +118,7 @@ func editWindows() []editWindow {
 				return err
 			}
 			return r.m.SettleWithdrawal(t.Context(), r.config, r.second, disk, "other")
-		}, checks: 1, reloads: 1, from: "gen-3", to: "gen-3", files: []string{"main", "gen-3/hello.caddy"}},
+		}, checks: 1, reloads: 1, from: "gen-3", to: "gen-3", files: []string{"main", "gen-3/hello.caddy"}, withdraws: true},
 	}
 }
 
@@ -138,6 +158,7 @@ func TestEditsAroundAReloadAreRefusedOrReported(t *testing.T) {
 			}
 			for _, file := range w.files {
 				t.Run(w.name+"/"+moment+"/"+file, func(t *testing.T) {
+					t.Parallel()
 					r := newEditRig(t)
 					if w.prepare != nil {
 						w.prepare(t, r)
@@ -145,17 +166,17 @@ func TestEditsAroundAReloadAreRefusedOrReported(t *testing.T) {
 					edited := false
 					reloads := w.hook(r, moment, func() { edited = true; r.edit(t, file) })
 					err := w.run(t, r)
-					if !edited || err == nil || r.r.calls != reloads {
-						t.Fatalf("edited %v, error %v, reloads %d, want an error after %d", edited, err, r.r.calls, reloads)
+					want, usable := w.refused(moment)
+					if w.withdraws && moment == duringReload {
+						want, usable = w.to, true
 					}
-					want := w.to
-					if moment == afterAdapt {
-						want = w.from
+					if !edited || (err == nil) != (w.withdraws && moment == duringReload) || r.r.calls != reloads {
+						t.Fatalf("edited %v, error %v, reloads %d after %d", edited, err, r.r.calls, reloads)
 					}
 					requireCurrent(t, r.root, want)
-					// Once current has moved, only reconciliation may continue.
-					if _, err := r.m.Observe(); (err == nil) != (moment == afterAdapt && w.name != "failed reload") {
-						t.Fatal("manager state after the refusal", err)
+					// A result that may be served needs reconciliation.
+					if _, err := r.m.selected(); err != nil || r.m.stopped == usable {
+						t.Fatal("manager state after the edit", r.m.stopped, err)
 					}
 				})
 			}
@@ -210,5 +231,5 @@ func TestFailedReloadValidatesThePreviousGeneration(t *testing.T) {
 	if err == nil || result.Outcome != RecoveryRequired || r.r.calls != 3 {
 		t.Fatalf("outcome %s after %d reloads: %v", result.Outcome, r.r.calls, err)
 	}
-	requireCurrent(t, r.root, "gen-3")
+	requireCurrent(t, r.root, "gen-2")
 }
