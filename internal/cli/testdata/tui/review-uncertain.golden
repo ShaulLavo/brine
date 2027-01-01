@@ -55,10 +55,10 @@ Restart fixture-api                               │
 plan                                              │
 sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
 aaaaaaaaaaaaaaaaaaaaa                             │
-Action: restart_app. Releases and app data stay un│
+Action: restart_app. Releases and app data stay   │
+unchanged.                                        │
 Idempotency key u4-fixed-key (retained with the   │
 original target/config)                           │
-                                                  │
                                                   │
                                                   │
 Error: transport_invalid_response. The SSH        │
@@ -72,10 +72,10 @@ a apply  ↑↓ scroll  esc discard                   │
 "plan"
 "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 "aaaaaaaaaaaaaaaaaaaaa"
-"Action: restart_app. Releases and app data stay un"
+"Action: restart_app. Releases and app data stay"
+"unchanged."
 "Idempotency key u4-fixed-key (retained with the"
 "original target/config)"
-""
 ""
 ""
 "\x1b[31mError: transport_invalid_response. The SSH\x1b[m"
