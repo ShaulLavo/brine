@@ -12,7 +12,7 @@ import (
 
 // InventoryState reads ownership, history and retirement in one transaction.
 // A retained release is not a head, and a retirement intent is not a receipt.
-// Any unfinished mutation of an app hides its committed head.
+// Any unsettled mutation of an app hides its committed head.
 func (s *Store) InventoryState(ctx context.Context) (target.ControlInventory, error) {
 	return s.inventoryState(ctx, "", "")
 }
