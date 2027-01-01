@@ -225,6 +225,10 @@ not an old app's unexplained remnant. Bind-address availability is a separate
 readiness fact, not a reason to reattribute a current socket to history.
 Inventory also refuses retired-runtime
 absence when historical endpoint evidence is incomplete or unexplained.
+A `brine-NAME` container, service or listener counts against app `NAME` unless it
+belongs to a committed app that is itself called `brine-NAME` and has its own
+marked unit. Only the container with both that app's container name and its
+service label belongs to it; any other container with the label still counts.
 Diagnosis recommends only status, logs and operator inspection, never socket
 cleanup or network-policy changes.
 

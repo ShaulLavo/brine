@@ -25,9 +25,18 @@ type appArtifacts struct {
 	publications map[string]publication
 	containers   map[string][]byte
 	stems        map[string]string
+	committed    map[string]bool
 	inactive     map[string]bool
 	listing      containerListing
 	listingRead  bool
+}
+
+// ownsPrefixed reports whether brine-NAME's container, service and listener
+// belong to the app whose own name is brine-NAME, and so not to NAME. That app
+// must be committed and its marked unit must be the one that creates them.
+func (a appArtifacts) ownsPrefixed(name string) bool {
+	other := "brine-" + name
+	return a.committed[other] && a.stems[other] == other
 }
 
 func (c Collector) discoverApps(ctx context.Context, s *target.Snapshot, home string, exists bool, control *target.ControlInventory) appArtifacts {
@@ -61,8 +70,10 @@ func (c Collector) discoverApps(ctx context.Context, s *target.Snapshot, home st
 	} else if len(byApp) == 0 {
 		return appArtifacts{}
 	}
+	committed := map[string]bool{}
 	if control != nil {
 		for _, app := range control.Apps {
+			committed[app.Name] = app.Status == target.KnownStatus
 			if _, exists := byApp[app.Name]; !exists {
 				byApp[app.Name] = []target.Unit{}
 			}
@@ -102,6 +113,7 @@ func (c Collector) discoverApps(ctx context.Context, s *target.Snapshot, home st
 		publications: map[string]publication{},
 		containers:   containerData,
 		stems:        stems,
+		committed:    committed,
 		inactive:     map[string]bool{},
 	}
 }
