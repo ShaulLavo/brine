@@ -1372,9 +1372,13 @@ and control store together. It uses the operator's admin SSH with the target's
 pinned host key, as `brine permissions` does; the restricted deploy key cannot
 start an upgrade. By default the host binary is the client's own release for the
 host's `uname -m`. The client downloads it, its `receipt.json` and `SHA256SUMS`
-with the GitHub CLI (`gh` 2.102.0 or later, logged in, found only at
-`/usr/bin/gh`, `/usr/local/bin/gh` or `/opt/homebrew/bin/gh`). Every `gh` call
-names `github.com`, so a `gh` configured for another GitHub host never answers.
+with the GitHub CLI (`gh` 2.102.0 or later, logged in). It looks for `gh` only at
+`/usr/bin/gh`, `/usr/local/bin/gh`, `/opt/homebrew/bin/gh`, `~/.local/bin/gh` and
+`~/.local/share/mise/shims/gh`, in that order, and takes the first one that is new
+enough. `~` is the home directory `/etc/passwd` lists for the current user; `PATH`
+and `HOME` are never used to find `gh`, and an account missing from `/etc/passwd`,
+as on macOS, gets only the first three. Every `gh` call names `github.com`, so a
+`gh` configured for another GitHub host never answers.
 It requires that `refs/tags/vVERSION` points at the client's own revision, and
 verifies all three files' build provenance with `gh attestation verify` for the
 exact certificate identity
