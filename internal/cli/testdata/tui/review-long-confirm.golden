@@ -56,8 +56,8 @@ long-long-long-long-app                           │
 plan                                              │
 sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
 aaaaaaaaaaaaaaaaaaaaa                             │
-Action: restart_app. Releases and app data stay un│
-                                                  │
+Action: restart_app. Releases and app data stay   │
+unchanged.                                        │
                                                   │
                                                   │
                                                   │
@@ -73,8 +73,8 @@ resize to confirm  esc cancel                     │
 "plan"
 "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 "aaaaaaaaaaaaaaaaaaaaa"
-"Action: restart_app. Releases and app data stay un"
-""
+"Action: restart_app. Releases and app data stay"
+"unchanged."
 ""
 ""
 ""

@@ -55,10 +55,10 @@ Restart fixture-api                               │
 plan                                              │
 sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa│
 aaaaaaaaaaaaaaaaaaaaa                             │
-Action: restart_app. Releases and app data stay un│
+Action: restart_app. Releases and app data stay   │
+unchanged.                                        │
 Apply disabled. No changes or unresolved plan     │
 conflicts. Plan again after resolving conflicts.  │
-                                                  │
                                                   │
                                                   │
                                                   │
@@ -72,10 +72,10 @@ conflicts. Plan again after resolving conflicts.  │
 "plan"
 "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 "aaaaaaaaaaaaaaaaaaaaa"
-"Action: restart_app. Releases and app data stay un"
+"Action: restart_app. Releases and app data stay"
+"unchanged."
 "Apply disabled. No changes or unresolved plan"
 "conflicts. Plan again after resolving conflicts."
-""
 ""
 ""
 ""

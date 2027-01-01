@@ -62,8 +62,8 @@ Container port 3000                               │
 Domains hello.example.com                         │
 Health /, expected 200, startup 30s, timeout 3s   │
 Environment keys A_KEY, Z_KEY (values hidden)     │
-! artifact_drift [unit]: Live app files differ fro│
-Apply disabled. No changes or unresolved plan     │
+! artifact_drift [unit]: Live app files differ    │
+from the committed release.                       │
 ↑↓ scroll  esc discard                            │
 == 50x16 color ==
 "\x1b[1;94mbrine · fixture › hello › review\x1b[m          \x1b[90mconflict\x1b[m"
@@ -79,8 +79,8 @@ Apply disabled. No changes or unresolved plan     │
 "Domains hello.example.com"
 "Health /, expected 200, startup 30s, timeout 3s"
 "Environment keys A_KEY, Z_KEY (values hidden)"
-"! artifact_drift [unit]: Live app files differ fro"
-"Apply disabled. No changes or unresolved plan"
+"! artifact_drift [unit]: Live app files differ"
+"from the committed release."
 "\x1b[90m↑↓ scroll  esc discard\x1b[m"
 == 30x8 no color ==
 brine · fixture › hello › revi│

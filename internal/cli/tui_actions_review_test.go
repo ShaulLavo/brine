@@ -14,7 +14,9 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/result"
+	"github.com/ShaulLavo/brine/internal/target"
 	"github.com/ShaulLavo/brine/internal/transport"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func reviewWire(t *testing.T, op string, value any) (result.Envelope, error) {
@@ -279,4 +281,58 @@ func testJSONCrossedLifecycle(t *testing.T, lifecycle plan.ChangeKind) {
 	if result.Classify(err).Code() != result.TransportInvalidResponse || h.applies != 0 {
 		t.Fatal("machine command accepted a crossed lifecycle plan", err, h.applies)
 	}
+}
+
+// Scrolling must reach the whole new image, manifest and secret version before
+// the operator confirms. Digests that differ only at the end appear in full.
+func TestReviewScrollReachesEveryNewValue(t *testing.T) {
+	image := func(last string) *plan.Image {
+		digest := func(fill string) string { return "sha256:" + strings.Repeat(fill, 63) + last }
+		return &plan.Image{Digest: digest("a"), Platform: target.Platform{OS: "linux", Arch: "amd64"}, ManifestDigest: target.Known(digest("c"))}
+	}
+	secret := func(version string) *plan.SecretVersion {
+		return &plan.SecretVersion{Reference: "session_signing_key", VersionName: "brine.web.session_signing_key." + version}
+	}
+	diff := &plan.ConfigurationDiff{
+		Image:   &plan.ValueChange[plan.Image]{From: image("1"), To: image("2")},
+		Secrets: []plan.SecretChange{{Environment: "SESSION_SIGNING_KEY", From: secret("v1"), To: secret("v2")}},
+	}
+	conflicts := []plan.Diagnostic{{Code: plan.UDPUnsettled, Field: "udp"}}
+	longImage := "registry.example.com/" + strings.Repeat("team/", 40) + "web@" + image("2").Digest
+	reviews := map[string]tuiReview{
+		"deploy":    {Action: actionDeploy, Deployment: &dispatch.Planned{Diff: diff, Conflicts: conflicts}, DeploymentSummary: &deploymentReviewSummary{Image: longImage}},
+		"lifecycle": {Action: actionRestart, Config: &apps.ConfigPlan{Lifecycle: plan.RestartApp, Diff: diff, Conflicts: conflicts}},
+		"rollback":  {Action: actionRollback, Rollback: &apps.RollbackPlan{Diff: diff, Conflicts: conflicts}},
+	}
+	for name, review := range reviews {
+		want := []string{"->" + image("2").Digest, "manifest" + *image("2").ManifestDigest.Value + ")", secret("v2").VersionName, "owningoperation."}
+		if review.Deployment != nil {
+			want = append(want, longImage)
+		}
+		for _, width := range []int{80, 60} {
+			t.Run(name+strconv.Itoa(width), func(t *testing.T) {
+				m := newTUIModel(t.Context(), Dependencies{}, lifecycleSelection, tuiEntry{})
+				m.screen, m.width, m.height, m.reviewFlags = screenReview, width, 24, m.flags
+				m.review = loadable[tuiReview]{State: loadReady, Value: review}
+				seen := scrolledReview(m)
+				for _, value := range want {
+					if !strings.Contains(seen, value) {
+						t.Errorf("no scroll position shows %q", value)
+					}
+				}
+			})
+		}
+	}
+}
+
+// scrolledReview returns every screen from top to bottom without whitespace, so
+// a value wrapped over several rows still reads as one.
+func scrolledReview(m tuiModel) string {
+	var seen strings.Builder
+	for last := -1; m.reviewOffset != last; {
+		seen.WriteString(strings.Join(strings.Fields(ansi.Strip(view(m))), "") + "\n")
+		last = m.reviewOffset
+		m, _ = press(m, "down")
+	}
+	return seen.String()
 }
