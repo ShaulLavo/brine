@@ -47,7 +47,9 @@ func (e *Executor) inspectRemoveRecovery(ctx context.Context, op Operation, p pl
 			return r, nil
 		}
 		r.Step = last.Step
-		if last.Outcome == "failed" && !udpRemovalFailedStep(p, last.Step) {
+		// The checks below prove the current state, so any failed effect may be
+		// repeated. A failed preflight had no effect and already ended the operation.
+		if last.Outcome == "failed" && last.Step == "preflight" {
 			return r, nil
 		}
 		switch last.Outcome {
@@ -275,8 +277,4 @@ func removalSteps(p plan.Plan) []string {
 		return removeSteps
 	}
 	return []string{"preflight", "prepare_udp", "withdraw_route", "stop_unit", "remove_unit", "reload_units", "check_udp_retired", "retire_app"}
-}
-
-func udpRemovalFailedStep(p plan.Plan, step string) bool {
-	return p.UDP != nil && slices.Contains([]string{"prepare_udp", "check_udp_retired", "retire_app"}, step)
 }

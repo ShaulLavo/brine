@@ -1652,6 +1652,9 @@ settlement. Disk publication never proves a past Caddy reload: a fresh complete
 validated generation and reload settles an interrupted route withdrawal before
 any stop. Unknown file deletion is re-observed, then safely re-entered through
 the content-addressed synchronized deletion adapter; daemon-reload is convergent.
+A removal step that `failed` is repeated under the same checks: if its cause is
+still there, it fails again and the new receipt can be resolved later. The unit
+file still goes only after the writer has stopped.
 Only the immutable retirement receipt proves a committed removal. Unresolved or
 foreign state remains `recovery_required`; removal never invokes deployment
 rollback, restores a route or restarts the removed app.
@@ -1735,7 +1738,7 @@ present settles succeeded, definitely absent settles failed, unknown remains
 recovery-required. No value is read and no secret creation is replayed.
 
 This is not unconditional repair. Ambiguous ownership/writer state, changed
-policy/control generations, unproven failed/rollback prefixes, unavailable
+policy/control generations, unproven failed/rollback prefixes of a deployment, unavailable
 staging or loaded-generation evidence, and uncertain deployment route
 publication still refuse without further effects. They need an operator to
 establish authoritative state; no DB editing, arbitrary host command or
@@ -1746,7 +1749,7 @@ suggests resolution inspection and diagnose directs the reader to status; the or
 visible, while the successor status and `recovery_of` report the repair outcome.
 
 Human status only offers resolution inspection for a complete supported forward
-or removal prefix. Unproven failures, completed rollback prefixes, missing evidence, uncertain deployment route
+or removal prefix, which includes a failed removal step. Unproven deployment failures, completed rollback prefixes, missing evidence, uncertain deployment route
 publication and partial journal pages do not receive unconditional resolve advice.
 Diagnose lacks step-prefix evidence and directs the operator to status instead.
 Resolution creation inspects at most 64 ancestors and 4096 family receipts;
