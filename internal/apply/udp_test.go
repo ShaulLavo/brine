@@ -332,7 +332,7 @@ func TestUDPLifecycleRecoveryRechecksWithoutRepeatingSettledEffects(t *testing.T
 		}
 	}
 }
-func TestUDPStoppedLifecycleResolutionUsesItsSourcePrefix(t *testing.T) {
+func TestUDPStoppedLifecycleResolutionClosesItsSource(t *testing.T) {
 	u := newUDPRig(t, "retain")
 	in := u.facts.Input
 	in.Desired = u.oldDesired
@@ -348,7 +348,7 @@ func TestUDPStoppedLifecycleResolutionUsesItsSourcePrefix(t *testing.T) {
 	source := Operation{ID: "source", Kind: ops.Deploy, PlanID: p.Hash, State: RecoveryRequired}
 	successor := Operation{ID: "operation", Kind: ops.Resolve, RecoveryOf: source.ID, PlanID: p.Hash, State: Queued}
 	assessment, err := u.executor.InspectResolution(t.Context(), successor, source, p, u.desired, recoveryEvents("preflight", "stop_unit"))
-	if err != nil || assessment.Action != ResumeForward {
+	if err != nil || assessment.Action != FinishSucceeded {
 		t.Fatal(assessment.Action, err)
 	}
 	if err := u.executor.Recover(t.Context(), assessment); err != nil {

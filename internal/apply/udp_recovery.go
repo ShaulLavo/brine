@@ -206,6 +206,12 @@ func (e *Executor) inspectLifecycle(ctx context.Context, op Operation, p plan.Pl
 	probe, cancel := context.WithTimeout(ctx, e.effectTimeout())
 	defer cancel()
 	x := &execution{executor: e, id: op.ID, plan: p, desired: d, state: op.State, writerStartOwners: r.resolutionOwners}
+	// Other commands may have run since, so a resolution never starts or stops
+	// the app. It closes a stop, and any other command once the app runs.
+	if len(r.resolutionOwners) > 0 && p.Lifecycle == plan.StopApp {
+		r.execution, r.Action = x, FinishSucceeded
+		return r, nil
+	}
 	var err error
 	x.facts, err = e.Facts.Read(probe, FactsPurposeRecovery)
 	if err != nil {
@@ -238,6 +244,12 @@ func (e *Executor) inspectLifecycle(ctx context.Context, op Operation, p plan.Pl
 		return r, err
 	}
 	r.execution = x
+	if len(r.resolutionOwners) > 0 {
+		if x.waitWriter(ctx) == writerRunning && x.check(ctx, d, p.HostPort, false) == nil && (p.UDP == nil || x.checkUDP(ctx) == nil) {
+			r.Action = FinishSucceeded
+		}
+		return r, nil
+	}
 	if !r.completed[r.Step] && !x.resolveLifecycleBoundary(probe, &r) {
 		return r, nil
 	}
@@ -293,8 +305,7 @@ func (x *execution) resolveLifecycleBoundary(ctx context.Context, r *Recovery) b
 		outcome := x.reconcileUnknown(ctx, r.Step)
 		r.resolved = outcome == applied
 		r.completed[r.Step] = r.resolved
-		// Repeat what never happened. A stop resolved later could undo a newer start.
-		return r.resolved || outcome == notApplied && (x.plan.Lifecycle != plan.StopApp || len(r.resolutionOwners) == 0)
+		return r.resolved || outcome == notApplied
 	default:
 		return false
 	}

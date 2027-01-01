@@ -10,7 +10,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
-	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/systemd"
 )
 
@@ -100,37 +99,98 @@ func TestInterruptedLifecycleCommandFinishes(t *testing.T) {
 	}
 }
 
-// Recovery leaves an app stopped that the policy no longer allows, or that was
-// stopped later. Once neither holds, resolve finishes the stuck restart.
-func TestInterruptedRestartDoesNotStartAnAppThatMustStayStopped(t *testing.T) {
+// The policy can change during the recovery, after it was admitted.
+func TestInterruptedRestartStaysStoppedOnceThePolicyDisallowsIt(t *testing.T) {
 	for _, udp := range []string{"none", "keeps"} {
 		t.Run("UDP "+udp, func(t *testing.T) {
 			r := newDisallowedRig(t, udp)
 			r.policy.p = r.oldPolicy
-			op := r.interrupt(t, plan.RestartApp, "before reload_units")
-			r.policy.p = r.lowered
-			if state := r.reconcile(t, op); state != ops.RecoveryRequired || r.active {
-				t.Fatalf("disallowed app: restart ended %s, running %v", state, r.active)
+			op := r.interrupt(t, plan.RestartApp, "in reload_units")
+			r.engine.Systemd.(*systemd.Fake).DaemonReloadFunc = func(context.Context) error {
+				r.policy.p = r.lowered
+				return nil
 			}
-			if op = r.resolve(t, op); op.State != ops.RecoveryRequired || r.active {
-				t.Fatalf("disallowed app: resolve ended %s, running %v", op.State, r.active)
+			if state := r.reconcile(t, op); state != ops.Failed || r.active {
+				t.Fatalf("restart ended %s, running %v", state, r.active)
 			}
-			r.policy.p = r.oldPolicy
-			r.manage(t, plan.StopApp, false)
-			if op = r.resolve(t, op); op.State != ops.RecoveryRequired || r.active {
-				t.Fatalf("stopped later: resolve ended %s, running %v", op.State, r.active)
-			}
-			r.manage(t, plan.StartApp, true)
-			if op = r.resolve(t, op); op.State != ops.Succeeded || !r.active {
-				t.Fatalf("started again: resolve ended %s, running %v", op.State, r.active)
-			}
-			app, err := spec.Parse([]byte(r.oldSpec))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := r.service.DeploymentState(t.Context(), app); err != nil {
-				t.Fatalf("deployment review after the resolve: %v", err)
-			}
+			r.deploy(t, r.newSpec)
 		})
+	}
+}
+
+// interruptForGood leaves the command to resolve. The policy disallows the app
+// while reconcile looks at it.
+func (r *disallowedRig) interruptForGood(t *testing.T, action plan.ChangeKind, moment string) ops.Operation {
+	t.Helper()
+	op := r.interrupt(t, action, moment)
+	r.policy.p = r.lowered
+	running := r.active
+	if state := r.reconcile(t, op); state != ops.RecoveryRequired || r.active != running {
+		t.Fatalf("disallowed app: %s ended %s, running %v", action, state, r.active)
+	}
+	r.policy.p = r.oldPolicy
+	return op
+}
+
+// Other commands may have run since the interruption, so resolve only settles
+// a restart or start, and only while the app runs.
+func TestResolveOfARestartOrStartNeedsTheAppRunning(t *testing.T) {
+	for _, tc := range []struct {
+		action plan.ChangeKind
+		moment string
+	}{
+		{plan.RestartApp, "before stop_unit"},
+		{plan.RestartApp, "before reload_units"},
+		{plan.RestartApp, "in start_unit"},
+		{plan.StartApp, "before reload_units"},
+	} {
+		for _, udp := range []string{"none", "keeps"} {
+			t.Run(strings.Join([]string{string(tc.action), tc.moment, "UDP " + udp}, "/"), func(t *testing.T) {
+				r := newDisallowedRig(t, udp)
+				r.policy.p = r.oldPolicy
+				if tc.action == plan.StartApp {
+					r.manage(t, plan.StopApp, false)
+				}
+				op := r.interruptForGood(t, tc.action, tc.moment)
+				if !r.active {
+					r.manage(t, plan.StopApp, false)
+					if noop := r.apply(t, r.plan(t, r.oldSpec)); noop.State != ops.Succeeded {
+						t.Fatalf("unchanged deployment ended %s", noop.State)
+					}
+					if op = r.resolve(t, op); op.State != ops.RecoveryRequired || r.active {
+						t.Fatalf("stopped app: resolve ended %s, running %v", op.State, r.active)
+					}
+					r.manage(t, plan.StartApp, true)
+				}
+				if op = r.resolve(t, op); op.State != ops.Succeeded || !r.active {
+					t.Fatalf("running app: resolve ended %s, running %v", op.State, r.active)
+				}
+				r.deploy(t, r.oldSpec+"[health]\npath = \"/second\"\n")
+			})
+		}
+	}
+}
+
+// Resolving a stop closes its receipt and leaves the app alone, whatever the
+// policy says by then. Only then can a running UDP app be stopped again.
+func TestResolveOfAStopOnlyClosesIt(t *testing.T) {
+	for _, moment := range []string{"before stop_unit", "in stop_unit", "after stop_unit"} {
+		for _, udp := range []string{"none", "keeps"} {
+			t.Run(moment+"/UDP "+udp, func(t *testing.T) {
+				r := newDisallowedRig(t, udp)
+				r.policy.p = r.oldPolicy
+				op := r.interruptForGood(t, plan.StopApp, moment)
+				if !r.active {
+					r.manage(t, plan.StartApp, true)
+				}
+				r.policy.p = r.lowered
+				if op = r.resolve(t, op); op.State != ops.Succeeded || !r.active {
+					t.Fatalf("running app: resolve ended %s, running %v", op.State, r.active)
+				}
+				r.policy.p = r.oldPolicy
+				r.manage(t, plan.StopApp, false)
+				r.deploy(t, r.oldSpec+"[health]\npath = \"/second\"\n")
+			})
+		}
 	}
 }

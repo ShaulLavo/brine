@@ -79,7 +79,7 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 	if p.UDP != nil && udpCompensationEvents(events) {
 		return e.inspectUDPCompensation(ctx, op, p, d, events, r)
 	}
-	if p.Lifecycle == plan.StartApp || p.Lifecycle == plan.StopApp || p.Lifecycle == plan.RestartApp {
+	if p.Lifecycle != "" {
 		return e.inspectLifecycle(ctx, op, p, d, events, r)
 	}
 	if op.State.IsTerminal() {

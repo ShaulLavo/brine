@@ -32,12 +32,6 @@ func (e *Executor) InspectResolution(ctx context.Context, successor, source Oper
 	if err != nil || len(owners) == 0 {
 		return refused, err
 	}
-	if p.Lifecycle == plan.StartApp || p.Lifecycle == plan.RestartApp {
-		stopped, err := e.Journal.StoppedSince(ctx, owners[len(owners)-1])
-		if err != nil || stopped {
-			return refused, err
-		}
-	}
 	projected := successor
 	projected.State = Preflight
 	for _, event := range events {
@@ -59,6 +53,9 @@ func (e *Executor) InspectResolution(ctx context.Context, successor, source Oper
 		if projected.State == "" {
 			return refused, nil
 		}
+	}
+	if p.Lifecycle == plan.StartApp || p.Lifecycle == plan.StopApp || p.Lifecycle == plan.RestartApp {
+		projected.State = Checking
 	}
 	r, err := e.inspectRecovery(ctx, projected, p, d, originalEvents, owners)
 	if err != nil || r.Action == RequireRecovery {

@@ -52,7 +52,6 @@ func patient(ctx context.Context) (context.Context, context.CancelFunc) {
 func (r *udpSQLiteRig) GetOperation(ctx context.Context, id string) (Operation, error) {
 	return r.database.GetOperation(ctx, id)
 }
-func (r *udpSQLiteRig) StoppedSince(context.Context, string) (bool, error) { return false, nil }
 func (r *udpSQLiteRig) SetOperationState(ctx context.Context, id string, state State) error {
 	ctx, cancel := patient(ctx)
 	defer cancel()

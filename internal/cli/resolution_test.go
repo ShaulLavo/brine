@@ -178,14 +178,27 @@ func TestResolutionGuidanceRecognizesProvenNoEffectRefusal(t *testing.T) {
 	}
 }
 
-func TestResolutionGuidanceCoversAnInterruptedRestart(t *testing.T) {
-	operation := ops.Operation{ID: "receipt", Kind: ops.Deploy, State: ops.RecoveryRequired, PlanID: "fixture-plan"}
-	var events []ops.Event
-	for _, step := range []ops.StepPayload{{Step: "preflight", Outcome: "completed"}, {Step: "stop_unit", Outcome: "completed"}, {Step: "reload_units", Outcome: "intent"}} {
-		payload, _ := json.Marshal(step)
-		events = append(events, ops.Event{Kind: "step", Payload: payload})
-	}
-	if !resolutionPrefixSupported(operation, events) {
-		t.Fatal("interrupted restart received no resolve advice")
+// Resolve does not start or stop an app, so the advice names the commands that do.
+func TestResolutionGuidanceNamesTheCommandsThatStartAndStop(t *testing.T) {
+	for _, tc := range []struct {
+		step  string
+		state ops.State
+		named bool
+	}{
+		{"stop_unit", ops.RecoveryRequired, true},
+		{"stop_unit", ops.Succeeded, true},
+		{"pull_image", ops.RecoveryRequired, false},
+		{"pull_image", ops.Succeeded, false},
+	} {
+		operation := ops.Operation{ID: "receipt", Kind: ops.Resolve, State: tc.state, App: "hello", PlanID: "fixture-plan"}
+		var events []ops.Event
+		for _, step := range []string{"preflight", tc.step} {
+			payload, _ := json.Marshal(ops.StepPayload{Step: step, Outcome: "completed"})
+			events = append(events, ops.Event{Kind: "step", Payload: payload})
+		}
+		got := recoveryGuidance(operationFlags{}, operation, events, true)
+		if strings.Contains(got, "brine start hello") != tc.named || strings.Contains(got, "brine stop hello") != tc.named || strings.Contains(got, "brine resolve receipt") != (tc.state == ops.RecoveryRequired) {
+			t.Errorf("%s %s: %s", tc.step, tc.state, got)
+		}
 	}
 }

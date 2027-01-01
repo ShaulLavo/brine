@@ -36,9 +36,6 @@ type Journal interface {
 	GetOperation(context.Context, string) (ops.Operation, error)
 	AppendEvent(context.Context, string, Event) (uint64, error)
 	SetOperationState(context.Context, string, State) error
-	// StoppedSince reports that the app's last successful command after the
-	// operation was a stop.
-	StoppedSince(context.Context, string) (bool, error)
 }
 type ReleaseStore interface {
 	CurrentRelease(context.Context, string) (Release, bool, error)

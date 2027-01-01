@@ -52,6 +52,12 @@ func (x *execution) lifecycle(ctx context.Context, completed map[string]bool) er
 		if x.inspectWriter(ctx) == writerRunning {
 			return nil
 		}
+		// Recovery reads the policy again, so a release it refuses stays stopped.
+		if completed != nil {
+			if _, err := x.executor.Facts.Read(ctx, FactsPurposeRecovery); err != nil {
+				return &boundaryRefusal{cause: err}
+			}
+		}
 		// Starting is the repair path for store drift: republish from the release.
 		return x.startService(ctx, x.desired)
 	}); err != nil {
