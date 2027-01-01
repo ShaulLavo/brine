@@ -20,7 +20,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
-	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/systemd"
 	"github.com/ShaulLavo/brine/internal/target"
 )
@@ -127,8 +126,8 @@ func TestFailedDeployRestoresTheRouteAfterCaddyfileEdits(t *testing.T) {
 					Main: func(context.Context) ([]byte, error) {
 						return []byte(":8080 {\n " + site + "\n}\nimport " + root + "/current/*.caddy\n"), nil
 					},
-					Site: func(d policy.Desired, port target.Port) (caddy.Site, error) {
-						return caddy.NewSite(App(d), r.policy.p, spec.Port(port)) // #nosec G115 -- The planner allocated this port from the policy's 16-bit range.
+					Site: func(ctx context.Context, d policy.Desired, port target.Port, committed caddy.State) (caddy.Site, error) {
+						return deploymentSite(r.policy)(ctx, d, port, committed)
 					},
 				}
 				var engineRoutes apply.Routes = routes

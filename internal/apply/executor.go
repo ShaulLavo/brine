@@ -69,7 +69,7 @@ type execution struct {
 	facts                                   Facts
 	previous                                Release
 	previousDesired                         policy.Desired
-	hasPrevious                             bool
+	hasPrevious, previousRan                bool
 	unit                                    quadlet.Unit
 	service                                 systemd.Unit
 	route                                   caddy.State
@@ -156,6 +156,8 @@ func (e *Executor) run(ctx context.Context, opID string, p plan.Plan, d policy.D
 		}
 		return x.fail(ctx, err)
 	}
+	// Once the previous release may have been stopped, an active unit proves nothing.
+	x.previousRan = !x.quiesced && !x.installed && x.observedRunning()
 	if p.Kind == plan.NoOp {
 		return x.terminal(ctx, Succeeded, nil)
 	}
@@ -611,6 +613,9 @@ func (x *execution) fail(ctx context.Context, cause error) error {
 					return &boundaryRefusal{cause: errors.New("previous writer not settled")}
 				}
 			}
+			if x.facts.PreviousRefused && !x.previousRan {
+				return &boundaryRefusal{cause: errors.New("policy refuses a release that was not running")}
+			}
 			return x.startService(ctx, x.previousDesired)
 		}); err != nil {
 			return x.terminal(ctx, RecoveryRequired, err)
@@ -677,6 +682,18 @@ func (x *execution) observeFreshness(ctx context.Context, purpose FactsPurpose) 
 	}
 	x.facts = facts
 	return nil
+}
+
+// observedRunning reports whether the app's unit was active when the facts were
+// read. An unknown state doesn't count as running.
+func (x *execution) observedRunning() bool {
+	if x.facts.Input.Snapshot.Apps.Value == nil {
+		return false
+	}
+	return slices.ContainsFunc(*x.facts.Input.Snapshot.Apps.Value, func(app target.App) bool {
+		active := app.UnitActive
+		return app.Name == x.plan.App && active != nil && active.Status == target.KnownStatus && active.Value != nil && *active.Value
+	})
 }
 
 func buildFreshPlan(in plan.Input, p plan.Plan) (plan.Plan, error) {

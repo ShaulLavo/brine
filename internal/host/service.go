@@ -4,6 +4,7 @@ package host
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/ShaulLavo/brine/internal/apply"
 	"github.com/ShaulLavo/brine/internal/caddy"
@@ -139,7 +140,8 @@ func (s Service) collectFacts(ctx context.Context, app spec.App, planning bool) 
 		snap.PersistentData = &observation
 	}
 	out.Input = plan.Input{Desired: d, Snapshot: snap, State: state, Image: image}
-	out.Routing, err = routingFacts(state, pol, snap)
+	out.PreviousRefused = previousRefused(state, d.Name, pol)
+	out.Routing, err = routingFacts(state, snap)
 	if err != nil {
 		return out, err
 	}
@@ -176,13 +178,40 @@ func (r releases) CurrentRelease(ctx context.Context, app string) (apply.Release
 	return release, err == nil, err
 }
 
-func routingFacts(state plan.BrineState, pol policy.Policy, snapshot target.Snapshot) (caddy.State, error) {
+func previousRefused(state plan.BrineState, app spec.Name, pol policy.Policy) bool {
+	return slices.ContainsFunc(state.Releases, func(release plan.CurrentRelease) bool {
+		if release.App != string(app) {
+			return false
+		}
+		_, err := policy.Normalize(release.Desired.App(), pol)
+		return err != nil
+	})
+}
+
+// deploymentSite reads the policy again when the route is published.
+func deploymentSite(loader PolicyLoader) func(context.Context, policy.Desired, target.Port, caddy.State) (caddy.Site, error) {
+	return func(ctx context.Context, d policy.Desired, port target.Port, committed caddy.State) (caddy.Site, error) {
+		if port > 65535 {
+			return caddy.Site{}, result.New(result.Conflict, nil)
+		}
+		p, err := loader.Load(ctx)
+		if err != nil {
+			return caddy.Site{}, err
+		}
+		return caddy.DeploymentSite(App(d), p, spec.Port(port), committed)
+	}
+}
+
+// routingFacts describes routes that are already deployed, so today's policy
+// does not decide whether they may stay. The planner compares each recorded file
+// hash with the live files, and Caddy publication compares the rendered bytes.
+func routingFacts(state plan.BrineState, snapshot target.Snapshot) (caddy.State, error) {
 	routing := caddy.State{Files: map[string]string{}, Sites: map[string]caddy.Site{}}
 	for _, release := range state.Releases {
 		if release.HostPort > 65535 {
 			return caddy.State{}, result.New(result.Conflict, nil)
 		}
-		site, err := caddy.NewSite(release.Desired.App(), pol, spec.Port(release.HostPort))
+		site, err := caddy.CommittedSite(release.Desired, spec.Port(release.HostPort))
 		if err != nil {
 			return caddy.State{}, err
 		}

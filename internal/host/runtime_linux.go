@@ -28,7 +28,6 @@ import (
 	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/secrets"
-	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
 	"github.com/ShaulLavo/brine/internal/systemd"
 	"github.com/ShaulLavo/brine/internal/target"
@@ -96,13 +95,7 @@ func Open(ctx context.Context, authenticated string) (_ *Runtime, err error) {
 	engine := apply.Executor{UDPReservations: state, UDPChecks: udpProof{store: state, inventory: collector}, PersistentData: preparation, WriterStarts: DataWriterStarts{Store: state}, Compatibility: DataCompatibility{Store: state}, Journal: state, Releases: releases{state}, Plans: state, Podman: podman.NewWithPullSession(session, pullSession).WithRegistryAuth(registryauth.RunnerAuthFile(runner.uid)), Systemd: runtimeSystemd, Units: units, Files: appfiles.Store{Home: runner.home}, Health: policyHealth{loader}, Routes: apply.GenerationRoutes{
 		Manager: manager,
 		Main:    func(ctx context.Context) ([]byte, error) { return trustedRead(ctx, "/etc/caddy/Caddyfile", 1<<20) },
-		Site: func(d policy.Desired, port target.Port) (caddy.Site, error) {
-			p, err := loader.Load(context.Background())
-			if err != nil {
-				return caddy.Site{}, err
-			}
-			return caddy.NewSite(App(d), p, spec.Port(port))
-		},
+		Site:    deploymentSite(loader),
 	}}
 	reconciler := newReconciler(service, engine, runtimeSystemd)
 	logReader := logs.Reader{Inventory: collector, Executor: localexec.ExecRunner{}}

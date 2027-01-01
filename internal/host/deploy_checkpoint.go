@@ -31,7 +31,7 @@ func (s Service) DeploymentCheckpoint(ctx context.Context, app spec.App, q dispa
 	if q.Step != "preparation" && q.Step != "release" && q.Step != "initialization" && q.Step != "credentials" {
 		return out, result.New(result.InvalidUsage, nil)
 	}
-	pol, desired, err := s.normalizeReviewApp(ctx, app)
+	desired, err := s.normalizeReviewApp(ctx, app)
 	if err != nil {
 		return out, err
 	}
@@ -44,7 +44,7 @@ func (s Service) DeploymentCheckpoint(ctx context.Context, app spec.App, q dispa
 	if err != nil {
 		return out, mapCheckpointBeginError(q.Step, err)
 	}
-	input, err := s.observeCoherentReview(ctx, pol, desired, review.Cursor)
+	input, err := s.observeCoherentReview(ctx, desired, review.Cursor)
 	if err != nil {
 		return out, err
 	}

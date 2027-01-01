@@ -62,7 +62,7 @@ func TestGenerationRoutesDelegatesValidatedCandidateAndRestore(t *testing.T) {
 			reads++
 			return []byte("import " + root + "/current/*.caddy\n"), nil
 		},
-		Site: func(d policy.Desired, port target.Port) (caddy.Site, error) {
+		Site: func(_ context.Context, d policy.Desired, port target.Port, _ caddy.State) (caddy.Site, error) {
 			sites++
 			if d.Name != app.Name {
 				t.Fatal("wrong app")

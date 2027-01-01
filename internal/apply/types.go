@@ -62,6 +62,9 @@ const (
 type Facts struct {
 	Input   plan.Input
 	Routing caddy.State
+	// PreviousRefused reports that the current policy no longer allows the
+	// app's committed release.
+	PreviousRefused bool
 }
 type FactsReader interface {
 	Read(context.Context, FactsPurpose) (Facts, error)
