@@ -312,8 +312,10 @@ func (u udpRuntimeUnits) Rollback(_ context.Context, _, _, previous string) erro
 	u.h.sync()
 	return nil
 }
+
+// VerifyRemove accepts an already removed unit, as quadlet.Manager does.
 func (u udpRuntimeUnits) VerifyRemove(_ context.Context, _, hash string) error {
-	if u.current() != hash {
+	if current := u.current(); current != "" && current != hash {
 		return fmt.Errorf("foreign live unit")
 	}
 	return nil

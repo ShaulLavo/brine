@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -126,6 +127,30 @@ func TestStatusDoesNotOfferResolveWithoutSupportedPrefix(t *testing.T) {
 				t.Fatal(out.String())
 			}
 		})
+	}
+}
+
+func TestResolutionGuidanceOffersAFailedRemovalStep(t *testing.T) {
+	operation := ops.Operation{ID: "receipt", Kind: ops.Deploy, State: ops.RecoveryRequired, PlanID: "fixture-plan"}
+	for _, tc := range []struct {
+		failed    string
+		completed []string
+		want      bool
+	}{
+		{"withdraw_route", []string{"preflight"}, true},
+		{"stop_unit", []string{"preflight", "prepare_udp", "withdraw_route"}, true},
+		{"preflight", nil, false},
+		{"reload_units", []string{"preflight", "pull_image", "verify_image", "ensure_secrets", "stage_unit", "quiesce_old", "install_unit"}, false},
+	} {
+		events := []ops.Event{}
+		for _, step := range append(slices.Clone(tc.completed), tc.failed) {
+			payload, _ := json.Marshal(ops.StepPayload{Step: step, Outcome: "completed"})
+			events = append(events, ops.Event{Kind: "step", Payload: payload})
+		}
+		events[len(events)-1].Payload, _ = json.Marshal(ops.StepPayload{Step: tc.failed, Outcome: "failed", Code: "unit_failed"})
+		if resolutionPrefixSupported(operation, events) != tc.want {
+			t.Errorf("failed %s after %v: want resolve advice %v", tc.failed, tc.completed, tc.want)
+		}
 	}
 }
 

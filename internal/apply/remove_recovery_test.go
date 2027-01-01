@@ -74,35 +74,47 @@ func TestRemoveRecoveryEachEffectBoundary(t *testing.T) {
 }
 func TestRemoveRecoveryDriftAndUnknownWriterFailClosed(t *testing.T) {
 	for _, drift := range []string{"route", "unit", "generation", "policy", "writer", "job", "extra_unit"} {
-		t.Run(drift, func(t *testing.T) {
-			r := newRemoveRig(t)
-			applyRemoveBoundary(t, r, "withdraw_route")
-			applyRemoveBoundary(t, r, "stop_unit")
-			r.state = Starting
-			events := recoveryEvents("preflight", "withdraw_route", "stop_unit", "remove_unit")
-			switch drift {
-			case "route":
-				r.facts.Input.Snapshot.CaddyConfig.Value.Files = append(r.facts.Input.Snapshot.CaddyConfig.Value.Files, target.CaddyFile{Name: "foreign.caddy", Hash: r.plan.Removal.Route.Hash})
-			case "extra_unit":
-				unit := target.Unit{Name: "hello.volume", Hash: r.plan.Removal.Route.Hash}
-				(*r.facts.Input.Snapshot.Apps.Value)[0].QuadletUnits.Value = &[]target.Unit{r.plan.Removal.Units[0], unit}
-			case "unit":
-				(*r.facts.Input.Snapshot.Apps.Value)[0].QuadletUnits.Value = &[]target.Unit{{Name: "hello.container", Hash: r.plan.Removal.Route.Hash}}
-			case "generation":
-				r.facts.Input.State.Generation++
-			case "policy":
-				r.facts.Input.Desired.PolicyHash = r.plan.Removal.Route.Hash
-			case "writer":
-				r.active = true
-			case "job":
-				r.executor.Systemd.(*systemd.Fake).JobPendingFunc = func(context.Context, systemd.Unit) (bool, error) { return true, nil }
-				r.executor.EffectTimeout = 1
-			}
-			assessment, err := r.executor.InspectRecovery(context.Background(), Operation{ID: "operation", Kind: ops.Deploy, PlanID: r.plan.Hash, State: r.state}, r.plan, r.desired, events)
-			if err != nil || assessment.Action != RequireRecovery {
-				t.Fatal(assessment, err)
-			}
-		})
+		for _, outcome := range []string{"intent", "failed"} {
+			t.Run(drift+"/"+outcome, func(t *testing.T) { checkRemoveRecoveryDrift(t, drift, outcome) })
+		}
+	}
+}
+
+func checkRemoveRecoveryDrift(t *testing.T, drift, outcome string) {
+	t.Helper()
+	r := newRemoveRig(t)
+	applyRemoveBoundary(t, r, "withdraw_route")
+	applyRemoveBoundary(t, r, "stop_unit")
+	r.state = Starting
+	events := recoveryEvents("preflight", "withdraw_route", "stop_unit", "remove_unit")
+	if outcome == "failed" {
+		payload, err := json.Marshal(ops.StepPayload{Step: "remove_unit", Outcome: "failed", Code: "unit_failed"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, ops.Event{Kind: "step", Payload: payload})
+	}
+	switch drift {
+	case "route":
+		r.facts.Input.Snapshot.CaddyConfig.Value.Files = append(r.facts.Input.Snapshot.CaddyConfig.Value.Files, target.CaddyFile{Name: "foreign.caddy", Hash: r.plan.Removal.Route.Hash})
+	case "extra_unit":
+		unit := target.Unit{Name: "hello.volume", Hash: r.plan.Removal.Route.Hash}
+		(*r.facts.Input.Snapshot.Apps.Value)[0].QuadletUnits.Value = &[]target.Unit{r.plan.Removal.Units[0], unit}
+	case "unit":
+		(*r.facts.Input.Snapshot.Apps.Value)[0].QuadletUnits.Value = &[]target.Unit{{Name: "hello.container", Hash: r.plan.Removal.Route.Hash}}
+	case "generation":
+		r.facts.Input.State.Generation++
+	case "policy":
+		r.facts.Input.Desired.PolicyHash = r.plan.Removal.Route.Hash
+	case "writer":
+		r.active = true
+	case "job":
+		r.executor.Systemd.(*systemd.Fake).JobPendingFunc = func(context.Context, systemd.Unit) (bool, error) { return true, nil }
+		r.executor.EffectTimeout = 1
+	}
+	assessment, err := r.executor.InspectRecovery(context.Background(), Operation{ID: "operation", Kind: ops.Deploy, PlanID: r.plan.Hash, State: r.state}, r.plan, r.desired, events)
+	if err != nil || assessment.Action != RequireRecovery {
+		t.Fatal(assessment, err)
 	}
 }
 
