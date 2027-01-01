@@ -80,6 +80,7 @@ func resolutionPrefixSupported(op ops.Operation, events []ops.Event) bool {
 		{"preflight", "reload_units", "start_unit", "check_direct", "check_udp"},
 		{"preflight", "pull_image", "verify_image", "ensure_secrets", "stage_unit", "quiesce_old", "install_unit", "reload_units", "start_unit", "check_direct", "publish_route", "check_routed", "commit"},
 		{"preflight", "withdraw_route", "stop_unit", "remove_unit", "reload_units", "retire_app"},
+		{"preflight", "prepare_udp", "withdraw_route", "stop_unit", "remove_unit", "reload_units", "check_udp_retired", "retire_app"},
 	}
 	for _, path := range paths {
 		index := 0
@@ -99,6 +100,9 @@ func resolutionPrefixSupported(op ops.Operation, events []ops.Event) bool {
 			case "completed":
 				index++
 			case "intent", "unknown":
+			case "failed":
+				// A removal repeats a failed effect after the same live checks.
+				valid = valid && slices.Contains(path, "retire_app") && step.Step != "preflight"
 			default:
 				valid = false
 			}
