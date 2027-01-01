@@ -229,6 +229,7 @@ A `brine-NAME` container, service or listener counts against app `NAME` unless i
 belongs to a committed app that is itself called `brine-NAME` and has its own
 marked unit. Only the container with both that app's container name and its
 service label belongs to it; any other container with the label still counts.
+Proving that a released UDP endpoint is absent uses the same container rule.
 Diagnosis recommends only status, logs and operator inspection, never socket
 cleanup or network-policy changes.
 
