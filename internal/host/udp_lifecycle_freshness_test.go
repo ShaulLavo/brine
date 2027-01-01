@@ -91,9 +91,12 @@ type udpRuntime struct {
 	units     map[string][]byte
 	route     []byte
 	routeGen  uint64
-	active    bool
-	socket    string
-	proofs    *udpProofSpy
+	// What the last publication replaced.
+	routeBefore    []byte
+	routeGenBefore uint64
+	active         bool
+	socket         string
+	proofs         *udpProofSpy
 }
 
 func newUDPRuntime(t *testing.T) *udpRuntime {
@@ -253,12 +256,16 @@ func (h *udpRuntime) sync() {
 	if !h.active {
 		return
 	}
-	h.exec["ss -H -lunpe"] = h.socket
+	udpPort, udpMapping := h.udpPort(), ""
+	if udpPort != "" {
+		h.exec["ss -H -lunpe"] = strings.Replace(h.socket, ":4433 ", ":"+udpPort+" ", 1)
+		udpMapping = `,"7777/udp":[{"HostIp":"192.0.2.10","HostPort":"` + udpPort + `"}]`
+	}
 	h.exec[udpRuntimeContainers] = `{"name":"systemd-hello","unit":"hello.service"}`
 	h.exec["systemctl --user show --property=Id,ActiveState -- hello.service"] = "Id=hello.service\nActiveState=active\n"
 	h.exec["podman container exists systemd-hello"] = ""
 	h.exec["podman container inspect systemd-hello"] = `[{"Name":"systemd-hello","Image":"748902c9f9368aa7437b05e353c23968266b0bc882ac1d74067fc1768a102ba6","Config":{"Labels":{"PODMAN_SYSTEMD_UNIT":"hello.service"}},"State":{"Status":"running","Running":true}}]`
-	h.exec[udpRuntimeInspect] = `{"name":"systemd-hello","running":true,"unit":"hello.service","network":"pasta","ports":{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":"` + h.httpPort() + `"}],"7777/udp":[{"HostIp":"192.0.2.10","HostPort":"4433"}]}}`
+	h.exec[udpRuntimeInspect] = `{"name":"systemd-hello","running":true,"unit":"hello.service","network":"pasta","ports":{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":"` + h.httpPort() + `"}]` + udpMapping + `}}`
 }
 
 // httpPort is the loopback port pinned by the installed unit, as Podman maps it.
@@ -270,6 +277,13 @@ func (h *udpRuntime) httpPort() string {
 		}
 	}
 	return "20000"
+}
+
+// udpPort is the UDP port of the installed unit, or empty without one.
+func (h *udpRuntime) udpPort() string {
+	_, mapping, _ := strings.Cut(string(h.unit), "PublishPort=192.0.2.10:")
+	port, _, _ := strings.Cut(mapping, ":")
+	return port
 }
 
 type udpRuntimeUnits struct{ h *udpRuntime }
@@ -324,11 +338,16 @@ func (r udpRuntimeRoutes) Publish(ctx context.Context, before caddy.State, p pla
 	if err != nil {
 		return caddy.Result{}, err
 	}
+	r.h.routeBefore, r.h.routeGenBefore = r.h.route, r.h.routeGen
 	r.h.route, r.h.routeGen = raw, published.Next.Generation
 	r.h.sync()
 	return published, nil
 }
-func (udpRuntimeRoutes) Restore(context.Context, caddy.State, caddy.State) error { return nil }
+func (r udpRuntimeRoutes) Restore(context.Context, caddy.State, caddy.State) error {
+	r.h.route, r.h.routeGen = r.h.routeBefore, r.h.routeGenBefore
+	r.h.sync()
+	return nil
+}
 func (r udpRuntimeRoutes) Withdraw(_ context.Context, before caddy.State, _ string) (caddy.Result, error) {
 	r.h.route, r.h.routeGen = nil, before.Generation+1
 	r.h.sync()

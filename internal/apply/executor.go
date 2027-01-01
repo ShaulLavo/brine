@@ -69,11 +69,12 @@ type execution struct {
 	facts                                   Facts
 	previous                                Release
 	previousDesired                         policy.Desired
-	hasPrevious                             bool
+	hasPrevious, previousRan                bool
 	unit                                    quadlet.Unit
 	service                                 systemd.Unit
 	route                                   caddy.State
 	quiesced, installed, started, published bool
+	leftStopped                             bool
 	state                                   State
 	compatibilityBasis                      string
 	recoveryRollback                        map[string]bool
@@ -156,6 +157,9 @@ func (e *Executor) run(ctx context.Context, opID string, p plan.Plan, d policy.D
 		}
 		return x.fail(ctx, err)
 	}
+	// Recovery resumes here only while the previous unit is installed, so an
+	// active unit is the previous release.
+	x.previousRan = x.observedRunning()
 	if p.Kind == plan.NoOp {
 		return x.terminal(ctx, Succeeded, nil)
 	}
@@ -547,6 +551,11 @@ func (x *execution) terminal(ctx context.Context, state State, cause error) erro
 	}
 	return cause
 }
+
+// errLeftStopped ends a rollback without a start. The app is as it was before
+// the operation, or its earlier state can't be known.
+var errLeftStopped = errors.New("policy refuses a release that was not running")
+
 func (x *execution) fail(ctx context.Context, cause error) error {
 	var failure *Error
 	if !errors.As(cause, &failure) {
@@ -601,7 +610,7 @@ func (x *execution) fail(ctx context.Context, cause error) error {
 		}
 	}
 	if x.hasPrevious {
-		if err := step("rollback_start", "rollback_failed", func(ctx context.Context) error {
+		err := step("rollback_start", "rollback_failed", func(ctx context.Context) error {
 			if !x.installed && !x.started {
 				writer := x.inspectWriter(ctx)
 				if writer == writerRunning {
@@ -611,10 +620,18 @@ func (x *execution) fail(ctx context.Context, cause error) error {
 					return &boundaryRefusal{cause: errors.New("previous writer not settled")}
 				}
 			}
+			// The effect boundary proved the restored unit and a stopped writer.
+			if x.facts.PreviousRefused && !x.previousRan {
+				return &boundaryRefusal{cause: errLeftStopped}
+			}
 			return x.startService(ctx, x.previousDesired)
-		}); err != nil {
+		})
+		x.leftStopped = errors.Is(err, errLeftStopped)
+		if err != nil && !x.leftStopped {
 			return x.terminal(ctx, RecoveryRequired, err)
 		}
+	}
+	if x.hasPrevious && !x.leftStopped {
 		if err := step("rollback_check", "health_failed", func(ctx context.Context) error {
 			// This release grants nothing new, and its recorded policy may be older
 			// than the current one, so the check compares no policy.
@@ -677,6 +694,18 @@ func (x *execution) observeFreshness(ctx context.Context, purpose FactsPurpose) 
 	}
 	x.facts = facts
 	return nil
+}
+
+// observedRunning reports whether the app's unit was active when the facts were
+// read. An unknown state doesn't count as running.
+func (x *execution) observedRunning() bool {
+	if x.facts.Input.Snapshot.Apps.Value == nil {
+		return false
+	}
+	return slices.ContainsFunc(*x.facts.Input.Snapshot.Apps.Value, func(app target.App) bool {
+		active := app.UnitActive
+		return app.Name == x.plan.App && active != nil && active.Status == target.KnownStatus && active.Value != nil && *active.Value
+	})
 }
 
 func buildFreshPlan(in plan.Input, p plan.Plan) (plan.Plan, error) {

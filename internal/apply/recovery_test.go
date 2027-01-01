@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -161,6 +162,50 @@ func TestRecoveryProvenInstallRollsBackStalePlan(t *testing.T) {
 		if effect == "install_unit" || effect == "pull_image" || effect == "publish_route" {
 			t.Fatalf("replayed forward effect %s", effect)
 		}
+	}
+}
+
+// A release that the policy refuses starts again only if recovery still sees it
+// running. After its stop an active unit may be the candidate.
+func TestRecoveryStartsARefusedReleaseOnlyWhenItStillRan(t *testing.T) {
+	for _, tc := range []struct {
+		crashed, failing string
+		during           State
+		active, starts   bool
+	}{
+		{crashed: "verify_image", during: Preparing, failing: "start_unit", active: true, starts: true},
+		{crashed: "install_unit", during: Starting},
+		// The unit that runs here is the candidate.
+		{crashed: "check_direct", during: Checking, failing: "check_direct", active: true},
+	} {
+		t.Run(tc.crashed, func(t *testing.T) {
+			r := newRig(t, true)
+			configureSettledRecoveryWriter(r)
+			r.state, r.active, r.intent, r.failStep = tc.during, tc.active, tc.crashed, tc.failing
+			r.facts.PreviousRefused = true
+			unitActive := target.Known(true)
+			(*r.facts.Input.Snapshot.Apps.Value)[0].UnitActive = &unitActive
+			r.executor.Facts = FactsFunc(func(context.Context) (Facts, error) { return r.facts, nil })
+			if !tc.starts {
+				unit, err := quadlet.Render(r.desired, r.plan, *r.plan.Image.ManifestDigest.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.setLiveUnits([]target.Unit{{Name: unit.Name(), Hash: unit.Hash()}})
+			}
+			events := recoveryEvents(forwardSteps[:slices.Index(forwardSteps, tc.crashed)+1]...)
+			assessment, err := r.executor.InspectRecovery(t.Context(), Operation{ID: "operation", PlanID: r.plan.Hash, State: tc.during}, r.plan, r.desired, events)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = r.executor.Recover(t.Context(), assessment)
+			if err == nil {
+				t.Fatal("interrupted deployment succeeded")
+			}
+			if r.state != RolledBack || r.active != tc.starts || !slices.Contains(r.effects, "rollback_unit") {
+				t.Fatalf("state %s, running %v after %v: %v", r.state, r.active, r.effects, err)
+			}
+		})
 	}
 }
 

@@ -1661,7 +1661,21 @@ Routing reconstruction uses strict routing syntax and
 immutable committed desired input, not today's deployment authorization. The
 complete candidate still binds owned hashes and is validated/adapted by Caddy.
 Revoked registry/domain/resource/secret permissions cannot authorize a redeploy,
-but must not block withdrawing a committed app or retaining another owned route.
+but must not block withdrawing a committed app, retaining another owned route or
+applying a changed configuration that the current policy allows. Publication
+admits a port outside the current range only when the app's own committed route
+already uses that port; every other new route stays inside the range.
+A failed update puts the route and unit of the previous release back even if the
+current policy no longer allows that release. It starts such a release again only
+if its unit was active when the operation began, because that continues what was
+already live. Otherwise the release stays stopped, with no start and no health
+check, and the operation still settles as `rolled_back`. Its journal records
+`rollback_start` as `failed` with `effect_refused`, and `brine status
+--operation` says that the release was left stopped and how to go on: allow it
+again and start it, or deploy a version that the policy allows. Recovery after a
+crash counts the unit as active only if the operation hadn't begun to stop it,
+because the journal doesn't record what the release was doing. A rollback that
+fails for any other reason ends in `recovery_required`.
 Interrupted no-op removal has an absence-validated completion path: fresh exact
 replanning under the lock must still match before its receipt settles succeeded.
 Unknown presence, changed generation/policy, or an unexpected effect event stays

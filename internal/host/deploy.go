@@ -21,7 +21,7 @@ func (s Service) DeploymentState(ctx context.Context, app spec.App) (dispatch.De
 	if s.Requester == "" || s.Store == nil {
 		return out, result.New(result.DispatchOperationRefused, nil)
 	}
-	pol, desired, err := s.normalizeReviewApp(ctx, app)
+	desired, err := s.normalizeReviewApp(ctx, app)
 	if err != nil {
 		return out, err
 	}
@@ -29,7 +29,7 @@ func (s Service) DeploymentState(ctx context.Context, app spec.App) (dispatch.De
 	if err != nil {
 		return out, mapReviewError(err)
 	}
-	input, err := s.observeCoherentReview(ctx, pol, desired, review.Cursor)
+	input, err := s.observeCoherentReview(ctx, desired, review.Cursor)
 	if err != nil {
 		return out, err
 	}
@@ -47,26 +47,26 @@ func (s Service) DeploymentState(ctx context.Context, app spec.App) (dispatch.De
 	return out, nil
 }
 
-func (s Service) normalizeReviewApp(ctx context.Context, app spec.App) (policy.Policy, policy.Desired, error) {
+func (s Service) normalizeReviewApp(ctx context.Context, app spec.App) (policy.Desired, error) {
 	if s.Store == nil || s.Inventory == nil || s.Policy == nil || s.Images == nil {
-		return policy.Policy{}, policy.Desired{}, result.New(result.DependencyMissing, nil)
+		return policy.Desired{}, result.New(result.DependencyMissing, nil)
 	}
 	pol, err := s.Policy.Load(ctx)
 	if err != nil {
 		var refused *policy.Refusal
 		if errors.As(err, &refused) {
-			return policy.Policy{}, policy.Desired{}, err
+			return policy.Desired{}, err
 		}
-		return policy.Policy{}, policy.Desired{}, result.New(result.DependencyMissing, err)
+		return policy.Desired{}, result.New(result.DependencyMissing, err)
 	}
 	desired, err := policy.Normalize(app, pol)
 	if err != nil {
-		return policy.Policy{}, policy.Desired{}, err
+		return policy.Desired{}, err
 	}
-	return pol, desired, nil
+	return desired, nil
 }
 
-func (s Service) observeCoherentReview(ctx context.Context, pol policy.Policy, desired policy.Desired, cursor store.ReviewCursor) (plan.Input, error) {
+func (s Service) observeCoherentReview(ctx context.Context, desired policy.Desired, cursor store.ReviewCursor) (plan.Input, error) {
 	snap, err := s.Inventory.Collect(ctx)
 	if err != nil {
 		return plan.Input{}, err
@@ -89,7 +89,7 @@ func (s Service) observeCoherentReview(ctx context.Context, pol policy.Policy, d
 	if err != nil {
 		return plan.Input{}, mapReviewError(err)
 	}
-	if _, err := routingFacts(state, pol, snap); err != nil {
+	if _, err := routingFacts(state, snap); err != nil {
 		return plan.Input{}, err
 	}
 	return plan.Input{Desired: desired, Snapshot: snap, State: state, Image: image}, nil

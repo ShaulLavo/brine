@@ -51,7 +51,7 @@ func (x *execution) rollbackUDPCheck(ctx context.Context) error {
 	if x.executor.UDPChecks == nil {
 		return errors.New("UDP compensation proof required")
 	}
-	if x.hasPrevious && x.previousDesired.UDP != nil {
+	if x.hasPrevious && !x.leftStopped && x.previousDesired.UDP != nil {
 		if err := x.executor.UDPChecks.Ready(ctx, x.id, x.plan, true); err != nil {
 			return err
 		}

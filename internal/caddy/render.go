@@ -29,6 +29,21 @@ func NewSite(app spec.App, p policy.Policy, hostPort spec.Port) (Site, error) {
 	return Site{name: d.Name, domains: d.Domains, port: hostPort}, nil
 }
 
+// DeploymentSite admits an app under the current policy. A port outside the
+// policy range is accepted only when the app's own committed route already uses
+// it. Manager.Apply then binds that committed route to its recorded file bytes.
+func DeploymentSite(app spec.App, p policy.Policy, hostPort spec.Port, committed State) (Site, error) {
+	held, routed := committed.Sites[string(app.Name)+".caddy"]
+	if !routed || held.name != app.Name || held.port != hostPort {
+		return NewSite(app, p, hostPort)
+	}
+	d, err := policy.Normalize(app, p)
+	if err != nil {
+		return Site{}, err
+	}
+	return CommittedSite(d, hostPort)
+}
+
 // CommittedSite reconstructs routing from immutable committed desired input.
 // This is not permission to deploy: the caller must bind the rendered bytes to
 // the recorded owned route hash. Withdrawal still validates/adapts the complete
