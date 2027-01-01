@@ -1666,7 +1666,8 @@ applying a changed configuration that the current policy allows. Publication
 admits a port outside the current range only when the app's own committed route
 already uses that port; every other new route stays inside the range.
 A failed update puts the route and unit of the previous release back even if the
-current policy no longer allows that release. It starts such a release again only
+current policy no longer allows that release, which includes a recorded UDP port
+that the app's grant no longer covers. It starts such a release again only
 if its unit was active when the operation began, because that continues what was
 already live. Otherwise the release stays stopped, with no start and no health
 check, and the operation still settles as `rolled_back`. Its journal records

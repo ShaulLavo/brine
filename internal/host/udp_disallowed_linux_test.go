@@ -272,3 +272,30 @@ func TestAppLeftStoppedByARollbackStaysManageable(t *testing.T) {
 		}
 	}
 }
+
+// The policy also disallows a release whose UDP port the grant no longer covers.
+func TestFailedUpdateOfAnAppWhoseUDPPortMayNoLongerBeGranted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		grantFrom        string
+		running, started bool
+	}{
+		"stopped, port revoked": {grantFrom: "4434"},
+		"running, port revoked": {grantFrom: "4434", running: true, started: true},
+		"stopped, port granted": {grantFrom: "4433", started: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDisallowedRig(t, "keeps")
+			r.policy.p = disallowedPolicy(t, memory, tc.grantFrom)
+			r.active = tc.running
+			r.sync()
+			op := r.apply(t, r.plan(t, r.newSpec+"[health]\npath = \"/bad\"\n"))
+			if op.State != ops.RolledBack || r.active != tc.started || leftStopped(r.operation(t, op.ID).Events) == tc.started {
+				t.Fatalf("failed update ended %s, running %v", op.State, r.active)
+			}
+			if port := r.udpPort(); port != "4433" {
+				t.Fatalf("restored UDP port %s", port)
+			}
+			r.deploy(t, r.newSpec)
+		})
+	}
+}
