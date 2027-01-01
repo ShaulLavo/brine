@@ -52,9 +52,13 @@ func (x *execution) lifecycle(ctx context.Context, completed map[string]bool) er
 		if x.inspectWriter(ctx) == writerRunning {
 			return nil
 		}
-		// Recovery reads the policy again, so a release it refuses stays stopped.
+		// Recovery reads the policy again, so the app stays stopped if it changed.
 		if completed != nil {
-			if _, err := x.executor.Facts.Read(ctx, FactsPurposeRecovery); err != nil {
+			facts, err := x.executor.Facts.Read(ctx, FactsPurposeRecovery)
+			if err == nil && facts.Input.Desired.PolicyHash != x.plan.PolicyHash {
+				err = errors.New("policy changed")
+			}
+			if err != nil {
 				return &boundaryRefusal{cause: err}
 			}
 		}

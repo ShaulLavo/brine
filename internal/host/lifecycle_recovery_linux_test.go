@@ -10,6 +10,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
+	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/systemd"
 )
 
@@ -101,13 +102,25 @@ func TestInterruptedLifecycleCommandFinishes(t *testing.T) {
 
 // The policy can change during the recovery, after it was admitted.
 func TestInterruptedRestartStaysStoppedOnceThePolicyDisallowsIt(t *testing.T) {
-	for _, udp := range []string{"none", "keeps"} {
-		t.Run("UDP "+udp, func(t *testing.T) {
-			r := newDisallowedRig(t, udp)
+	lowered := disallowedPolicy(t, lowMemory, "4433")
+	narrowed := disallowedPolicy(t, memory, "4434")
+	unrelated := editedPolicy(t, otherEdit)
+	for _, tc := range []struct {
+		name, udp string
+		edited    policy.Policy
+	}{
+		{"lower ceiling/UDP none", "none", lowered},
+		{"lower ceiling/UDP keeps", "keeps", lowered},
+		{"narrower UDP grant", "keeps", narrowed},
+		{"unrelated edit/UDP none", "none", unrelated},
+		{"unrelated edit/UDP keeps", "keeps", unrelated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDisallowedRig(t, tc.udp)
 			r.policy.p = r.oldPolicy
 			op := r.interrupt(t, plan.RestartApp, "in reload_units")
 			r.engine.Systemd.(*systemd.Fake).DaemonReloadFunc = func(context.Context) error {
-				r.policy.p = r.lowered
+				r.policy.p = tc.edited
 				return nil
 			}
 			if state := r.reconcile(t, op); state != ops.Failed || r.active {
