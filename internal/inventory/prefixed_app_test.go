@@ -134,3 +134,38 @@ func TestUnprovenPrefixedRemnantStillBlocksNewApps(t *testing.T) {
 		})
 	}
 }
+
+// Releasing NAME's UDP endpoint needs proof that no container of NAME is left.
+func TestUDPAbsentIgnoresOnlyProvenPrefixedApp(t *testing.T) {
+	const name = "brine-retired-app"
+	listed := func(row string) func(fixtureFS, *batchFakeRunner, *target.ControlInventory) {
+		return func(_ fixtureFS, r *batchFakeRunner, _ *target.ControlInventory) { r.base[listAll] += row + "\n" }
+	}
+	for _, tc := range []struct {
+		name   string
+		absent bool
+		change func(fixtureFS, *batchFakeRunner, *target.ControlInventory)
+	}{
+		{"committed app with its marked unit", true, listed("")},
+		{"second container with the prefixed service", false, listed(`{"name":"renamed-old","unit":"brine-retired-app.service"}`)},
+		{"container of the short name", false, listed(`{"name":"systemd-retired-app","unit":""}`)},
+		{"service of the short name", false, listed(`{"name":"renamed","unit":"retired-app.service"}`)},
+		{"uncommitted app", false, func(_ fixtureFS, _ *batchFakeRunner, c *target.ControlInventory) {
+			c.Apps[len(c.Apps)-1].Status = target.Unknown
+		}},
+		{"container without unit file", false, func(f fixtureFS, _ *batchFakeRunner, _ *target.ControlInventory) {
+			f.dirs[quadletDir] = f.dirs[quadletDir][:len(f.dirs[quadletDir])-1]
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, r, control, _ := manyAppParityFixture(t)
+			addRunningApp(f, r, &control, name, 20110)
+			tc.change(f, r, &control)
+			c := Collector{FS: f, Runner: r, IdentityKey: []byte("fixture"), StateInventory: func(context.Context) (target.ControlInventory, error) { return control, nil }}
+			err := c.UDPAbsent(t.Context(), "retired-app", plan.UDPEndpoint{Family: "ipv4", BindAddress: "192.0.2.10", HostPort: 4433})
+			if (err == nil) != tc.absent {
+				t.Fatalf("UDP absence: %v", err)
+			}
+		})
+	}
+}
