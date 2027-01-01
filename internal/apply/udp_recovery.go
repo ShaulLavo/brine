@@ -54,6 +54,10 @@ func udpCompensationPrefix(events []Event, p plan.Plan, d policy.Desired) (stepP
 		if !compensation {
 			continue
 		}
+		// A refused start is not in this history, and no check follows it.
+		if last.Step == "rollback_udp_check" && rollbackIndex < len(path) && path[rollbackIndex] == "rollback_start" {
+			rollbackIndex += 2
+		}
 		if rollbackIndex >= len(path) || last.Step != path[rollbackIndex] {
 			return last, boundary, completed, false
 		}
@@ -128,7 +132,8 @@ func (e *Executor) inspectUDPCompensation(ctx context.Context, op Operation, p p
 	x.quiesced = x.hasPrevious && at >= slices.Index(forward, "quiesce_old")
 	x.installed = at >= slices.Index(forward, "install_unit")
 	x.started = at >= slices.Index(forward, "start_unit")
-	if x.started && !completed["rollback_quiesce"] || x.installed && (!completed["rollback_unit"] || !completed["rollback_reload"]) || x.hasPrevious && (!completed["rollback_start"] || !completed["rollback_check"]) || x.started && x.hasPrevious && !completed["check_compatibility"] {
+	restarted := x.hasPrevious && completed["rollback_start"]
+	if x.started && !completed["rollback_quiesce"] || x.installed && (!completed["rollback_unit"] || !completed["rollback_reload"]) || restarted && !completed["rollback_check"] || x.started && x.hasPrevious && !completed["check_compatibility"] {
 		return r, nil
 	}
 	x.unit, err = quadlet.Render(d, p, *p.Image.ManifestDigest.Value)
@@ -144,7 +149,7 @@ func (e *Executor) inspectUDPCompensation(ctx context.Context, op Operation, p p
 		return r, nil
 	}
 	writer := x.waitWriter(probe)
-	if x.hasPrevious && writer != writerRunning || !x.hasPrevious && writer != writerStopped {
+	if restarted && writer != writerRunning || !restarted && writer != writerStopped {
 		return r, nil
 	}
 	if x.hasPrevious && (x.previous.CaddyGeneration != x.facts.Routing.Generation || x.previous.CaddyFile.Hash != x.facts.Routing.Files[x.previous.CaddyFile.Name]) {

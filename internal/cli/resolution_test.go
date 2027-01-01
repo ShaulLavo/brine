@@ -81,6 +81,30 @@ func TestRecoveryStatusSuggestsSupportedCommand(t *testing.T) {
 	}
 }
 
+func TestStatusSaysThatThePolicyLeftThePreviousReleaseStopped(t *testing.T) {
+	refused := ops.StepPayload{Step: "rollback_start", Outcome: "failed", Code: "effect_refused"}
+	started := ops.StepPayload{Step: "rollback_start", Outcome: "completed"}
+	for start, want := range map[ops.StepPayload]string{refused: "run: brine start hello --target fixture", started: ""} {
+		payload, err := json.Marshal(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		deps := Dependencies{Context: t.Context(), Stdin: bytes.NewReader(nil), Stdout: &out, Stderr: io.Discard}
+		deps.LoadOperationTarget = func(_ string, name string) (transport.Target, error) { return transport.Target{Name: name}, nil }
+		deps.OperationClient = callFunc(func(context.Context, transport.Target, dispatch.Request) (result.Envelope, error) {
+			operation := ops.Operation{ID: "receipt", Kind: ops.Deploy, State: ops.RolledBack, App: "hello", PlanID: "fixture-plan"}
+			return result.Success("brine host operation", jobs.Status{Operation: operation, Events: []ops.Event{{Sequence: 1, Kind: "step", Payload: payload}}, NextCursor: 1}), nil
+		})
+		if err := Execute(deps, []string{"status", "--operation", "receipt", "--target", "fixture"}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "left stopped") != (want != "") {
+			t.Errorf("status after %s: %s", start.Outcome, out.String())
+		}
+	}
+}
+
 func TestStatusDoesNotOfferResolveWithoutSupportedPrefix(t *testing.T) {
 	for _, step := range []string{"", "rollback_quiesce", "stop_unit"} {
 		t.Run(step, func(t *testing.T) {

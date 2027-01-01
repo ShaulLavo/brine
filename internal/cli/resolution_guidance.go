@@ -19,6 +19,9 @@ func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, co
 	if stage := workerStartStage(events); op.State == ops.Failed && stage != "" {
 		return workerStartGuidance(f, op, stage)
 	}
+	if op.State == ops.RolledBack && previousLeftStopped(events) {
+		return "The previous release was left stopped because the policy doesn't allow it. Allow it again and run: " + f.command("start", op.App) + " Or deploy a version that the policy allows."
+	}
 	if op.State != ops.RecoveryRequired {
 		return ""
 	}
@@ -103,6 +106,18 @@ func resolutionPrefixSupported(op ops.Operation, events []ops.Event) bool {
 		}
 	}
 	return false
+}
+
+// previousLeftStopped reports a rollback that settled after a refused start.
+func previousLeftStopped(events []ops.Event) bool {
+	var start ops.StepPayload
+	for _, event := range events {
+		var step ops.StepPayload
+		if event.Kind == "step" && json.Unmarshal(event.Payload, &step) == nil && step.Step == "rollback_start" {
+			start = step
+		}
+	}
+	return start.Code == "effect_refused"
 }
 
 func hostRecoveryPending(events []ops.Event) bool {

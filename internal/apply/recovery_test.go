@@ -171,16 +171,17 @@ func TestRecoveryStartsARefusedReleaseOnlyWhenItStillRan(t *testing.T) {
 	for _, tc := range []struct {
 		crashed, failing string
 		during           State
-		starts           bool
-		state            State
+		active, starts   bool
 	}{
-		{crashed: "verify_image", during: Preparing, failing: "start_unit", starts: true, state: RolledBack},
-		{crashed: "install_unit", during: Starting, state: RecoveryRequired},
+		{crashed: "verify_image", during: Preparing, failing: "start_unit", active: true, starts: true},
+		{crashed: "install_unit", during: Starting},
+		// The unit that runs here is the candidate.
+		{crashed: "check_direct", during: Checking, failing: "check_direct", active: true},
 	} {
 		t.Run(tc.crashed, func(t *testing.T) {
 			r := newRig(t, true)
 			configureSettledRecoveryWriter(r)
-			r.state, r.active, r.intent, r.failStep = tc.during, tc.starts, tc.crashed, tc.failing
+			r.state, r.active, r.intent, r.failStep = tc.during, tc.active, tc.crashed, tc.failing
 			r.facts.PreviousRefused = true
 			unitActive := target.Known(true)
 			(*r.facts.Input.Snapshot.Apps.Value)[0].UnitActive = &unitActive
@@ -201,7 +202,7 @@ func TestRecoveryStartsARefusedReleaseOnlyWhenItStillRan(t *testing.T) {
 			if err == nil {
 				t.Fatal("interrupted deployment succeeded")
 			}
-			if r.state != tc.state || r.active != tc.starts || !slices.Contains(r.effects, "rollback_unit") {
+			if r.state != RolledBack || r.active != tc.starts || !slices.Contains(r.effects, "rollback_unit") {
 				t.Fatalf("state %s, running %v after %v: %v", r.state, r.active, r.effects, err)
 			}
 		})

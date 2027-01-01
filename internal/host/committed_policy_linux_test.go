@@ -410,12 +410,11 @@ func TestFailedUpdateOfAnAppThePolicyNoLongerAllows(t *testing.T) {
 	cases := map[string]struct {
 		allowed, running bool
 		started          bool
-		state            ops.State
 	}{
-		"allowed_running":    {allowed: true, running: true, started: true, state: ops.RolledBack},
-		"allowed_stopped":    {allowed: true, started: true, state: ops.RolledBack},
-		"disallowed_running": {running: true, started: true, state: ops.RolledBack},
-		"disallowed_stopped": {state: ops.RecoveryRequired},
+		"allowed_running":    {allowed: true, running: true, started: true},
+		"allowed_stopped":    {allowed: true, started: true},
+		"disallowed_running": {running: true, started: true},
+		"disallowed_stopped": {},
 	}
 	for name, c := range cases {
 		for moment, published := range map[string]bool{"before_publication": false, "after_publication": true} {
@@ -434,8 +433,8 @@ func TestFailedUpdateOfAnAppThePolicyNoLongerAllows(t *testing.T) {
 				r.editPolicy(t, `"*.Example.com", "other.example.net"`, domains)
 				r.active["hello.service"] = c.running
 
-				if state := r.deploy(t, r.repairedSpec("/bad"), "fixture-bad"); state != c.state {
-					t.Errorf("failed update ended %s, want %s", state, c.state)
+				if state := r.deploy(t, r.repairedSpec("/bad"), "fixture-bad"); state != ops.RolledBack {
+					t.Errorf("failed update ended %s", state)
 				}
 				if r.active["hello.service"] != c.started {
 					t.Errorf("old release running = %v, want %v", r.active["hello.service"], c.started)
