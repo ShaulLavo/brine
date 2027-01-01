@@ -255,7 +255,7 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 		if err != nil {
 			return nil, err
 		}
-		return Facts{HostKey: hostKey, OwnedRunner: owned}, nil
+		return Facts{HostKey: hostKey, OwnedRunner: owned, EnrollmentRecorded: h.r.ID != ""}, nil
 	}
 	if req.Action == "probe" {
 		if h.r.ID == "" {
@@ -323,6 +323,7 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 		return nil, err
 	}
 	if h.r.ID != "" {
+		h.forgetRemovedAdmission()
 		if err := h.requireFreshAdmission(ctx); err != nil {
 			return nil, err
 		}

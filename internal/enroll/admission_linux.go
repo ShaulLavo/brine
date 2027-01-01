@@ -63,6 +63,18 @@ func (h *host) bindAdmission() error {
 	return nil
 }
 
+// forgetRemovedAdmission drops the recorded admission once an earlier undo has
+// started to delete it, which happens only after the runner is gone. The state
+// file is deleted first, and file records still guard whatever is left.
+func (h *host) forgetRemovedAdmission() {
+	if h.r.Journal.Phase != Undoing || h.r.Journal.Intents["user"] {
+		return
+	}
+	if _, err := os.Lstat(admissionDir + "/state.json"); errors.Is(err, os.ErrNotExist) {
+		h.r.Admission = nil
+	}
+}
+
 func (h *host) requireFreshAdmission(ctx context.Context) error {
 	if h.r.Admission == nil {
 		if h.r.Journal.Phase != Enrolled {

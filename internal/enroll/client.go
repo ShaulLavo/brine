@@ -347,7 +347,7 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	configPath := filepath.Join(o.ConfigDir, o.Name+".json")
 	if o.Undo {
 		existing, err := transport.LoadTarget(configPath)
-		if err != nil && !f.OwnedRunner {
+		if err != nil && !f.OwnedRunner && !f.EnrollmentRecorded {
 			return errors.New("undo needs the existing pinned target config or an operator-authenticated partial enrollment")
 		}
 		if err == nil && existing.PinnedHostKey != f.HostKey {
