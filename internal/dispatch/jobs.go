@@ -7,6 +7,7 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/strictjson"
 )
 
@@ -85,7 +86,7 @@ func decodeAccepted(raw json.RawMessage) (jobs.Accepted, error) {
 }
 func decodeStatus(raw json.RawMessage) (jobs.Status, error) {
 	bad := func() (jobs.Status, error) { return jobs.Status{}, strictjson.ErrObject }
-	f, err := strictjson.OptionalObject(raw, []string{"operation", "events", "next_cursor"}, []string{"outcome", "resolved_by"})
+	f, err := strictjson.OptionalObject(raw, []string{"operation", "events", "next_cursor"}, []string{"outcome", "resolved_by", "lifecycle"})
 	if err != nil {
 		return bad()
 	}
@@ -175,7 +176,14 @@ func decodeStatus(raw json.RawMessage) (jobs.Status, error) {
 			return bad()
 		}
 	}
-	return jobs.Status{Operation: op, Events: events, NextCursor: cursor, Outcome: outcome, ResolvedBy: resolvedBy}, nil
+	var lifecycle plan.ChangeKind
+	if value, ok := f["lifecycle"]; ok {
+		lifecycle, err = strictjson.Value[plan.ChangeKind](value)
+		if err != nil || lifecycle == "" || op.PlanID == "" {
+			return bad()
+		}
+	}
+	return jobs.Status{Operation: op, Events: events, NextCursor: cursor, Outcome: outcome, ResolvedBy: resolvedBy, Lifecycle: lifecycle}, nil
 }
 
 // Only a recovery_required deploy, resolve or secret_set has resolve descendants.

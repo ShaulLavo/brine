@@ -7,9 +7,10 @@ import (
 	"strings"
 
 	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/plan"
 )
 
-func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, complete bool) string {
+func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, complete bool, lifecycle plan.ChangeKind) string {
 	if op.State == ops.LaunchUnknown {
 		return fmt.Sprintf("Operation %s launch outcome is not known; do not relaunch. Inspect launch uncertainty with: %s", op.ID, f.command("reconcile", "--dry-run"))
 	}
@@ -22,12 +23,8 @@ func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, co
 	if op.State == ops.RolledBack && previousLeftStopped(events) {
 		return "The previous release was left stopped because the policy doesn't allow it. Allow it again and run: " + f.command("start", op.App) + " Or deploy a version that the policy allows."
 	}
-	note := ""
-	if complete && lifecycleReceipt(op, events) {
-		note = "Resolve never starts or stops an app. A start or restart needs it running first: " + f.command("start", op.App) + " After a stop it may still be running; stop it with: " + f.command("stop", op.App)
-	}
-	if op.State == ops.Succeeded && op.Kind == ops.Resolve {
-		return note
+	if op.State == ops.Succeeded && lifecycle == plan.StopApp {
+		return "This resolve closed the receipt of a stop." + resolveNote(f, op.App, lifecycle)
 	}
 	if op.State != ops.RecoveryRequired {
 		return ""
@@ -36,21 +33,21 @@ func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, co
 		return "Inspect affected app operation status; preview remaining recovery with: " + f.command("reconcile", "--dry-run")
 	}
 	if complete && resolutionPrefixSupported(op, events) {
-		return strings.TrimSpace("Inspect supported recovery with: " + f.command("resolve", op.ID) + " " + note)
+		return "Inspect supported recovery with: " + f.command("resolve", op.ID) + resolveNote(f, op.App, lifecycle)
 	}
 	return "Inspect the full recorded history and live app state; supported automatic resolution is not established for this receipt."
 }
 
-// lifecycleReceipt reports a start, restart or stop. One that ends at preflight
-// does not show its command.
-func lifecycleReceipt(op ops.Operation, events []ops.Event) bool {
-	for _, event := range events {
-		var step ops.StepPayload
-		if event.Kind == "step" && json.Unmarshal(event.Payload, &step) == nil && step.Step != "preflight" {
-			return step.Step == "stop_unit" || step.Step == "reload_units"
-		}
+// resolveNote names the command that does what resolve leaves undone.
+func resolveNote(f operationFlags, app string, lifecycle plan.ChangeKind) string {
+	switch lifecycle {
+	case plan.StartApp, plan.RestartApp:
+		return " It does not start the app, which has to run first: " + f.command("start", app)
+	case plan.StopApp:
+		return " It does not stop the app. If the app is still running, stop it with: " + f.command("stop", app)
+	default:
+		return ""
 	}
-	return op.PlanID != ""
 }
 
 // familyGuidance never suggests a resolve the host would refuse. A settled or

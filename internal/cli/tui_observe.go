@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/ui"
 )
@@ -32,6 +33,7 @@ type tuiObservation struct {
 	Operation ops.Operation
 	Events    []ops.Event
 	Outcome   *ops.TaskOutcome
+	Lifecycle plan.ChangeKind
 	Cursor    uint64
 	Dropped   int
 	FromStart bool
@@ -95,7 +97,7 @@ func (m tuiModel) operationPage(msg pageMsg) (tea.Model, tea.Cmd) {
 	}
 	o := m.observe
 	o.Bound = true
-	o.Operation, o.Outcome, o.Cursor = msg.status.Operation, msg.status.Outcome, msg.status.NextCursor
+	o.Operation, o.Outcome, o.Lifecycle, o.Cursor = msg.status.Operation, msg.status.Outcome, msg.status.Lifecycle, msg.status.NextCursor
 	o.appendEvents(msg.status.Events)
 	o.At, o.Err, o.Failures = m.now(), nil, 0
 	o.Phase = observePolling
@@ -163,7 +165,7 @@ func (m tuiModel) observedExitNotice() string {
 		return fmt.Sprintf("Operation %s on %s is terminal; its history has not been fully observed. Observe with: %s%s", o.Operation.ID, o.Flags.target, observe, resume)
 	}
 	if o.Operation.State == ops.LaunchUnknown {
-		return recoveryGuidance(o.Flags, o.Operation, o.Events, false) + " Resume observation with: " + observe + resume
+		return recoveryGuidance(o.Flags, o.Operation, o.Events, false, "") + " Resume observation with: " + observe + resume
 	}
 	return fmt.Sprintf("Operation %s is still running on %s; quitting did not stop it. Observe with: %s", o.Operation.ID, o.Flags.target, observe) + resume
 }

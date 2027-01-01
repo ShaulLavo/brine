@@ -85,7 +85,7 @@ func (m tuiModel) operationLines() []string {
 	if o.Outcome != nil && o.Outcome.Error != "" {
 		lines = append(lines, m.message("Outcome: "+string(o.Outcome.Error))...)
 	}
-	guidance := recoveryGuidance(o.Flags, op, o.Events, o.FromStart && o.Dropped == 0 && o.Phase == observeSettled)
+	guidance := recoveryGuidance(o.Flags, op, o.Events, o.FromStart && o.Dropped == 0 && o.Phase == observeSettled, o.Lifecycle)
 	if guidance != "" {
 		lines = append(lines, m.message(guidance)...)
 	}

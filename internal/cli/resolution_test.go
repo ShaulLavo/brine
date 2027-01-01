@@ -12,6 +12,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/dispatch"
 	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/transport"
 )
@@ -178,27 +179,27 @@ func TestResolutionGuidanceRecognizesProvenNoEffectRefusal(t *testing.T) {
 	}
 }
 
-// Resolve does not start or stop an app, so the advice names the commands that do.
-func TestResolutionGuidanceNamesTheCommandsThatStartAndStop(t *testing.T) {
+// The receipts end at preflight, so only the command tells what resolve does.
+func TestResolutionGuidanceNamesWhatResolveLeavesUndone(t *testing.T) {
+	payload, _ := json.Marshal(ops.StepPayload{Step: "preflight", Outcome: "completed"})
+	events := []ops.Event{{Kind: "step", Payload: payload}}
+	resolve := "Inspect supported recovery with: brine resolve receipt --target fixture"
 	for _, tc := range []struct {
-		step  string
-		state ops.State
-		named bool
+		lifecycle plan.ChangeKind
+		state     ops.State
+		want      string
 	}{
-		{"stop_unit", ops.RecoveryRequired, true},
-		{"stop_unit", ops.Succeeded, true},
-		{"pull_image", ops.RecoveryRequired, false},
-		{"pull_image", ops.Succeeded, false},
+		{"", ops.RecoveryRequired, resolve},
+		{plan.RemoveApp, ops.RecoveryRequired, resolve},
+		{plan.RestartApp, ops.RecoveryRequired, resolve + " It does not start the app, which has to run first: brine start hello --target fixture"},
+		{plan.StartApp, ops.RecoveryRequired, resolve + " It does not start the app, which has to run first: brine start hello --target fixture"},
+		{plan.StopApp, ops.RecoveryRequired, resolve + " It does not stop the app. If the app is still running, stop it with: brine stop hello --target fixture"},
+		{plan.StopApp, ops.Succeeded, "This resolve closed the receipt of a stop. It does not stop the app. If the app is still running, stop it with: brine stop hello --target fixture"},
+		{plan.RemoveApp, ops.Succeeded, ""},
 	} {
 		operation := ops.Operation{ID: "receipt", Kind: ops.Resolve, State: tc.state, App: "hello", PlanID: "fixture-plan"}
-		var events []ops.Event
-		for _, step := range []string{"preflight", tc.step} {
-			payload, _ := json.Marshal(ops.StepPayload{Step: step, Outcome: "completed"})
-			events = append(events, ops.Event{Kind: "step", Payload: payload})
-		}
-		got := recoveryGuidance(operationFlags{}, operation, events, true)
-		if strings.Contains(got, "brine start hello") != tc.named || strings.Contains(got, "brine stop hello") != tc.named || strings.Contains(got, "brine resolve receipt") != (tc.state == ops.RecoveryRequired) {
-			t.Errorf("%s %s: %s", tc.step, tc.state, got)
+		if got := recoveryGuidance(operationFlags{target: "fixture"}, operation, events, true, tc.lifecycle); got != tc.want {
+			t.Errorf("%q %s: %s", tc.lifecycle, tc.state, got)
 		}
 	}
 }

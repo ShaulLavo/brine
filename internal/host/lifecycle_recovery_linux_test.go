@@ -194,3 +194,18 @@ func TestResolveOfAStopOnlyClosesIt(t *testing.T) {
 		}
 	}
 }
+
+// A receipt that ends at preflight does not show its command, its plan does.
+func TestOperationNamesACommandInterruptedInPreflight(t *testing.T) {
+	r := newDisallowedRig(t, "none")
+	r.policy.p = r.oldPolicy
+	for action, first := range map[plan.ChangeKind]string{plan.StopApp: "stop_unit", plan.RemoveApp: "withdraw_route"} {
+		op := r.interrupt(t, action, "before "+first)
+		if err := r.store.SetOperationState(t.Context(), op.ID, ops.RecoveryRequired); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.operation(t, op.ID).Lifecycle; got != action {
+			t.Errorf("interrupted %s is reported as %q", action, got)
+		}
+	}
+}

@@ -245,7 +245,7 @@ func (e *Executor) inspectLifecycle(ctx context.Context, op Operation, p plan.Pl
 	}
 	r.execution = x
 	if len(r.resolutionOwners) > 0 {
-		if x.waitWriter(ctx) == writerRunning && x.check(ctx, d, p.HostPort, false) == nil && (p.UDP == nil || x.checkUDP(ctx) == nil) {
+		if x.waitWriter(probe) == writerRunning && x.check(ctx, d, p.HostPort, false) == nil && (p.UDP == nil || x.checkUDP(ctx) == nil) {
 			r.Action = FinishSucceeded
 		}
 		return r, nil

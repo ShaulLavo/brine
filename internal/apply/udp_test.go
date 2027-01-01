@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
@@ -356,5 +357,43 @@ func TestUDPStoppedLifecycleResolutionClosesItsSource(t *testing.T) {
 	}
 	if u.state != Succeeded || slices.Contains(u.effects, "stop_unit") {
 		t.Fatal(u.state, u.effects)
+	}
+}
+
+// deadlineUDP records how long a readiness check may take.
+type deadlineUDP struct {
+	UDPChecks
+	left time.Duration
+}
+
+func (c *deadlineUDP) Ready(ctx context.Context, id string, p plan.Plan, previous bool) error {
+	deadline, _ := ctx.Deadline()
+	c.left = time.Until(deadline)
+	return c.UDPChecks.Ready(ctx, id, p, previous)
+}
+
+func TestUDPRestartResolutionChecksWithinTheStartupDeadline(t *testing.T) {
+	u := newUDPRig(t, "retain")
+	in := u.facts.Input
+	in.Desired = u.oldDesired
+	p, err := plan.BuildLifecycle(in, plan.RestartApp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.plan, u.desired, u.facts.Input = p, in.Desired, in
+	u.executor.Facts = FactsFunc(func(context.Context) (Facts, error) { return u.facts, nil })
+	u.active, u.intent = true, "check_udp"
+	checks := &deadlineUDP{UDPChecks: u.executor.UDPChecks}
+	u.executor.UDPChecks = checks
+	source := Operation{ID: "source", Kind: ops.Deploy, PlanID: p.Hash, State: RecoveryRequired}
+	successor := Operation{ID: "operation", Kind: ops.Resolve, RecoveryOf: source.ID, PlanID: p.Hash, State: Queued}
+	job, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+	defer cancel()
+	assessment, err := u.executor.InspectResolution(job, successor, source, p, u.desired, recoveryEvents("preflight"))
+	if err != nil || assessment.Action != FinishSucceeded {
+		t.Fatal(assessment.Action, err)
+	}
+	if limit := time.Duration(u.desired.Health.StartupDeadlineSeconds) * time.Second; checks.left <= 0 || checks.left > limit {
+		t.Fatalf("UDP check may take %s, want at most %s", checks.left, limit)
 	}
 }

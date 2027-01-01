@@ -191,7 +191,7 @@ func machineJourney(t *testing.T, h *lifecycleWireHost) lifecycleJourney {
 			break
 		}
 	}
-	journey.Guidance = recoveryGuidance(lifecycleSelection, journey.Operation, journey.Events, true)
+	journey.Guidance = recoveryGuidance(lifecycleSelection, journey.Operation, journey.Events, true, "")
 	return journey
 }
 
@@ -228,7 +228,7 @@ func tuiJourney(t *testing.T, h *lifecycleWireHost) lifecycleJourney {
 		t.Fatalf("not settled: %+v", m.observe)
 	}
 	o := m.observe
-	return lifecycleJourney{Plan: raw, Accepted: accepted, Events: o.Events, Operation: o.Operation, Outcome: o.Outcome, Guidance: recoveryGuidance(o.Flags, o.Operation, o.Events, true)}
+	return lifecycleJourney{Plan: raw, Accepted: accepted, Events: o.Events, Operation: o.Operation, Outcome: o.Outcome, Guidance: recoveryGuidance(o.Flags, o.Operation, o.Events, true, "")}
 }
 
 func TestTUILifecycleJSONParity(t *testing.T) {
