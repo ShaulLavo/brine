@@ -1355,7 +1355,9 @@ revision are zero. Undo can be run again after it stopped. An empty store
 directory then counts as removed; a changed or partly removed store still
 refuses. Admission files left by a stopped undo must still be the recorded
 directory and lock. Undo removes only the enrollment that the operator
-confirmed, not one created while the prompt waited.
+confirmed, not one created while the prompt waited, even if the host had none
+before. Without a runner on the host, a saved target that exists but can't be
+read or decoded stops undo and is kept.
 
 ### Client and host builds match
 

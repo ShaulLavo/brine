@@ -18,6 +18,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/localexec"
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/store"
+	"github.com/ShaulLavo/brine/internal/transport"
 )
 
 const (
@@ -229,6 +230,56 @@ func TestClientUndoKeepsUnreadableTarget(t *testing.T) {
 		t.Fatalf("undo went past an unreadable target: %v", err)
 	}
 	for _, kept := range []string{path, recordDir, maskedCaddy} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestClientUndoKeepsDanglingTargetLink(t *testing.T) {
+	if !inPrivateRoot(t) {
+		return
+	}
+	failPackageStep(t)
+	o, f := fakeClientOptions(t)
+	path := filepath.Join(o.ConfigDir, o.Name+".json")
+	if err := errors.Join(os.Mkdir(o.ConfigDir, 0700), os.Symlink("missing", path)); err != nil {
+		t.Fatal(err)
+	}
+	if err := runClientUndo(t, o, f, strings.NewReader("fixture\n")); err == nil || hasEnrollmentAction(f, "undo") {
+		t.Fatalf("undo went past a dangling target link: %v", err)
+	}
+	for _, kept := range []string{path, recordDir, maskedCaddy} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A target is still saved, for example because the answer of a finished undo
+// was lost. An enrollment then fails on the host while the prompt waits.
+func TestClientUndoRefusesEnrollmentCreatedDuringPrompt(t *testing.T) {
+	if !inPrivateRoot(t) {
+		return
+	}
+	o, f := fakeClientOptions(t)
+	hostKey, err := os.ReadFile("/etc/ssh/ssh_host_ed25519_key.pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := json.Marshal(transport.Target{Name: o.Name, Destination: "brine@fixture", IdentityPath: strings.TrimSuffix(o.DeployKeyPath, ".pub"), PinnedHostKey: strings.TrimSpace(string(hostKey))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(o.ConfigDir, o.Name+".json")
+	if err := errors.Join(os.Mkdir(o.ConfigDir, 0700), os.WriteFile(path, saved, 0600)); err != nil {
+		t.Fatal(err)
+	}
+	input := &beforeAnswer{answer: strings.NewReader("fixture\n"), change: func() { failPackageStep(t) }}
+	if err := runClientUndo(t, o, f, input); err == nil || !hasEnrollmentAction(f, "undo") {
+		t.Fatalf("undo removed an enrollment that the probe never found: %v", err)
+	}
+	for _, kept := range []string{path, recordDir + "/record.json", maskedCaddy} {
 		if _, err := os.Lstat(kept); err != nil {
 			t.Error(err)
 		}

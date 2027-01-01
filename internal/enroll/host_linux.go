@@ -331,7 +331,7 @@ func HostOperation(ctx context.Context, req HostRequest) (_ any, err error) {
 		if h.r.ID == "" {
 			return nil, errors.New("no Brine enrollment record; nothing may be removed")
 		}
-		if req.EnrollmentID != "" && req.EnrollmentID != h.r.ID {
+		if req.EnrollmentID != nil && *req.EnrollmentID != h.r.ID {
 			return nil, errors.New("undo refused: this is not the enrollment you confirmed; run undo again")
 		}
 		if err = h.acquireUndoAdmission(ctx); err != nil {
