@@ -326,10 +326,12 @@ func TestUndoResumesInterruptedAdmissionRemoval(t *testing.T) {
 }
 
 func TestUndoKeepsReplacedAdmissionLock(t *testing.T) {
+	// #nosec G306 -- Admission requires this public-readable mode; the test root is private.
 	undoKeepsReplacement(t, admissionDir+"/lock", func(path string) error { return os.WriteFile(path, nil, 0644) })
 }
 
 func TestUndoKeepsReplacedAdmissionDirectory(t *testing.T) {
+	// #nosec G301 -- Admission requires this public-readable mode; the test root is private.
 	undoKeepsReplacement(t, admissionDir, func(path string) error { return os.Mkdir(path, 0755) })
 }
 
