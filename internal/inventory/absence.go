@@ -42,12 +42,13 @@ func (c Collector) absence(ctx context.Context, s *target.Snapshot, req collecti
 	}
 	for _, i := range candidates {
 		app := &(*s.Apps.Value)[i]
-		if listing.hasApp(app.Name) {
+		prefixedOwned := artifacts.ownsPrefixed(app.Name)
+		if listing.hasApp(app.Name, prefixedOwned) {
 			continue
 		}
 		state := states[app.Name]
 		state.Name = app.Name
-		if !listenersAbsent(*s, state, *udpPorts.Value) {
+		if !listenersAbsent(*s, state, *udpPorts.Value, prefixedOwned) {
 			continue
 		}
 		app.Image = absent[target.Image]()
@@ -55,11 +56,14 @@ func (c Collector) absence(ctx context.Context, s *target.Snapshot, req collecti
 	}
 }
 
-func listenersAbsent(s target.Snapshot, app target.ControlApp, udpPorts []target.Port) bool {
+func listenersAbsent(s target.Snapshot, app target.ControlApp, udpPorts []target.Port, prefixedOwned bool) bool {
 	if !retiredUDPAbsent(s, app) {
 		return false
 	}
 	for _, owner := range *s.PortOwners.Value {
+		if prefixedOwned && owner.App == "brine-"+app.Name {
+			continue
+		}
 		if owner.App == app.Name || app.Name != "" && (owner.Unit == app.Name+".service" || owner.Unit == "brine-"+app.Name+".service") {
 			return false
 		}

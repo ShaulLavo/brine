@@ -76,7 +76,7 @@ func udpControlReservation(rows []target.ControlUDPReservation, name string, hea
 
 func (c Collector) containerAbsent(ctx context.Context, name string) bool {
 	listing := c.readContainerListing(ctx)
-	return listing.valid && !listing.hasApp(name)
+	return listing.valid && !listing.hasApp(name, false)
 }
 
 func (c Collector) udpControlMarker(ctx context.Context, home string, head target.ControlUDPRelease) bool {

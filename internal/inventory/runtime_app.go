@@ -126,18 +126,19 @@ func selectInspectStems(appNames []string, appIndex map[string]*target.App, arti
 		if !ok || app == nil {
 			continue
 		}
-		if shouldInspectApp(app, name, stem, artifacts.inactive[name], listing) {
+		if shouldInspectApp(app, name, stem, artifacts, listing) {
 			inspectStems = append(inspectStems, stem)
 		}
 	}
 	return inspectStems
 }
 
-func shouldInspectApp(app *target.App, name, stem string, stopped bool, listing containerListing) bool {
+func shouldInspectApp(app *target.App, name, stem string, artifacts *appArtifacts, listing containerListing) bool {
+	stopped := artifacts.inactive[name]
 	if !listing.valid {
 		return true
 	}
-	if stopped && !listing.hasApp(name) {
+	if stopped && !listing.hasApp(name, artifacts.ownsPrefixed(name)) {
 		app.UDPPublication = absent[target.UDPPublication]()
 		return false
 	}

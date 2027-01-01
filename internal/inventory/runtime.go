@@ -37,8 +37,12 @@ type containerListing struct {
 	units map[string]bool
 }
 
-func (l containerListing) hasApp(name string) bool {
-	return l.names[name] || l.names["systemd-"+name] || l.names["systemd-brine-"+name] || l.units[name+".service"] || l.units["brine-"+name+".service"]
+// hasApp counts a brine-NAME container as NAME's unless another app owns it.
+func (l containerListing) hasApp(name string, prefixedOwned bool) bool {
+	if l.names[name] || l.names["systemd-"+name] || l.units[name+".service"] {
+		return true
+	}
+	return !prefixedOwned && (l.names["systemd-brine-"+name] || l.units["brine-"+name+".service"])
 }
 
 func (l containerListing) hasContainer(name string) bool {
