@@ -109,12 +109,9 @@ func admitSQLitePreparedPointTx(ctx context.Context, tx *sql.Tx, c sqliteCurrent
 	if point.ID == p.PreparationID {
 		return admitSQLiteOriginPreparedRow(ctx, tx, c, i.Task.OperationID, point.ID, raw, scopeRaw, cutoff)
 	}
-	var originBody []byte
-	err = tx.QueryRowContext(ctx, `SELECT source FROM backup_points
-		WHERE id=? AND database_id=? AND binding_id=? AND epoch_id=? AND origin_id IS NULL`,
-		point.ID, c.scope.DatabaseID, c.scope.BindingID, c.scope.EpochID).Scan(&originBody)
-	if err != nil || !bytes.Equal(originBody, raw) {
-		return errors.Join(ErrConflict, err)
+	// An interrupted origin left its uploaded source only in the journal.
+	if err := insertOriginPoint(ctx, tx, point); err != nil {
+		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO backup_points
 		(id,database_id,binding_id,epoch_id,origin_id,prepared,prepared_scope,cutoff,producing_operation_id)

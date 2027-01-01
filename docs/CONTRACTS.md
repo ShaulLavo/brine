@@ -1109,6 +1109,8 @@ schema, declared checks, coverage cutoff and exact delivered credential version
 before the ordinary committed and writer-schema gates, and bounds possible loss
 by that cutoff. A preparation of another app or database, an incomplete
 preparation or a changed current binding refuses rather than falling back.
+A successor can reuse the verified upload of an interrupted preparation. The
+interrupted preparation itself stays incomplete, also after an abandon.
 An unreleased source requires its exact retained declaration plan, measured
 allocation, settled initialization history and selected real credential delivery.
 The declaration and delivery host identities must independently match the fresh
