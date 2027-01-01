@@ -33,20 +33,28 @@ func samePublicationMapping(a, b publication) bool {
 
 type containerListing struct {
 	valid bool
-	names map[string]bool
-	units map[string]bool
+	// units maps every container name to its service label, empty without one.
+	units map[string]string
 }
 
-// hasApp counts a brine-NAME container as NAME's unless another app owns it.
+// hasApp counts a brine-NAME container as NAME's. With prefixedOwned, the one
+// container with both the name and the unit of the app brine-NAME is that app's.
 func (l containerListing) hasApp(name string, prefixedOwned bool) bool {
-	if l.names[name] || l.names["systemd-"+name] || l.units[name+".service"] {
-		return true
+	unit, prefixedName, prefixedUnit := name+".service", "systemd-brine-"+name, "brine-"+name+".service"
+	for rowName, rowUnit := range l.units {
+		if prefixedOwned && rowName == prefixedName && rowUnit == prefixedUnit {
+			continue
+		}
+		if rowName == name || rowName == "systemd-"+name || rowName == prefixedName || rowUnit == unit || rowUnit == prefixedUnit {
+			return true
+		}
 	}
-	return !prefixedOwned && (l.names["systemd-brine-"+name] || l.units["brine-"+name+".service"])
+	return false
 }
 
 func (l containerListing) hasContainer(name string) bool {
-	return l.names[name]
+	_, listed := l.units[name]
+	return listed
 }
 
 func (c Collector) ensureContainerListing(ctx context.Context, artifacts *appArtifacts) containerListing {
@@ -71,22 +79,21 @@ type containerListingRecord struct {
 }
 
 func parseContainerListing(out string) containerListing {
-	names := map[string]bool{}
-	units := map[string]bool{}
+	units := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		record, ok := decodeContainerListingLine(line)
-		if !ok || names[*record.Name] {
+		if !ok {
 			return containerListing{}
 		}
-		names[*record.Name] = true
-		if *record.Unit != "" {
-			units[*record.Unit] = true
+		if _, repeated := units[*record.Name]; repeated {
+			return containerListing{}
 		}
+		units[*record.Name] = *record.Unit
 	}
-	return containerListing{valid: true, names: names, units: units}
+	return containerListing{valid: true, units: units}
 }
 
 func decodeContainerListingLine(line string) (containerListingRecord, bool) {

@@ -105,6 +105,12 @@ func TestUnprovenPrefixedRemnantStillBlocksNewApps(t *testing.T) {
 		{"service of the short name", func(_ fixtureFS, r *batchFakeRunner, _ *target.ControlInventory) {
 			r.base[listAll] += `{"name":"renamed","unit":"retired-app.service"}` + "\n"
 		}},
+		{"second container with the prefixed service", func(_ fixtureFS, r *batchFakeRunner, _ *target.ControlInventory) {
+			r.base[listAll] += `{"name":"renamed-old","unit":"brine-retired-app.service"}` + "\n"
+		}},
+		{"prefixed container without its service", func(_ fixtureFS, r *batchFakeRunner, _ *target.ControlInventory) {
+			r.base[listAll] = strings.Replace(r.base[listAll], `"unit":"brine-retired-app.service"`, `"unit":""`, 1)
+		}},
 		{"unpublished listener of the prefixed service", func(f fixtureFS, r *batchFakeRunner, _ *target.ControlInventory) {
 			addListener(f, r, name+".service", 20111)
 		}},
