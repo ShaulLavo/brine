@@ -864,7 +864,7 @@ Top-level fields appear in this order: `schema_version`, `kind`, `app`, `target`
 - `changes` retains the planner's execution order. Each entry starts with `kind`. Optional nonzero fields follow in the fixed order `host_port`, `image`, `environment`, `reference`, `container_port`, `environment_keys`, `domains`, `previous_generation`, `next_generation`. Empty optional arrays are omitted. Each change includes only the fields relevant to its kind. Secret bindings contain names only; Quadlet changes contain the container port and sorted environment keys, never values; routing changes contain sorted domains, host port and generation numbers. Preserved Caddy file contents and artifact records are omitted.
 - `conflicts` contains `code` and `field`, in that order. Entries sort by code, then field. No raw errors or host command output are included.
 
-`internal/planview.Human` renders the same projection through the supplied `internal/ui.Theme`. Callers select a plain theme for non-terminal output and honor `NO_COLOR` when selecting a terminal theme. Lines wrap at the requested width, capped at 80 columns, including at 40 columns. Every human plan shows `Platform manifest` as a shortened known digest or `unknown`. Image diffs show the manifest alongside the index and platform. Index and platform manifest digest abbreviations use at least 12 hex digits and extend until distinct from other digests in the presented plan. They identify an image within this output, not across a registry. JSON retains the full digest for exact identification. Control characters in human labels are replaced with spaces.
+`internal/planview.Human` renders the same projection through the supplied `internal/ui.Theme`. Callers select a plain theme for non-terminal output and honor `NO_COLOR` when selecting a terminal theme. Lines wrap at the requested width, capped at 80 columns, including at 40 columns. The terminal UI review wraps the same lines at the terminal width, so scrolling reaches every change before the confirmation. Every human plan shows `Platform manifest` as a shortened known digest or `unknown`. Image diffs show the manifest alongside the index and platform. Index and platform manifest digest abbreviations use at least 12 hex digits and extend until distinct from other digests in the presented plan. They identify an image within this output, not across a registry. JSON retains the full digest for exact identification. Control characters in human labels are replaced with spaces.
 
 ### Typed configuration diff
 
@@ -1112,6 +1112,8 @@ schema, declared checks, coverage cutoff and exact delivered credential version
 before the ordinary committed and writer-schema gates, and bounds possible loss
 by that cutoff. A preparation of another app or database, an incomplete
 preparation or a changed current binding refuses rather than falling back.
+A successor can reuse the verified upload of an interrupted preparation. The
+interrupted preparation itself stays incomplete, also after an abandon.
 An unreleased source requires its exact retained declaration plan, measured
 allocation, settled initialization history and selected real credential delivery.
 The declaration and delivery host identities must independently match the fresh
@@ -1655,6 +1657,9 @@ settlement. Disk publication never proves a past Caddy reload: a fresh complete
 validated generation and reload settles an interrupted route withdrawal before
 any stop. Unknown file deletion is re-observed, then safely re-entered through
 the content-addressed synchronized deletion adapter; daemon-reload is convergent.
+A removal step that `failed` is repeated under the same checks: if its cause is
+still there, it fails again and the new receipt can be resolved later. The unit
+file still goes only after the writer has stopped.
 Only the immutable retirement receipt proves a committed removal. Unresolved or
 foreign state remains `recovery_required`; removal never invokes deployment
 rollback, restores a route or restarts the removed app.
@@ -1738,7 +1743,7 @@ present settles succeeded, definitely absent settles failed, unknown remains
 recovery-required. No value is read and no secret creation is replayed.
 
 This is not unconditional repair. Ambiguous ownership/writer state, changed
-policy/control generations, unproven failed/rollback prefixes, unavailable
+policy/control generations, unproven failed/rollback prefixes of a deployment, unavailable
 staging or loaded-generation evidence, and uncertain deployment route
 publication still refuse without further effects. They need an operator to
 establish authoritative state; no DB editing, arbitrary host command or
@@ -1749,7 +1754,7 @@ suggests resolution inspection and diagnose directs the reader to status; the or
 visible, while the successor status and `recovery_of` report the repair outcome.
 
 Human status only offers resolution inspection for a complete supported forward
-or removal prefix. Unproven failures, completed rollback prefixes, missing evidence, uncertain deployment route
+or removal prefix, which includes a failed removal step. Unproven deployment failures, completed rollback prefixes, missing evidence, uncertain deployment route
 publication and partial journal pages do not receive unconditional resolve advice.
 Diagnose lacks step-prefix evidence and directs the operator to status instead.
 Resolution creation inspects at most 64 ancestors and 4096 family receipts;

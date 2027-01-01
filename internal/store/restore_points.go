@@ -170,6 +170,9 @@ func resolveSQLitePoint(ctx context.Context, tx *sql.Tx, selector string, scope 
 	if row.origin != "" || len(row.scope) != 0 || row.cutoff != "" || row.producer != "" {
 		return sqlitePointSelection{}, &IntegrityError{}
 	}
+	if err := checkFinishedPreparation(ctx, tx, selector); err != nil {
+		return sqlitePointSelection{}, err
+	}
 	if scope.permit == nil && scope.archive == "" {
 		if err := checkDirectPointScope(ctx, tx, scope, selected.database); err != nil {
 			return sqlitePointSelection{}, err
@@ -177,6 +180,19 @@ func resolveSQLitePoint(ctx context.Context, tx *sql.Tx, selector string, scope 
 	}
 	selected.point, err = decodeSQLiteOrigin(row, selected.replica.RemotePrefix)
 	return selected, err
+}
+
+// checkFinishedPreparation hides the source a successor kept from an
+// interrupted preparation. Only the successor's own ID is a restore point.
+func checkFinishedPreparation(ctx context.Context, tx *sql.Tx, id string) error {
+	_, _, _, err := readSQLitePrepRecord(ctx, tx, id)
+	if err == nil {
+		return ErrNotFound
+	}
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 func checkDirectPointScope(ctx context.Context, tx *sql.Tx, scope sqlitePointScope, database data.SQLiteDatabaseBinding) error {
