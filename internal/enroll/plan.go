@@ -28,7 +28,7 @@ type Facts struct {
 	PAMChecked              bool                                     `json:"pam_checked"`
 	PAMUserEnvironment      bool                                     `json:"pam_user_environment"`
 	OwnedRunner             bool                                     `json:"owned_runner"`
-	EnrollmentRecorded      bool                                     `json:"enrollment_recorded,omitempty"`
+	EnrollmentID            string                                   `json:"enrollment_id,omitempty"`
 }
 type Plan struct {
 	Litestream      ToolAsset `json:"litestream"`

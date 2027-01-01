@@ -1353,7 +1353,9 @@ control store only when enrollment recorded its file identities and can still
 prove that the files match and both the committed generation and the store
 revision are zero. Undo can be run again after it stopped. An empty store
 directory then counts as removed; a changed or partly removed store still
-refuses.
+refuses. Admission files left by a stopped undo must still be the recorded
+directory and lock. Undo removes only the enrollment that the operator
+confirmed, not one created while the prompt waited.
 
 ### Client and host builds match
 

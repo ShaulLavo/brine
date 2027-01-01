@@ -63,16 +63,35 @@ func (h *host) bindAdmission() error {
 	return nil
 }
 
-// forgetRemovedAdmission drops the recorded admission once an earlier undo has
-// started to delete it, which happens only after the runner is gone. The state
-// file is deleted first, and file records still guard whatever is left.
-func (h *host) forgetRemovedAdmission() {
-	if h.r.Journal.Phase != Undoing || h.r.Journal.Intents["user"] {
-		return
+// admissionRemovalStarted reports that an earlier undo, past the runner, began
+// to delete admission. The state file goes first. Whatever is left must still
+// be the recorded directory and lock.
+func (h *host) admissionRemovalStarted() (bool, error) {
+	if h.r.Admission == nil || h.r.Journal.Phase != Undoing || h.r.Journal.Intents["user"] {
+		return false, nil
 	}
-	if _, err := os.Lstat(admissionDir + "/state.json"); errors.Is(err, os.ErrNotExist) {
-		h.r.Admission = nil
+	if _, err := os.Lstat(admissionDir + "/state.json"); !errors.Is(err, os.ErrNotExist) {
+		return false, nil
 	}
+	if err := protectedParents(admissionDir); err != nil {
+		return false, err
+	}
+	directory, err := admissionNode(admissionDir, true)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	lock, err := admissionNode(admissionDir+"/lock", false)
+	lockRemoved := errors.Is(err, os.ErrNotExist)
+	if err != nil && !lockRemoved {
+		return false, err
+	}
+	if directory != h.r.Admission.Directory || !lockRemoved && lock != h.r.Admission.Lock {
+		return false, admission.ErrInconsistent
+	}
+	return true, nil
 }
 
 func (h *host) requireFreshAdmission(ctx context.Context) error {
@@ -81,6 +100,9 @@ func (h *host) requireFreshAdmission(ctx context.Context) error {
 			return nil
 		}
 		return admission.ErrInconsistent
+	}
+	if started, err := h.admissionRemovalStarted(); started || err != nil {
+		return err
 	}
 	if err := h.bindAdmission(); err != nil {
 		return err
@@ -136,6 +158,9 @@ func (h *host) acquireUndoAdmission(ctx context.Context) error {
 	if h.r.Admission == nil || h.undoLease != nil {
 		return nil
 	}
+	if started, err := h.admissionRemovalStarted(); started || err != nil {
+		return err
+	}
 	acquire := h.acquireAdmission
 	if acquire == nil {
 		acquire = h.acquireProductionUndoAdmission
@@ -177,10 +202,12 @@ func (h *host) releaseUndoAdmission() error {
 }
 
 func (h *host) undoAdmission(context.Context) error {
-	if h.r.Admission != nil {
-		if err := h.bindAdmission(); err != nil {
-			return err
-		}
+	started, err := h.admissionRemovalStarted()
+	if err == nil && !started && h.r.Admission != nil {
+		err = h.bindAdmission()
+	}
+	if err != nil {
+		return err
 	}
 	if err := h.releaseUndoAdmission(); err != nil {
 		return err

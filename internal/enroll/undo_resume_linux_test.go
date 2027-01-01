@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -129,8 +130,27 @@ func (l localHost) RunInput(ctx context.Context, c localexec.Command) (localexec
 func clientUndo(t *testing.T) (*operatorFake, error) {
 	t.Helper()
 	o, f := fakeClientOptions(t)
+	return f, runClientUndo(t, o, f, strings.NewReader("fixture\n"))
+}
+
+func runClientUndo(t *testing.T, o Options, f *operatorFake, input io.Reader) error {
+	t.Helper()
 	o.Undo = true
-	return f, Client{Runner: localHost{f, t}, Input: strings.NewReader("fixture\n"), Output: &bytes.Buffer{}, Terminal: true}.Run(t.Context(), o)
+	return Client{Runner: localHost{f, t}, Input: input, Output: &bytes.Buffer{}, Terminal: true}.Run(t.Context(), o)
+}
+
+// beforeAnswer runs change while the confirmation prompt waits for its answer.
+type beforeAnswer struct {
+	change func()
+	answer io.Reader
+}
+
+func (b *beforeAnswer) Read(p []byte) (int, error) {
+	if b.change != nil {
+		b.change()
+		b.change = nil
+	}
+	return b.answer.Read(p)
 }
 
 // enrollSteps runs the named production steps of a first enrollment.
@@ -142,6 +162,23 @@ func enrollSteps(t *testing.T, names ...string) (*host, error) {
 	h := &host{exec: localexec.ExecRunner{}, r: hostRecord{ID: "fixture", UID: 1234, Files: map[string]ownedFile{}, Dirs: map[string]ownedDir{}, Packages: []Package{{"passt", "0.1"}}}}
 	steps := slices.DeleteFunc(h.steps(), func(s Step) bool { return !slices.Contains(names, s.Name) })
 	return h, Apply(t.Context(), h, &h.r.Journal, steps)
+}
+
+// failPackageStep leaves the partial enrollment of a host whose package
+// database was locked for a moment.
+func failPackageStep(t *testing.T) *host {
+	t.Helper()
+	if err := os.WriteFile(lockedPackages, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := enrollSteps(t, "ssh-layout", "mask", "packages")
+	if err == nil || !strings.Contains(err.Error(), "packages") {
+		t.Fatalf("enrollment did not fail in the package step: %v", err)
+	}
+	if err := os.Remove(lockedPackages); err != nil {
+		t.Fatal(err)
+	}
+	return h
 }
 
 func requireAbsent(t *testing.T, paths ...string) {
@@ -171,19 +208,57 @@ func TestClientUndoAfterFailedPackageStep(t *testing.T) {
 	if !inPrivateRoot(t) {
 		return
 	}
-	if err := os.WriteFile(lockedPackages, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := enrollSteps(t, "ssh-layout", "mask", "packages"); err == nil || !strings.Contains(err.Error(), "packages") {
-		t.Fatalf("enrollment did not fail in the package step: %v", err)
-	}
-	if err := os.Remove(lockedPackages); err != nil {
-		t.Fatal(err)
-	}
+	failPackageStep(t)
 	if _, err := clientUndo(t); err != nil {
 		t.Fatalf("undo after a failed package step: %v", err)
 	}
 	requireAbsent(t, recordDir, sshDir, maskedCaddy, packageMarker)
+}
+
+func TestClientUndoKeepsUnreadableTarget(t *testing.T) {
+	if !inPrivateRoot(t) {
+		return
+	}
+	failPackageStep(t)
+	o, f := fakeClientOptions(t)
+	path := filepath.Join(o.ConfigDir, o.Name+".json")
+	if err := errors.Join(os.Mkdir(o.ConfigDir, 0700), os.WriteFile(path, []byte(`{"name":"fixture"`), 0600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := runClientUndo(t, o, f, strings.NewReader("fixture\n")); err == nil || hasEnrollmentAction(f, "undo") {
+		t.Fatalf("undo went past an unreadable target: %v", err)
+	}
+	for _, kept := range []string{path, recordDir, maskedCaddy} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// The confirmed enrollment is undone and another one fails on the same host
+// while the prompt waits.
+func TestClientUndoRefusesReplacedEnrollment(t *testing.T) {
+	if !inPrivateRoot(t) {
+		return
+	}
+	failPackageStep(t)
+	o, f := fakeClientOptions(t)
+	input := &beforeAnswer{answer: strings.NewReader("fixture\n"), change: func() {
+		if _, err := HostOperation(t.Context(), HostRequest{Action: "undo", IdentityKey: make([]byte, 32)}); err != nil {
+			t.Fatal(err)
+		}
+		h := failPackageStep(t)
+		h.r.ID = "other"
+		if err := h.Save(h.r.Journal); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := runClientUndo(t, o, f, input); err == nil {
+		t.Fatal("undo removed an enrollment that was never confirmed")
+	}
+	if record, err := readRecord(); err != nil || record.ID != "other" || record.Journal.Phase != Applying {
+		t.Fatalf("replaced enrollment changed: %+v %v", record.Journal, err)
+	}
 }
 
 // The first undo removes the runner and then finds the package database locked.
@@ -247,6 +322,37 @@ func TestUndoResumesInterruptedAdmissionRemoval(t *testing.T) {
 			t.Fatalf("undo after removing %q: %v", removed, err)
 		}
 		requireAbsent(t, recordDir, admissionDir)
+	}
+}
+
+func TestUndoKeepsReplacedAdmissionLock(t *testing.T) {
+	undoKeepsReplacement(t, admissionDir+"/lock", func(path string) error { return os.WriteFile(path, nil, 0644) })
+}
+
+func TestUndoKeepsReplacedAdmissionDirectory(t *testing.T) {
+	undoKeepsReplacement(t, admissionDir, func(path string) error { return os.Mkdir(path, 0755) })
+}
+
+// undoKeepsReplacement interrupts undo after the admission state file is gone
+// and puts someone else's object where the recorded one was.
+func undoKeepsReplacement(t *testing.T, path string, create func(string) error) {
+	t.Helper()
+	if !inPrivateRoot(t) {
+		return
+	}
+	h, err := enrollSteps(t, "admission")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.r.Journal.Phase = Undoing
+	if err := errors.Join(h.Save(h.r.Journal), os.Remove(admissionDir+"/state.json"), os.Rename(path, "/var/lib/moved"), create(path)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := HostOperation(t.Context(), HostRequest{Action: "undo", IdentityKey: make([]byte, 32)}); err == nil {
+		t.Errorf("undo accepted a replaced %s", path)
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Errorf("replacement removed: %v", err)
 	}
 }
 
