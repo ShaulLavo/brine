@@ -107,6 +107,50 @@ func TestSQLiteCompletionFaultsReadBackJoinedOutcome(t *testing.T) {
 	assertSQLiteFenceProtected(t, other, p.intent.Fence)
 }
 
+// A preparation that stopped after its upload never completed, so only its
+// journal holds the source. A successor still finishes it without a second
+// upload. The unfinished attempt itself never becomes a restore point.
+func TestSQLiteSupersedeFinishesInterruptedUpload(t *testing.T) {
+	for name, interrupt := range map[string]func(*prepFixture) (*prepHost, sqliteprep.Journal){
+		"snapshot check failed": func(fx *prepFixture) (*prepHost, sqliteprep.Journal) {
+			host := newPrepHost(fx, false)
+			host.fail = "verify"
+			return host, nil
+		},
+		"LTX completion lost": func(fx *prepFixture) (*prepHost, sqliteprep.Journal) {
+			return newPrepHost(fx, true), &faultJournal{SQLitePreparationJournal: fx.journal(), complete: "before"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) { testSupersedeInterruptedUpload(t, interrupt) })
+	}
+}
+
+func testSupersedeInterruptedUpload(t *testing.T, interrupt func(*prepFixture) (*prepHost, sqliteprep.Journal)) {
+	fx := newPrepFixture(t)
+	first, journal := interrupt(fx)
+	p, _, err := fx.prepare(first, journal, prepID("1"), "")
+	if !errors.Is(err, sqliteprep.ErrRecovery) || fx.state(p.OperationID) != ops.RecoveryRequired {
+		t.Fatalf("interrupted upload: %v %s", err, fx.state(p.OperationID))
+	}
+	host := newPrepHostStopped(fx)
+	if _, _, err = fx.prepare(host, nil, prepID("2"), prepID("1")); err != nil {
+		t.Fatalf("supersede: %v", err)
+	}
+	q := fx.preparation(prepID("2"))
+	if q.intent.Mode != sqliteprep.SupersedeReverify || q.point.Source.Point.ID != prepID("1") || host.called("upload") || host.called("barrier") {
+		t.Fatalf("supersede did not reuse the upload: %+v %v", q.intent, host.calls)
+	}
+	if _, _, err = fx.abandon(newPrepHostStopped(fx), nil, prepID("2")); err != nil {
+		t.Fatalf("abandon: %v", err)
+	}
+	if _, err = fx.s.ReadSQLiteRestoreSelection(t.Context(), fx.app, "", prepID("1")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unfinished preparation selected as a restore point: %v", err)
+	}
+	if _, err = fx.s.ReadSQLitePreparedSource(t.Context(), fx.app, "", prepID("2")); err != nil {
+		t.Fatalf("completed preparation lost: %v", err)
+	}
+}
+
 func TestSQLiteAbandonReleasesOnlyOriginalFence(t *testing.T) {
 	fx := newPrepFixture(t)
 	prepare, _ := fx.prepared(prepID("1"))
