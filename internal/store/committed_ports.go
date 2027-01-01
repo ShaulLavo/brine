@@ -69,10 +69,24 @@ func controlUDPRelease(p plan.Plan, units []target.Unit, incarnation string) *ta
 	return &target.ControlUDPRelease{Incarnation: incarnation, PlanID: p.Hash, Units: units, Publication: target.UDPPublication{BindAddress: a.Endpoint.BindAddress, HostPort: a.Endpoint.HostPort, ContainerPort: a.ContainerPort, NetworkMode: "pasta"}}
 }
 
-// foreignPending reports an unfinished app or global mutation outside the
+// foreignPending reports an unsettled app or global mutation outside the
 // observing operation family. Such a mutation may still move the head.
 func foreignPending(ctx context.Context, tx *sql.Tx, app string, own map[string]bool) (bool, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT id FROM operations WHERE (app=? OR app='') AND state NOT IN ('succeeded','failed','rolled_back')", app)
+	unfinished, err := foreignUnfinished(ctx, tx, app, own)
+	if err != nil || unfinished {
+		return unfinished, err
+	}
+	err = checkRecoveryQuiet(ctx, tx, app, own)
+	// One app's unreadable receipt must not fail the whole host's inventory.
+	if errors.Is(err, ErrConflict) || errors.As(err, new(*IntegrityError)) {
+		return true, nil
+	}
+	return false, err
+}
+
+func foreignUnfinished(ctx context.Context, tx *sql.Tx, app string, own map[string]bool) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM operations WHERE (app=? OR app='')
+		AND state NOT IN ('succeeded','failed','rolled_back','recovery_required')`, app)
 	if err != nil {
 		return false, err
 	}
