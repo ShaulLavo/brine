@@ -28,6 +28,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/replication"
 	"github.com/ShaulLavo/brine/internal/result"
 	"github.com/ShaulLavo/brine/internal/secrets"
+	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/sqliteprep"
 	"github.com/ShaulLavo/brine/internal/systemd"
 	"github.com/ShaulLavo/brine/internal/target"
@@ -273,4 +274,18 @@ func closeRuntimeResources(closers []func() error) error {
 		failures = append(failures, closers[i]())
 	}
 	return errors.Join(failures...)
+}
+
+// deploymentSite reads the policy again when the route is published.
+func deploymentSite(loader PolicyLoader) func(context.Context, policy.Desired, target.Port, caddy.State) (caddy.Site, error) {
+	return func(ctx context.Context, d policy.Desired, port target.Port, committed caddy.State) (caddy.Site, error) {
+		if port > 65535 {
+			return caddy.Site{}, result.New(result.Conflict, nil)
+		}
+		p, err := loader.Load(ctx)
+		if err != nil {
+			return caddy.Site{}, err
+		}
+		return caddy.DeploymentSite(App(d), p, spec.Port(port), committed)
+	}
 }

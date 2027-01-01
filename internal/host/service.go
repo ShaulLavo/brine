@@ -188,20 +188,6 @@ func previousRefused(state plan.BrineState, app spec.Name, pol policy.Policy) bo
 	})
 }
 
-// deploymentSite reads the policy again when the route is published.
-func deploymentSite(loader PolicyLoader) func(context.Context, policy.Desired, target.Port, caddy.State) (caddy.Site, error) {
-	return func(ctx context.Context, d policy.Desired, port target.Port, committed caddy.State) (caddy.Site, error) {
-		if port > 65535 {
-			return caddy.Site{}, result.New(result.Conflict, nil)
-		}
-		p, err := loader.Load(ctx)
-		if err != nil {
-			return caddy.Site{}, err
-		}
-		return caddy.DeploymentSite(App(d), p, spec.Port(port), committed)
-	}
-}
-
 // routingFacts describes routes that are already deployed, so today's policy
 // does not decide whether they may stay. The planner compares each recorded file
 // hash with the live files, and Caddy publication compares the rendered bytes.
