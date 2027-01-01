@@ -79,8 +79,8 @@ func (e *Executor) inspectRecovery(ctx context.Context, op Operation, p plan.Pla
 	if p.UDP != nil && udpCompensationEvents(events) {
 		return e.inspectUDPCompensation(ctx, op, p, d, events, r)
 	}
-	if p.UDP != nil && (p.Lifecycle == plan.StartApp || p.Lifecycle == plan.StopApp || p.Lifecycle == plan.RestartApp) {
-		return e.inspectUDPLifecycle(ctx, op, p, d, events, r)
+	if p.Lifecycle != "" {
+		return e.inspectLifecycle(ctx, op, p, d, events, r)
 	}
 	if op.State.IsTerminal() {
 		return r, nil
@@ -374,7 +374,7 @@ func (e *Executor) Recover(ctx context.Context, r Recovery) error {
 	}
 	switch r.Action {
 	case ResumeForward:
-		if x.plan.UDP != nil && (x.plan.Lifecycle == plan.StartApp || x.plan.Lifecycle == plan.StopApp || x.plan.Lifecycle == plan.RestartApp) {
+		if x.plan.Lifecycle == plan.StartApp || x.plan.Lifecycle == plan.StopApp || x.plan.Lifecycle == plan.RestartApp {
 			return x.lifecycle(ctx, r.completed)
 		}
 		if x.plan.Lifecycle == plan.ReviseReplica {

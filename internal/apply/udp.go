@@ -39,6 +39,8 @@ func (x *execution) checkUDP(ctx context.Context) error {
 	if x.executor.UDPChecks == nil {
 		return errors.New("UDP proof adapter required")
 	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(x.desired.Health.StartupDeadlineSeconds)*time.Second)
+	defer cancel()
 	return x.executor.UDPChecks.Ready(ctx, x.id, x.plan, false)
 }
 func (x *execution) checkUDPRetired(ctx context.Context) error {

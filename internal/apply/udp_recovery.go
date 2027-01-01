@@ -10,6 +10,7 @@ import (
 	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/policy"
 	"github.com/ShaulLavo/brine/internal/quadlet"
+	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/systemd"
 )
 
@@ -170,12 +171,15 @@ func lifecycleSteps(p plan.Plan) []string {
 		steps = append(steps, "stop_unit")
 	}
 	if p.Lifecycle != plan.StopApp {
-		steps = append(steps, "reload_units", "start_unit", "check_direct", "check_udp")
+		steps = append(steps, "reload_units", "start_unit", "check_direct")
+	}
+	if p.Lifecycle != plan.StopApp && p.UDP != nil {
+		steps = append(steps, "check_udp")
 	}
 	return steps
 }
-func (e *Executor) inspectUDPLifecycle(ctx context.Context, op Operation, p plan.Plan, d policy.Desired, events []Event, r Recovery) (Recovery, error) {
-	if op.State.IsTerminal() || p.Hash != op.PlanID || !desiredMatches(p, d) || len(p.Conflicts) != 0 || e.Facts == nil || e.Releases == nil || e.UDPChecks == nil {
+func (e *Executor) inspectLifecycle(ctx context.Context, op Operation, p plan.Plan, d policy.Desired, events []Event, r Recovery) (Recovery, error) {
+	if op.State.IsTerminal() || p.Hash != op.PlanID || !desiredMatches(p, d) || len(p.Conflicts) != 0 || e.Facts == nil || e.Releases == nil || p.UDP != nil && e.UDPChecks == nil {
 		return r, nil
 	}
 	steps := lifecycleSteps(p)
@@ -202,6 +206,12 @@ func (e *Executor) inspectUDPLifecycle(ctx context.Context, op Operation, p plan
 	probe, cancel := context.WithTimeout(ctx, e.effectTimeout())
 	defer cancel()
 	x := &execution{executor: e, id: op.ID, plan: p, desired: d, state: op.State, writerStartOwners: r.resolutionOwners}
+	// Other commands may have run since, so a resolution never starts or stops
+	// the app. It closes a stop, and any other command once the app runs.
+	if len(r.resolutionOwners) > 0 && p.Lifecycle == plan.StopApp {
+		r.execution, r.Action = x, FinishSucceeded
+		return r, nil
+	}
 	var err error
 	x.facts, err = e.Facts.Read(probe, FactsPurposeRecovery)
 	if err != nil {
@@ -221,7 +231,8 @@ func (e *Executor) inspectUDPLifecycle(ctx context.Context, op Operation, p plan
 	if err != nil {
 		return r, err
 	}
-	if !reflect.DeepEqual(d, x.previousDesired) {
+	// The release keeps the policy it was deployed under; the plan has today's.
+	if !reflect.DeepEqual(d, x.previousDesired.UnderPolicyOf(d, spec.App{Resources: &spec.Resources{}})) {
 		return r, nil
 	}
 	hash, known := observedUnitHash(x.facts, p.App, p.App+".container")
@@ -233,10 +244,16 @@ func (e *Executor) inspectUDPLifecycle(ctx context.Context, op Operation, p plan
 		return r, err
 	}
 	r.execution = x
-	if !r.completed[r.Step] && !x.resolveUDPLifecycleBoundary(probe, &r) {
+	if len(r.resolutionOwners) > 0 {
+		if x.waitWriter(probe) == writerRunning && x.check(ctx, d, p.HostPort, false) == nil && (p.UDP == nil || x.checkUDP(ctx) == nil) {
+			r.Action = FinishSucceeded
+		}
 		return r, nil
 	}
-	if r.Step == "stop_unit" && p.Lifecycle == plan.StopApp && x.waitWriter(probe) != writerStopped {
+	if !r.completed[r.Step] && !x.resolveLifecycleBoundary(probe, &r) {
+		return r, nil
+	}
+	if r.completed["stop_unit"] && p.Lifecycle == plan.StopApp && x.waitWriter(probe) != writerStopped {
 		return r, nil
 	}
 	r.Action = ResumeForward
@@ -280,17 +297,15 @@ func udpForwardStep(steps []string, index int, last stepPayload) (int, string, b
 	}
 	return index, last.Step, true
 }
-func (x *execution) resolveUDPLifecycleBoundary(ctx context.Context, r *Recovery) bool {
+func (x *execution) resolveLifecycleBoundary(ctx context.Context, r *Recovery) bool {
 	switch r.Step {
-	case "preflight", "check_direct", "check_udp":
+	case "preflight", "reload_units", "check_direct", "check_udp":
 		return true
 	case "start_unit", "stop_unit":
-		if x.reconcileUnknown(ctx, r.Step) != applied {
-			return false
-		}
-		r.completed[r.Step] = true
-		r.resolved = true
-		return true
+		outcome := x.reconcileUnknown(ctx, r.Step)
+		r.resolved = outcome == applied
+		r.completed[r.Step] = r.resolved
+		return r.resolved || outcome == notApplied
 	default:
 		return false
 	}

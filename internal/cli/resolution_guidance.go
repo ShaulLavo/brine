@@ -7,9 +7,10 @@ import (
 	"strings"
 
 	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/plan"
 )
 
-func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, complete bool) string {
+func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, complete bool, lifecycle plan.ChangeKind) string {
 	if op.State == ops.LaunchUnknown {
 		return fmt.Sprintf("Operation %s launch outcome is not known; do not relaunch. Inspect launch uncertainty with: %s", op.ID, f.command("reconcile", "--dry-run"))
 	}
@@ -22,6 +23,9 @@ func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, co
 	if op.State == ops.RolledBack && previousLeftStopped(events) {
 		return "The previous release was left stopped because the policy doesn't allow it. Allow it again and run: " + f.command("start", op.App) + " Or deploy a version that the policy allows."
 	}
+	if op.State == ops.Succeeded && lifecycle == plan.StopApp {
+		return "This resolve closed the receipt of a stop." + resolveNote(f, op.App, lifecycle)
+	}
 	if op.State != ops.RecoveryRequired {
 		return ""
 	}
@@ -29,9 +33,21 @@ func recoveryGuidance(f operationFlags, op ops.Operation, events []ops.Event, co
 		return "Inspect affected app operation status; preview remaining recovery with: " + f.command("reconcile", "--dry-run")
 	}
 	if complete && resolutionPrefixSupported(op, events) {
-		return "Inspect supported recovery with: " + f.command("resolve", op.ID)
+		return "Inspect supported recovery with: " + f.command("resolve", op.ID) + resolveNote(f, op.App, lifecycle)
 	}
 	return "Inspect the full recorded history and live app state; supported automatic resolution is not established for this receipt."
+}
+
+// resolveNote names the command that does what resolve leaves undone.
+func resolveNote(f operationFlags, app string, lifecycle plan.ChangeKind) string {
+	switch lifecycle {
+	case plan.StartApp, plan.RestartApp:
+		return " It does not start the app, which has to run first: " + f.command("start", app)
+	case plan.StopApp:
+		return " It does not stop the app. If the app is still running, stop it with: " + f.command("stop", app)
+	default:
+		return ""
+	}
 }
 
 // familyGuidance never suggests a resolve the host would refuse. A settled or
@@ -76,6 +92,8 @@ func resolutionPrefixSupported(op ops.Operation, events []ops.Event) bool {
 		return false
 	}
 	paths := [][]string{
+		{"preflight", "stop_unit", "reload_units", "start_unit", "check_direct", "check_udp"},
+		{"preflight", "reload_units", "start_unit", "check_direct", "check_udp"},
 		{"preflight", "pull_image", "verify_image", "ensure_secrets", "stage_unit", "quiesce_old", "install_unit", "reload_units", "start_unit", "check_direct", "publish_route", "check_routed", "commit"},
 		{"preflight", "withdraw_route", "stop_unit", "remove_unit", "reload_units", "retire_app"},
 		{"preflight", "prepare_udp", "withdraw_route", "stop_unit", "remove_unit", "reload_units", "check_udp_retired", "retire_app"},

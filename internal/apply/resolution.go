@@ -54,6 +54,9 @@ func (e *Executor) InspectResolution(ctx context.Context, successor, source Oper
 			return refused, nil
 		}
 	}
+	if p.Lifecycle == plan.StartApp || p.Lifecycle == plan.StopApp || p.Lifecycle == plan.RestartApp {
+		projected.State = Checking
+	}
 	r, err := e.inspectRecovery(ctx, projected, p, d, originalEvents, owners)
 	if err != nil || r.Action == RequireRecovery {
 		return r, err

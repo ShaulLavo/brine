@@ -55,6 +55,8 @@ type Status struct {
 	NextCursor uint64           `json:"next_cursor"`
 	Outcome    *ops.TaskOutcome `json:"outcome,omitempty"`
 	ResolvedBy *ops.Resolution  `json:"resolved_by,omitempty"`
+	// Lifecycle names the command of a receipt to resolve or of a finished resolve.
+	Lifecycle plan.ChangeKind `json:"lifecycle,omitempty"`
 }
 type Service struct {
 	Store     Store
@@ -187,7 +189,14 @@ func (s Service) Operation(ctx context.Context, id string, cursor uint64) (Statu
 			return Status{}, err
 		}
 	}
-	return Status{Operation: op, Events: events, NextCursor: next, Outcome: outcome, ResolvedBy: resolvedBy}, nil
+	status := Status{Operation: op, Events: events, NextCursor: next, Outcome: outcome, ResolvedBy: resolvedBy}
+	if op.PlanID != "" && (op.State == ops.RecoveryRequired || op.Kind == ops.Resolve && op.State == ops.Succeeded) {
+		// The receipt stays readable without its plan.
+		if p, _, err := s.Store.LoadPlan(ctx, op.PlanID); err == nil {
+			status.Lifecycle = p.Lifecycle
+		}
+	}
+	return status, nil
 }
 
 var planIDPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)

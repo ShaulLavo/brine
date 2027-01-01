@@ -10,6 +10,7 @@ import (
 
 	"github.com/ShaulLavo/brine/internal/jobs"
 	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/plan"
 	"github.com/ShaulLavo/brine/internal/result"
 )
 
@@ -77,13 +78,13 @@ func TestResolutionOperationStatusClosedLink(t *testing.T) {
 func TestOperationStatusResolvedByRoundTrip(t *testing.T) {
 	now := time.Now().UTC()
 	source := ops.Operation{ID: "source", PlanID: "sha256:" + strings.Repeat("a", 64), Kind: ops.Deploy, App: "hello", State: ops.RecoveryRequired, CreatedAt: now, UpdatedAt: now}
-	status := jobs.Status{Operation: source, Events: []ops.Event{}, ResolvedBy: &ops.Resolution{ID: "successor", State: ops.Succeeded}}
+	status := jobs.Status{Operation: source, Events: []ops.Event{}, ResolvedBy: &ops.Resolution{ID: "successor", State: ops.Succeeded}, Lifecycle: plan.RemoveApp}
 	raw, err := json.Marshal(result.Success("brine host operation", status))
 	if err != nil {
 		t.Fatal(err)
 	}
 	response, err := DecodeResponse(raw, "operation")
-	if err != nil || *response.Data.(jobs.Status).ResolvedBy != *status.ResolvedBy {
+	if err != nil || *response.Data.(jobs.Status).ResolvedBy != *status.ResolvedBy || response.Data.(jobs.Status).Lifecycle != plan.RemoveApp {
 		t.Fatal(response, err)
 	}
 	for name, mutate := range map[string]func(*jobs.Status){

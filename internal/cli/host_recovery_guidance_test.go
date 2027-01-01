@@ -25,7 +25,7 @@ func TestHostRecoveryPendingGuidanceNamesTheRetryForTheKind(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			guidance := recoveryGuidance(flags, tc.op, events, true)
+			guidance := recoveryGuidance(flags, tc.op, events, true, "")
 			if !strings.Contains(guidance, "brine reconcile --dry-run --target vps") || !strings.Contains(guidance, "brine reconcile --target vps") || !strings.Contains(guidance, tc.want) || strings.Contains(guidance, tc.refuse) {
 				t.Fatalf("guidance %q", guidance)
 			}
@@ -33,7 +33,7 @@ func TestHostRecoveryPendingGuidanceNamesTheRetryForTheKind(t *testing.T) {
 	}
 	other, _ := json.Marshal(ops.FailurePayload{Code: "lock_unavailable"})
 	op := ops.Operation{ID: "op1", Kind: ops.Deploy, App: "web", State: ops.Failed}
-	if guidance := recoveryGuidance(flags, op, []ops.Event{{Kind: "failure", Payload: other}}, true); guidance != "" {
+	if guidance := recoveryGuidance(flags, op, []ops.Event{{Kind: "failure", Payload: other}}, true, ""); guidance != "" {
 		t.Fatalf("unrelated failure guidance %q", guidance)
 	}
 }
@@ -52,13 +52,13 @@ func TestWorkerStartGuidanceNamesTheStageAndRetry(t *testing.T) {
 		{"reconcile", ops.Operation{ID: "op1", Kind: ops.Reconcile, State: ops.Failed}, "run: brine reconcile --target vps"},
 	}
 	for _, tc := range cases {
-		guidance := recoveryGuidance(flags, tc.op, events, true)
+		guidance := recoveryGuidance(flags, tc.op, events, true, "")
 		if !strings.Contains(guidance, "stage runner_storage") || !strings.Contains(guidance, "brine doctor --target vps") || !strings.Contains(guidance, tc.want) {
 			t.Errorf("%s guidance %q", tc.name, guidance)
 		}
 	}
 	queued := ops.Operation{ID: "op1", Kind: ops.Deploy, App: "web", State: ops.Queued}
-	if guidance := recoveryGuidance(flags, queued, events, true); guidance != "" {
+	if guidance := recoveryGuidance(flags, queued, events, true, ""); guidance != "" {
 		t.Fatalf("guidance before failure %q", guidance)
 	}
 }
