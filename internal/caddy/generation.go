@@ -688,7 +688,8 @@ func (m *Manager) prune(previous, current uint64) error {
 }
 
 // Restore validates a retained generation and points current back to it. Both
-// current and retained bytes must still match journaled hashes. A failed or
+// current and retained bytes must still match journaled hashes. The main config
+// may have changed since publication, because Caddy validates today's. A failed or
 // interrupted publication stops this handle; only reconciliation may continue.
 func (m *Manager) Restore(ctx context.Context, main []byte, installed, previous State) (err error) {
 	m.mu.Lock()
@@ -727,7 +728,11 @@ func (m *Manager) Restore(ctx context.Context, main []byte, installed, previous 
 		return err
 	}
 	name := "candidate-" + gen(previous.Generation) + ".caddy"
-	if err = m.restoreCandidate(name, candidate); err != nil {
+	// The saved candidate holds the main config of the publication. Replace it.
+	if err = m.root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err = m.write(name, candidate, 0600); err != nil {
 		return err
 	}
 	if err = m.syncDir("."); err != nil {
@@ -755,33 +760,6 @@ func (m *Manager) Restore(ctx context.Context, main []byte, installed, previous 
 		return &UnknownOutcomeError{Stage: "restore-reload", Cause: err}
 	}
 	return err
-}
-
-func (m *Manager) restoreCandidate(name string, candidate []byte) error {
-	err := m.write(name, candidate, 0600)
-	if !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	info, err := m.root.Lstat(name)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() > maxFileBytes {
-		return errors.New("caddy: unsafe restore candidate")
-	}
-	f, err := m.root.Open(name)
-	if err != nil {
-		return err
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
-	closeErr := f.Close()
-	if err != nil || closeErr != nil {
-		return errors.Join(err, closeErr)
-	}
-	if !bytes.Equal(data, candidate) {
-		return errors.New("caddy: restore candidate drift")
-	}
-	return nil
 }
 
 // SettleWithdrawal is forward reconciliation, not proof of a previous reload.
