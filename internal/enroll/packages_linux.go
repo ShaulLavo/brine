@@ -271,6 +271,11 @@ func (h *host) admitUndoControlStore(ctx context.Context, homeDir string, allowe
 		return errors.New("undo refused: control store proof is not untouched")
 	}
 	actual, err := h.inspectControlStore(ctx)
+	if err == nil && actual == nil && h.r.Journal.Phase == Undoing {
+		// An earlier undo emptied the store and stopped before recording it.
+		h.r.ControlStore = nil
+		return nil
+	}
 	if err != nil || actual == nil || actual.Partial || *actual != expected {
 		return errors.Join(errors.New("undo refused: control store changed after enrollment"), err)
 	}

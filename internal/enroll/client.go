@@ -324,8 +324,9 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	}
 	remoteCmd := prefix + dir + "/brine host enrollment --json"
 	confirmed := ""
+	var enrollmentID *string
 	call := func(action, key string, verifyOnly bool) ([]byte, error) {
-		data, err := json.Marshal(HostRequest{Action: action, IdentityKey: identityKey, DeployKey: key, Confirmed: confirmed, VerifyOnly: verifyOnly})
+		data, err := json.Marshal(HostRequest{Action: action, IdentityKey: identityKey, DeployKey: key, Confirmed: confirmed, VerifyOnly: verifyOnly, EnrollmentID: enrollmentID})
 		if err != nil {
 			return nil, err
 		}
@@ -347,12 +348,14 @@ func (c Client) Run(ctx context.Context, o Options) (err error) {
 	configPath := filepath.Join(o.ConfigDir, o.Name+".json")
 	if o.Undo {
 		existing, err := transport.LoadTarget(configPath)
-		if err != nil && !f.OwnedRunner {
+		_, statErr := os.Lstat(configPath) // A dangling link is not a missing target.
+		if err != nil && !f.OwnedRunner && (f.EnrollmentID == "" || !errors.Is(statErr, os.ErrNotExist)) {
 			return errors.New("undo needs the existing pinned target config or an operator-authenticated partial enrollment")
 		}
 		if err == nil && existing.PinnedHostKey != f.HostKey {
 			return errors.New("undo refused: host key changed")
 		}
+		enrollmentID = &f.EnrollmentID
 		fmt.Fprintln(c.Output, "Undo removes only recorded enrollment files, the verified Brine-created runner home/account and linger. Existing packages and services keep their original state. Drift aborts cleanup.")
 	} else {
 		plan, err := MakePlan(f)
@@ -553,6 +556,9 @@ type HostRequest struct {
 	Action      string `json:"action"`
 	IdentityKey []byte `json:"identity_key"`
 	DeployKey   string `json:"deploy_key"`
+	// EnrollmentID binds an undo to the enrollment the operator confirmed. It is
+	// empty when the probe found none and absent from older clients.
+	EnrollmentID *string `json:"enrollment_id,omitempty"`
 }
 
 func PublicKey(input string) (string, error) {

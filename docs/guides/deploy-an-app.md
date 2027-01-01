@@ -101,7 +101,7 @@ Use an admin destination that is `root@host`, or a user with non-interactive `su
 
    Brine prints the change list described above and waits. Type the target name to confirm. Enrollment refuses `--json`, `--no-input` and a non-terminal stdin, and `--yes` does not skip the confirmation.
 
-The client saves the target under `brine/targets` inside your user config directory. Pass `--config-dir` to every later command if you chose another directory. To remove the enrollment later, run the same `enroll` command with `--undo`.
+The client saves the target under `brine/targets` inside your user config directory. Pass `--config-dir` to every later command if you chose another directory. To remove the enrollment later, run the same `enroll` command with `--undo`. This also works when the first enrollment failed before a target was saved, and you can run it again if the undo itself stopped.
 
 ## Find the policy file
 

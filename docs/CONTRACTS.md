@@ -1359,7 +1359,13 @@ fixed runner state directory. The dispatcher has no bootstrap operation.
 Ordinary store openers require the current schema. Enrollment undo removes a
 control store only when enrollment recorded its file identities and can still
 prove that the files match and both the committed generation and the store
-revision are zero.
+revision are zero. Undo can be run again after it stopped. An empty store
+directory then counts as removed; a changed or partly removed store still
+refuses. Admission files left by a stopped undo must still be the recorded
+directory and lock. Undo removes only the enrollment that the operator
+confirmed, not one created while the prompt waited, even if the host had none
+before. Without a runner on the host, a saved target that exists but can't be
+read or decoded stops undo and is kept.
 
 ### Client and host builds match
 
