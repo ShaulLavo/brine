@@ -206,10 +206,12 @@ func checkReviewScopeQuiet(ctx context.Context, tx *sql.Tx, app string) error {
 	if blocked {
 		return ErrConflict
 	}
-	return checkRecoveryQuiet(ctx, tx, app)
+	return checkRecoveryQuiet(ctx, tx, app, nil)
 }
 
-func checkRecoveryQuiet(ctx context.Context, tx *sql.Tx, app string) error {
+// checkRecoveryQuiet refuses while a recovery_required receipt outside own has
+// no settled successor. The receipt itself never changes.
+func checkRecoveryQuiet(ctx context.Context, tx *sql.Tx, app string, own map[string]bool) error {
 	settledRoots := map[string]bool{}
 	settledPreps := map[string]bool{}
 	afterID := ""
@@ -221,7 +223,7 @@ func checkRecoveryQuiet(ctx context.Context, tx *sql.Tx, app string) error {
 		if len(page) == 0 {
 			return nil
 		}
-		if err := checkRecoveryCandidatePage(ctx, tx, page, settledRoots, settledPreps); err != nil {
+		if err := checkRecoveryCandidatePage(ctx, tx, page, own, settledRoots, settledPreps); err != nil {
 			return err
 		}
 		if len(page) < recoveryCandidatePageSize {
@@ -231,8 +233,11 @@ func checkRecoveryQuiet(ctx context.Context, tx *sql.Tx, app string) error {
 	}
 }
 
-func checkRecoveryCandidatePage(ctx context.Context, tx *sql.Tx, page []recoveryCandidate, settledRoots, settledPreps map[string]bool) error {
+func checkRecoveryCandidatePage(ctx context.Context, tx *sql.Tx, page []recoveryCandidate, own, settledRoots, settledPreps map[string]bool) error {
 	for _, candidate := range page {
+		if own[candidate.op.ID] {
+			continue
+		}
 		resolved, err := recoveryCandidateResolved(ctx, tx, candidate, settledRoots, settledPreps)
 		if err != nil {
 			return err

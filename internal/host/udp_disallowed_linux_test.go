@@ -75,6 +75,14 @@ type disallowedRig struct {
 
 func disallowedPolicy(t *testing.T, ceiling, grantPorts string) policy.Policy {
 	t.Helper()
+	if grantPorts == "" {
+		return grantedPolicy(t, ceiling, "")
+	}
+	return grantedPolicy(t, ceiling, strings.Replace(udpGrant, "min = 4433", "min = "+grantPorts, 1))
+}
+
+func grantedPolicy(t *testing.T, ceiling, grant string) policy.Policy {
+	t.Helper()
 	raw, err := os.ReadFile("../policy/testdata/operator.toml")
 	if err != nil {
 		t.Fatal(err)
@@ -82,10 +90,7 @@ func disallowedPolicy(t *testing.T, ceiling, grantPorts string) policy.Policy {
 	raw = bytes.ReplaceAll(raw, []byte("Registry.Example.com:5000"), []byte("ghcr.io"))
 	raw = bytes.Replace(raw, []byte("schema_version = 1\n"), []byte("schema_version = 1\ncaddy_port = 443\n"), 1)
 	raw = bytes.Replace(raw, []byte(memory), []byte(ceiling), 1)
-	if grantPorts != "" {
-		raw = append(raw, strings.Replace(udpGrant, "min = 4433", "min = "+grantPorts, 1)...)
-	}
-	p, err := policy.Parse(raw)
+	p, err := policy.Parse(append(raw, grant...))
 	if err != nil {
 		t.Fatal(err)
 	}

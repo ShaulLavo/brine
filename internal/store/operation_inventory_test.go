@@ -3,10 +3,13 @@
 package store
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ShaulLavo/brine/internal/ops"
 	"github.com/ShaulLavo/brine/internal/plan"
+	"github.com/ShaulLavo/brine/internal/policy"
+	"github.com/ShaulLavo/brine/internal/spec"
 	"github.com/ShaulLavo/brine/internal/target"
 )
 
@@ -149,4 +152,141 @@ func TestOperationInventoryRejectsFailedResolverOverUnresolvedRemoval(t *testing
 	if _, err := s.OperationInventoryState(t.Context(), resolver.ID, removal.Hash); err == nil {
 		t.Fatal("failed resolver accepted over unresolved removal")
 	}
+}
+
+// addSecondUDPApp commits another UDP app next to hello and keeps both running.
+func addSecondUDPApp(t *testing.T, s *Store) {
+	t.Helper()
+	in := udpStoreInput(t)
+	head, err := s.CurrentRelease(t.Context(), "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in = udpCommittedInput(t, s, in, head)
+	in.Desired.Name, in.Desired.Domains = "other", []spec.Domain{"other.example.com"}
+	in.Desired.UDP.Grant.App = "other"
+	in.Desired.UDP.Grant.HostPorts = policy.PortRange{Min: 4434, Max: 4434}
+	op, p := saveUDPOperation(t, s, in, "create-other")
+	if err := s.PrepareUDP(t.Context(), op.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	advanceUDPOpToCommitting(t, s, op.ID)
+	if err := s.CommitRelease(t.Context(), p.App, udpStoredRelease(t, op, p, in.Desired)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(t.Context(), op.ID, ops.Succeeded); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An operation hides its app's committed head until it is settled, not forever.
+// Only a settled successor settles a recovery_required receipt.
+func TestInventoryHidesTheCommittedHeadOnlyWhileUnsettled(t *testing.T) {
+	s, _, create, removing, _ := removalObservation(t)
+	if err := s.SetOperationState(t.Context(), removing.ID, ops.Failed); err != nil {
+		t.Fatal(err)
+	}
+	addSecondUDPApp(t, s)
+	expect := func(step, want string) {
+		t.Helper()
+		state, err := s.InventoryState(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		visible := []string{}
+		for _, app := range state.Apps {
+			if app.Status == target.KnownStatus && app.UDP != nil && app.PortReservation != nil {
+				visible = append(visible, app.Name)
+			}
+		}
+		if got := strings.Join(visible, " "); got != want {
+			t.Fatalf("%s: visible heads %q, want %q", step, got, want)
+		}
+	}
+	start := func(intent ops.Intent, key string) ops.Operation {
+		t.Helper()
+		op, _, err := s.CreateOperation(t.Context(), intent, "udp-test", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return op
+	}
+	move := func(op ops.Operation, states ...ops.State) {
+		t.Helper()
+		for _, state := range states {
+			if err := s.SetOperationState(t.Context(), op.ID, state); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	expect("nothing pending", "hello other")
+	source := start(ops.Intent{Kind: ops.Deploy, PlanID: create.Hash}, "interrupted")
+	expect("open deploy", "other")
+	move(source, ops.Preflight, ops.RecoveryRequired)
+	expect("unresolved deploy", "other")
+	first := start(ops.Intent{Kind: ops.Resolve, PlanID: create.Hash, RecoveryOf: source.ID}, "resolve-1")
+	expect("open resolve", "other")
+	move(first, ops.Preflight, ops.RecoveryRequired)
+	expect("unresolved resolve", "other")
+	second := start(ops.Intent{Kind: ops.Resolve, PlanID: create.Hash, RecoveryOf: first.ID}, "resolve-2")
+	move(second, ops.Preflight, ops.Preparing, ops.RollingBack, ops.RolledBack)
+	expect("settled family", "hello other")
+	next := start(ops.Intent{Kind: ops.Deploy, PlanID: create.Hash}, "next")
+	expect("new deploy after a settled family", "other")
+	move(next, ops.Failed)
+
+	global := start(ops.Intent{Kind: ops.Reconcile}, "reconcile")
+	expect("open reconcile", "")
+	move(global, ops.Preflight, ops.RecoveryRequired)
+	expect("finished reconcile", "hello other")
+
+	if _, err := s.db.Exec(`INSERT INTO operations(id,requester,idempotency_key,state,created_at,updated_at,kind,app,secret_ref,input,input_hash)
+		SELECT 'unreadable',requester,'unreadable',state,created_at,updated_at,'sqlite_prepare',app,'',CAST('{}' AS BLOB),'changed' FROM operations WHERE id=?`, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	expect("unreadable receipt", "other")
+}
+
+// A rolled back sibling settles the receipts, not the UDP move that another
+// resolve of the same deploy still holds.
+func TestInventoryHidesTheCommittedHeadWhileASiblingHoldsAUDPMove(t *testing.T) {
+	s, _, create, removing, _ := removalObservation(t)
+	if err := s.SetOperationState(t.Context(), removing.ID, ops.Failed); err != nil {
+		t.Fatal(err)
+	}
+	head, err := s.CurrentRelease(t.Context(), "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := udpCommittedInput(t, s, udpStoreInput(t), head)
+	in.Desired.UDP.Grant.HostPorts = policy.PortRange{Min: 4434, Max: 4434}
+	source, moved := saveUDPOperation(t, s, in, "move")
+	resolve := func(key string) ops.Operation {
+		t.Helper()
+		op, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.Resolve, PlanID: moved.Hash, RecoveryOf: source.ID}, "udp-test", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return op
+	}
+	move := func(op ops.Operation, states ...ops.State) {
+		t.Helper()
+		for _, state := range states {
+			if err := s.SetOperationState(t.Context(), op.ID, state); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	move(source, ops.Preflight, ops.RecoveryRequired)
+	holder := resolve("holder")
+	move(holder, ops.Preflight, ops.Preparing)
+	if err := s.PrepareUDP(t.Context(), holder.ID, moved); err != nil {
+		t.Fatal(err)
+	}
+	move(holder, ops.RecoveryRequired)
+	move(resolve("sibling"), ops.Preflight, ops.Preparing, ops.RollingBack, ops.RolledBack)
+	requireUDPState(t, s, holder, moved, "prepared")
+	state, err := s.InventoryState(t.Context())
+	requireHead(t, state, err, false, create)
 }
