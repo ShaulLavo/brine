@@ -32,6 +32,12 @@ func (e *Executor) InspectResolution(ctx context.Context, successor, source Oper
 	if err != nil || len(owners) == 0 {
 		return refused, err
 	}
+	if p.Lifecycle == plan.StartApp || p.Lifecycle == plan.RestartApp {
+		stopped, err := e.Journal.StoppedSince(ctx, owners[len(owners)-1])
+		if err != nil || stopped {
+			return refused, err
+		}
+	}
 	projected := successor
 	projected.State = Preflight
 	for _, event := range events {

@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/ShaulLavo/brine/internal/ops"
+	"github.com/ShaulLavo/brine/internal/plan"
 )
 
 // resolveFamilyRoot walks a deploy/secret_set resolution chain to its common
@@ -116,4 +117,21 @@ func (s *Store) NewestResolution(ctx context.Context, source string) (*ops.Resol
 		return nil, nil
 	}
 	return &r, nil
+}
+
+// StoppedSince reports whether the app's last successful command after the
+// operation was a stop. Resolving an older start must not undo it.
+func (s *Store) StoppedSince(ctx context.Context, id string) (bool, error) {
+	var planID string
+	err := s.db.QueryRowContext(ctx, `SELECT later.plan_id FROM operations o JOIN operations later ON later.app=o.app AND later.rowid>o.rowid
+		WHERE o.id=? AND later.kind IN ('deploy','resolve') AND later.plan_id IS NOT NULL AND later.state='succeeded'
+		ORDER BY later.rowid DESC LIMIT 1`, id).Scan(&planID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	p, _, err := s.LoadPlan(ctx, planID)
+	return p.Lifecycle == plan.StopApp, err
 }

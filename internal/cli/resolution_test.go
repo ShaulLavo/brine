@@ -152,3 +152,15 @@ func TestResolutionGuidanceRecognizesProvenNoEffectRefusal(t *testing.T) {
 		t.Fatal("proven no-effect refusal suppressed inspection advice")
 	}
 }
+
+func TestResolutionGuidanceCoversAnInterruptedRestart(t *testing.T) {
+	operation := ops.Operation{ID: "receipt", Kind: ops.Deploy, State: ops.RecoveryRequired, PlanID: "fixture-plan"}
+	var events []ops.Event
+	for _, step := range []ops.StepPayload{{Step: "preflight", Outcome: "completed"}, {Step: "stop_unit", Outcome: "completed"}, {Step: "reload_units", Outcome: "intent"}} {
+		payload, _ := json.Marshal(step)
+		events = append(events, ops.Event{Kind: "step", Payload: payload})
+	}
+	if !resolutionPrefixSupported(operation, events) {
+		t.Fatal("interrupted restart received no resolve advice")
+	}
+}

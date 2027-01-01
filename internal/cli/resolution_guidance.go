@@ -76,6 +76,8 @@ func resolutionPrefixSupported(op ops.Operation, events []ops.Event) bool {
 		return false
 	}
 	paths := [][]string{
+		{"preflight", "stop_unit", "reload_units", "start_unit", "check_direct", "check_udp"},
+		{"preflight", "reload_units", "start_unit", "check_direct", "check_udp"},
 		{"preflight", "pull_image", "verify_image", "ensure_secrets", "stage_unit", "quiesce_old", "install_unit", "reload_units", "start_unit", "check_direct", "publish_route", "check_routed", "commit"},
 		{"preflight", "withdraw_route", "stop_unit", "remove_unit", "reload_units", "retire_app"},
 	}

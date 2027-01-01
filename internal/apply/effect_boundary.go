@@ -61,8 +61,9 @@ func (x *execution) verifyEffectBoundary(ctx context.Context, step string) error
 		if x.plan.Lifecycle == plan.RemoveApp {
 			hashes = []string{""}
 		} else if x.plan.Lifecycle != "" {
+			// The app may be up already: rebooted or started since the stop.
 			hashes = []string{previous}
-			stopped = x.plan.Lifecycle != plan.StartApp
+			stopped = false
 		}
 	case "remove_unit":
 		hashes = []string{previous, ""}

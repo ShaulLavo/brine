@@ -275,6 +275,7 @@ func (r *rig) AppendEvent(_ context.Context, _ string, e Event) (uint64, error) 
 	r.events = append(r.events, e)
 	return e.Sequence, nil
 }
+func (r *rig) StoppedSince(context.Context, string) (bool, error) { return false, nil }
 func (r *rig) SetOperationState(_ context.Context, _ string, s State) error {
 	if r.failState == s {
 		return injected
