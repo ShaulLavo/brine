@@ -91,7 +91,7 @@ func (c Collector) UDPAbsent(ctx context.Context, app string, e plan.UDPEndpoint
 	}
 	measured, inspectErr := c.livePublication(ctx, []target.Unit{{Name: app + ".container"}})
 	if inspectErr != nil {
-		if errors.Is(inspectErr, localexec.ErrOutputLimit) || !c.containerAbsent(ctx, app) {
+		if errors.Is(inspectErr, localexec.ErrOutputLimit) || !c.containerAbsent(ctx, s, home, app) {
 			return errors.New("UDP container absence unknown")
 		}
 		return nil

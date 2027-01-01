@@ -225,6 +225,11 @@ not an old app's unexplained remnant. Bind-address availability is a separate
 readiness fact, not a reason to reattribute a current socket to history.
 Inventory also refuses retired-runtime
 absence when historical endpoint evidence is incomplete or unexplained.
+A `brine-NAME` container, service or listener counts against app `NAME` unless it
+belongs to a committed app that is itself called `brine-NAME` and has its own
+marked unit. Only the container with both that app's container name and its
+service label belongs to it; any other container with the label still counts.
+Proving that a released UDP endpoint is absent uses the same container rule.
 Diagnosis recommends only status, logs and operator inspection, never socket
 cleanup or network-policy changes.
 
@@ -1355,7 +1360,13 @@ fixed runner state directory. The dispatcher has no bootstrap operation.
 Ordinary store openers require the current schema. Enrollment undo removes a
 control store only when enrollment recorded its file identities and can still
 prove that the files match and both the committed generation and the store
-revision are zero.
+revision are zero. Undo can be run again after it stopped. An empty store
+directory then counts as removed; a changed or partly removed store still
+refuses. Admission files left by a stopped undo must still be the recorded
+directory and lock. Undo removes only the enrollment that the operator
+confirmed, not one created while the prompt waited, even if the host had none
+before. Without a runner on the host, a saved target that exists but can't be
+read or decoded stops undo and is kept.
 
 ### Client and host builds match
 

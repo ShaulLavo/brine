@@ -74,9 +74,21 @@ func udpControlReservation(rows []target.ControlUDPReservation, name string, hea
 	return count == 1
 }
 
-func (c Collector) containerAbsent(ctx context.Context, name string) bool {
+// containerAbsent reports whether no listed container can belong to the app.
+func (c Collector) containerAbsent(ctx context.Context, s target.Snapshot, home, name string) bool {
 	listing := c.readContainerListing(ctx)
-	return listing.valid && !listing.hasApp(name)
+	if !listing.valid || !listing.hasApp(name, false) {
+		return listing.valid
+	}
+	if c.StateInventory == nil || listing.hasApp(name, true) {
+		return false
+	}
+	// Only the container of an app named brine-NAME is left. Prove its owner.
+	control, err := c.StateInventory(ctx)
+	if err != nil || control.Target != nil && *control.Target != s.Identity {
+		return false
+	}
+	return c.discoverApps(ctx, &s, home, true, &control).ownsPrefixed(name)
 }
 
 func (c Collector) udpControlMarker(ctx context.Context, home string, head target.ControlUDPRelease) bool {
