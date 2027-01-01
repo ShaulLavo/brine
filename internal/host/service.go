@@ -183,8 +183,8 @@ func previousRefused(state plan.BrineState, app spec.Name, pol policy.Policy) bo
 		if release.App != string(app) {
 			return false
 		}
-		_, err := policy.Normalize(release.Desired.App(), pol)
-		return err != nil
+		allowed, err := policy.Normalize(release.Desired.App(), pol)
+		return err != nil || release.UDP != nil && !plan.GrantCovers(allowed.UDP.Grant, release.UDP.Endpoint)
 	})
 }
 

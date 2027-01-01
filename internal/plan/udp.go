@@ -104,7 +104,7 @@ func ValidateUDPExecution(p Plan, d policy.Desired) error {
 	if u.Next == nil && u.Retire == nil {
 		return ErrInvalidUDPExecution
 	}
-	if u.Next != nil && (d.UDP == nil || !grantCovers(d.UDP.Grant, u.Next.Endpoint) || u.Next.ContainerPort != target.Port(d.UDP.ContainerPort) || u.Next.Exposure != d.UDP.Exposure || u.Next.GrantHash != d.UDP.Grant.Hash() || u.Next.ClientAddress != d.UDP.Grant.ClientAddress) {
+	if u.Next != nil && (d.UDP == nil || !GrantCovers(d.UDP.Grant, u.Next.Endpoint) || u.Next.ContainerPort != target.Port(d.UDP.ContainerPort) || u.Next.Exposure != d.UDP.Exposure || u.Next.GrantHash != d.UDP.Grant.Hash() || u.Next.ClientAddress != d.UDP.Grant.ClientAddress) {
 		return ErrInvalidUDPExecution
 	}
 	if u.Retire != nil && (u.Retire.State != "active" || u.Retire.Owner != "" || u.Retire.App != p.App || u.Retire.Incarnation != p.ResolvedIncarnation() || u.Retire.Endpoint.Validate() != nil) {
@@ -342,7 +342,9 @@ func planUDP(in Input, p *Plan, release *CurrentRelease, current *target.App, ad
 	}
 	udpDiff(p, release)
 }
-func grantCovers(g policy.UDPGrant, e UDPEndpoint) bool {
+
+// GrantCovers reports whether the grant still allows a recorded endpoint.
+func GrantCovers(g policy.UDPGrant, e UDPEndpoint) bool {
 	return e.BindAddress == g.BindAddress && e.HostPort >= target.Port(g.HostPorts.Min) && e.HostPort <= target.Port(g.HostPorts.Max) && e.Validate() == nil
 }
 func chooseUDPEndpoint(in Input, active *UDPReservation, release *CurrentRelease, current *target.App, u *UDPPlan, add func(ConflictCode, string)) (UDPEndpoint, bool) {
@@ -350,11 +352,11 @@ func chooseUDPEndpoint(in Input, active *UDPReservation, release *CurrentRelease
 	var e UDPEndpoint
 	if u.Exact != nil {
 		e = *u.Exact
-		if !grantCovers(g, e) {
+		if !GrantCovers(g, e) {
 			add(UDPDenied, "udp.endpoint")
 			return e, false
 		}
-	} else if active != nil && grantCovers(g, active.Endpoint) {
+	} else if active != nil && GrantCovers(g, active.Endpoint) {
 		e = active.Endpoint
 	} else {
 		for _, candidate := range udpCandidates(Input{Desired: in.Desired}) {
