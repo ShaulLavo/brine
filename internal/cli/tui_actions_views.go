@@ -75,9 +75,9 @@ func (m tuiModel) reviewLines() []string {
 		}
 		return m.message("Could not read the host plan. Refresh to plan again.")
 	}
-	lines := m.message(actionLabel(r.Action)+" "+r.App, "plan "+r.PlanID)
+	lines := []string{actionLabel(r.Action) + " " + r.App, "plan " + r.PlanID}
 	if r.Deployment != nil && r.DeploymentSummary != nil {
-		lines = append(lines, m.message(deploymentSummaryLines(*r.DeploymentSummary)...)...)
+		lines = append(lines, deploymentSummaryLines(*r.DeploymentSummary)...)
 		lines = append(lines, planview.DiffLines(r.Deployment.Diff)...)
 		lines = append(lines, conflictLines(r.Deployment.Conflicts)...)
 	}
@@ -86,17 +86,17 @@ func (m tuiModel) reviewLines() []string {
 	}
 	if r.Rollback != nil {
 		p := r.Rollback
-		lines = append(lines, m.message("Release "+p.ReleaseID, "Compatibility "+p.Compatibility+". App rollback never rewinds data.")...)
+		lines = append(lines, "Release "+p.ReleaseID, "Compatibility "+p.Compatibility+". App rollback never rewinds data.")
 		lines = append(lines, planview.DiffLines(p.Diff)...)
 		lines = append(lines, conflictLines(p.Conflicts)...)
 	}
 	if !r.applyable() {
-		lines = append(lines, m.message("Apply disabled. No changes or unresolved plan conflicts. Plan again after resolving conflicts.")...)
+		lines = append(lines, "Apply disabled. No changes or unresolved plan conflicts. Plan again after resolving conflicts.")
 	}
 	if r.Key != "" {
-		lines = append(lines, m.message("Idempotency key "+r.Key+" (retained with the original target/config)")...)
+		lines = append(lines, "Idempotency key "+r.Key+" (retained with the original target/config)")
 	}
-	return lines
+	return m.message(lines...)
 }
 
 func lifecycleReviewLines(p apps.ConfigPlan) []string {
