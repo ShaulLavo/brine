@@ -85,8 +85,10 @@ func foreignPending(ctx context.Context, tx *sql.Tx, app string, own map[string]
 }
 
 func foreignUnfinished(ctx context.Context, tx *sql.Tx, app string, own map[string]bool) (bool, error) {
+	// A receipt can look settled while a sibling still holds a UDP move.
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM operations WHERE (app=? OR app='')
-		AND state NOT IN ('succeeded','failed','rolled_back','recovery_required')`, app)
+		AND state NOT IN ('succeeded','failed','rolled_back','recovery_required')
+		UNION ALL SELECT owner FROM udp_reservations WHERE app=? AND state IN ('staged','releasing')`, app, app)
 	if err != nil {
 		return false, err
 	}

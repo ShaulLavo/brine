@@ -182,7 +182,8 @@ requires both mappings to match the measured runtime, not just the HTTP port.
 Status ownership remains committed-only; operation-bound apply proofs use the newly rendered unit.
 Any unsettled app or global mutation hides the committed UDP head from ordinary
 reads. A `recovery_required` receipt never changes, so it counts as settled once
-the deployment review gate accepts its successors. A terminal host-wide reconcile
+the deployment review gate accepts its successors and no other operation still
+holds a staged or releasing UDP reservation. A terminal host-wide reconcile
 hides nothing: the affected app operations carry its unresolved effects.
 An accepted operation's freshness reads exempt only its own proved
 deploy or resolution chain for that plan and app, so it sees the head it was

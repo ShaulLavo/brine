@@ -247,3 +247,46 @@ func TestInventoryHidesTheCommittedHeadOnlyWhileUnsettled(t *testing.T) {
 	}
 	expect("unreadable receipt", "other")
 }
+
+// A rolled back sibling settles the receipts, not the UDP move that another
+// resolve of the same deploy still holds.
+func TestInventoryHidesTheCommittedHeadWhileASiblingHoldsAUDPMove(t *testing.T) {
+	s, _, create, removing, _ := removalObservation(t)
+	if err := s.SetOperationState(t.Context(), removing.ID, ops.Failed); err != nil {
+		t.Fatal(err)
+	}
+	head, err := s.CurrentRelease(t.Context(), "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := udpCommittedInput(t, s, udpStoreInput(t), head)
+	in.Desired.UDP.Grant.HostPorts = policy.PortRange{Min: 4434, Max: 4434}
+	source, moved := saveUDPOperation(t, s, in, "move")
+	resolve := func(key string) ops.Operation {
+		t.Helper()
+		op, _, err := s.CreateOperation(t.Context(), ops.Intent{Kind: ops.Resolve, PlanID: moved.Hash, RecoveryOf: source.ID}, "udp-test", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return op
+	}
+	move := func(op ops.Operation, states ...ops.State) {
+		t.Helper()
+		for _, state := range states {
+			if err := s.SetOperationState(t.Context(), op.ID, state); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	move(source, ops.Preflight, ops.RecoveryRequired)
+	holder := resolve("holder")
+	move(holder, ops.Preflight, ops.Preparing)
+	if err := s.PrepareUDP(t.Context(), holder.ID, moved); err != nil {
+		t.Fatal(err)
+	}
+	move(holder, ops.RecoveryRequired)
+	move(resolve("sibling"), ops.Preflight, ops.Preparing, ops.RollingBack, ops.RolledBack)
+	requireUDPState(t, s, holder, moved, "prepared")
+	state, err := s.InventoryState(t.Context())
+	requireHead(t, state, err, false, create)
+}
