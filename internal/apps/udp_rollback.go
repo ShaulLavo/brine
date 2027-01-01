@@ -27,7 +27,10 @@ func udpRollbackInvolved(in plan.Input, selected plan.Plan) bool {
 	}
 	return false
 }
-func (s Service) udpRollbackInput(ctx context.Context, in plan.Input, selected plan.Plan) (plan.Input, error) {
+
+// rollbackInput authorizes a recorded release under the current policy, as apply
+// does when it rebuilds the plan. Everything the release recorded stays exact.
+func (s Service) rollbackInput(ctx context.Context, in plan.Input, selected plan.Plan) (plan.Input, error) {
 	if s.LoadPolicy == nil {
 		return in, result.New(result.DependencyMissing, nil)
 	}

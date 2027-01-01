@@ -616,10 +616,14 @@ func (x *execution) fail(ctx context.Context, cause error) error {
 			return x.terminal(ctx, RecoveryRequired, err)
 		}
 		if err := step("rollback_check", "health_failed", func(ctx context.Context) error {
-			if err := x.check(ctx, x.previousDesired, x.previous.HostPort, false); err != nil {
+			// This release grants nothing new, and its recorded policy may be older
+			// than the current one, so the check compares no policy.
+			restored := x.previousDesired
+			restored.PolicyHash = ""
+			if err := x.check(ctx, restored, x.previous.HostPort, false); err != nil {
 				return err
 			}
-			return x.check(ctx, x.previousDesired, x.previous.HostPort, true)
+			return x.check(ctx, restored, x.previous.HostPort, true)
 		}); err != nil {
 			return x.terminal(ctx, RecoveryRequired, err)
 		}

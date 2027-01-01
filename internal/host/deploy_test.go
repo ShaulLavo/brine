@@ -209,7 +209,7 @@ func newDeployRigAt(t *testing.T, dir string) *deployRig {
 	r.server = dispatch.NewServer("fixture", r.inventory).WithJobs(jobs.Service{Store: state, Launcher: r.launcher, Requester: r.service.Requester}, r.service.Authorize)
 	r.server.Reconciler = reconciler
 	r.server.Planner = r.service
-	r.server.Apps = apps.Service{Store: state, Inventory: r.inventory}
+	r.server.Apps = apps.Service{Store: state, Inventory: r.inventory, LoadPolicy: r.policy.Load}
 	return r
 }
 func (r *deployRig) call(t *testing.T, op string, args any) result.Envelope {
